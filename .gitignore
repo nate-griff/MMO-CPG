@@ -10,3 +10,8 @@ Thumbs.db
 # Editors
 .vscode/
 .idea/
+
+# Dashboard build artifacts
+dashboard/node_modules/
+dashboard/dist/
+vault/vault.db
