@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/google/uuid"
@@ -25,6 +27,12 @@ var discordEndpoint = oauth2.Endpoint{
 	AuthURL:  "https://discord.com/api/oauth2/authorize",
 	TokenURL: "https://discord.com/api/oauth2/token",
 }
+
+// discordHTTPClient is used for outbound calls to Discord's user-info
+// endpoint. A hung Discord call on http.DefaultClient's unbounded timeout
+// would otherwise park a goroutine indefinitely on a single-connection-pool
+// service, so this gives it an explicit ceiling.
+var discordHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 func NewDiscordOAuthConfig(clientID, clientSecret, baseURL string) *oauth2.Config {
 	return &oauth2.Config{
@@ -89,11 +97,19 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 
 	player, err := h.Queries.GetPlayerByDiscordID(ctx, du.ID)
 	if errors.Is(err, sql.ErrNoRows) {
+		// du.Avatar is Discord's raw avatar hash, not a URL. avatar_url is
+		// documented and typed as a URL everywhere it's consumed (DB column,
+		// models.Player.AvatarURL, the dashboard's TypeScript Player type), so
+		// compose the real CDN URL here rather than storing the hash as-is.
+		var avatarURL string
+		if du.Avatar != "" {
+			avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png", du.ID, du.Avatar)
+		}
 		player, err = h.Queries.CreatePlayer(ctx, db.CreatePlayerParams{
 			ID:        uuid.NewString(),
 			DiscordID: du.ID,
 			Username:  du.Username,
-			AvatarUrl: sql.NullString{String: du.Avatar, Valid: du.Avatar != ""},
+			AvatarUrl: sql.NullString{String: avatarURL, Valid: avatarURL != ""},
 		})
 	}
 	if err != nil {
@@ -117,7 +133,7 @@ func (h *Handlers) fetchDiscordUser(ctx context.Context, token *oauth2.Token) (*
 	}
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := discordHTTPClient.Do(req)
 	if err != nil {
 		return nil, errors.New("failed to reach discord")
 	}

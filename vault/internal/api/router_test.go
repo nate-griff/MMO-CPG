@@ -2,11 +2,13 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/alexedwards/scs/v2"
 	"golang.org/x/oauth2"
@@ -16,10 +18,9 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
-	"github.com/nate-griff/MMO-CPG/vault/web"
 )
 
-func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries) {
+func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries, *sql.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
 	sqlDB, err := sql.Open("sqlite", path)
@@ -35,27 +36,38 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 	sessions := scs.New()
 
 	authHandlers := auth.NewHandlers(&oauth2.Config{}, sessions, queries)
+	// testFS stands in for the real dashboard build (vault/web, gitignored
+	// build output) so this test suite never depends on an external build
+	// artifact being present on disk. It only needs to prove NewStaticHandler's
+	// fallback logic, not the real go:embed integration (CI covers that
+	// separately by building the dashboard before running these tests).
+	testFS := fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte(`<!doctype html><title>MMO CPG</title>`)},
+	}
 	router := NewRouter(Dependencies{
-		Auth:           authHandlers,
-		Sessions:       sessions,
-		Queries:        queries,
-		StaticHandler:  NewStaticHandler(web.FS),
+		Auth:          authHandlers,
+		Sessions:      sessions,
+		Queries:       queries,
+		StaticHandler: NewStaticHandler(testFS),
 	})
-	return router, sessions, queries
+	return router, sessions, queries, sqlDB
 }
 
 func TestHealthz(t *testing.T) {
-	router, _, _ := newTestRouter(t)
+	router, _, _, _ := newTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
+	if rec.Body.String() != "ok" {
+		t.Fatalf("expected body %q, got %q", "ok", rec.Body.String())
+	}
 }
 
 func TestApiMeRequiresSession(t *testing.T) {
-	router, _, _ := newTestRouter(t)
+	router, _, _, _ := newTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/players/me", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -84,7 +96,7 @@ func seedSession(t *testing.T, sessions *scs.SessionManager, playerID string) *h
 }
 
 func TestApiMeReturnsPlayerWhenLoggedIn(t *testing.T) {
-	router, sessions, queries := newTestRouter(t)
+	router, sessions, queries, _ := newTestRouter(t)
 
 	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
 		ID:        "player-1",
@@ -107,7 +119,7 @@ func TestApiMeReturnsPlayerWhenLoggedIn(t *testing.T) {
 }
 
 func TestMyItemsReturnsEmptyArrayForFreshPlayer(t *testing.T) {
-	router, sessions, queries := newTestRouter(t)
+	router, sessions, queries, _ := newTestRouter(t)
 
 	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
 		ID:        "player-1",
@@ -132,8 +144,64 @@ func TestMyItemsReturnsEmptyArrayForFreshPlayer(t *testing.T) {
 	}
 }
 
+// TestMyItemsReturnsSeededItems exercises ListItemsByOwner's multi-row scan
+// path and CanonicalItemsFromDB's loop/multi-item conversion, which
+// TestMyItemsReturnsEmptyArrayForFreshPlayer never touches. There's no
+// generated CreateCanonicalItem query (sqlc only generates queries that were
+// hand-written in db/queries.sql, and none insert into canonical_items), so
+// rows are seeded with a raw INSERT matching the schema in
+// internal/migrations/sql/00001_initial_schema.sql.
+func TestMyItemsReturnsSeededItems(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
+		ID:        "player-1",
+		DiscordID: "discord-1",
+		Username:  "tester",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+
+	const insertItem = `
+		INSERT INTO canonical_items
+			(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json)
+		VALUES (?, ?, ?, ?, ?, '{}', ?, ?, '[]')`
+	if _, err := sqlDB.Exec(insertItem, "item-1", player.ID, "Weapon", "Sword", 1, "minecraft", "sword-1"); err != nil {
+		t.Fatalf("seeding item 1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertItem, "item-2", player.ID, "Armor", "Shield", 2, "minecraft", "shield-1"); err != nil {
+		t.Fatalf("seeding item 2: %v", err)
+	}
+
+	cookie := seedSession(t, sessions, player.ID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/players/me/items", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var got []struct {
+		Subcategory string `json:"subcategory"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshalling response %q: %v", rec.Body.String(), err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 items, got %d: %s", len(got), rec.Body.String())
+	}
+	gotSubcategories := map[string]bool{got[0].Subcategory: true, got[1].Subcategory: true}
+	if !gotSubcategories["Sword"] || !gotSubcategories["Shield"] {
+		t.Fatalf("expected subcategories {Sword, Shield}, got %v", gotSubcategories)
+	}
+}
+
 func TestStaticFallbackServesIndexHTML(t *testing.T) {
-	router, _, _ := newTestRouter(t)
+	router, _, _, _ := newTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/some/spa/route", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)

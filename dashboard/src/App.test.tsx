@@ -42,6 +42,44 @@ describe("App", () => {
     expect(screen.getByText("No items yet.")).toBeInTheDocument();
   });
 
+  it("shows items when logged in with a non-empty item list", async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ id: "p1", username: "tester" }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              id: "item-1",
+              ownerId: "p1",
+              category: "Weapon",
+              subcategory: "Sword",
+              tier: 1,
+              stats: {},
+              quantity: 1,
+              originGame: "minecraft",
+              originItemId: "sword-1",
+              tags: [],
+              vaultState: "Stored",
+            },
+          ],
+        }),
+      );
+
+    render(<App />);
+
+    expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
+    expect(screen.getByText("Sword")).toBeInTheDocument();
+  });
+
   it("shows an error message when fetch fails with a server error", async () => {
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: false,

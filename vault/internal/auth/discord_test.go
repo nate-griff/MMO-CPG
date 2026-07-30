@@ -60,6 +60,18 @@ func fakeDiscord(t *testing.T) *httptest.Server {
 	return httptest.NewServer(mux)
 }
 
+// sessionCookieValue returns the "session" cookie's current value from jar
+// for u, or "" if it isn't set.
+func sessionCookieValue(t *testing.T, jar http.CookieJar, u *url.URL) string {
+	t.Helper()
+	for _, c := range jar.Cookies(u) {
+		if c.Name == "session" {
+			return c.Value
+		}
+	}
+	return ""
+}
+
 func TestLoginRedirectsToDiscordWithState(t *testing.T) {
 	h := NewHandlers(&oauth2.Config{
 		ClientID:    "client-id",
@@ -135,6 +147,19 @@ func TestFullOAuthRoundTripCreatesPlayerAndSession(t *testing.T) {
 		t.Fatal("expected state in login redirect")
 	}
 
+	// Capture the session cookie's value before the callback so we can prove
+	// below that Callback's h.Sessions.RenewToken(ctx) call actually issued a
+	// new session token (regression guard for the session-fixation fix), not
+	// just that the OAuth flow completed successfully.
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parsing server URL: %v", err)
+	}
+	beforeSession := sessionCookieValue(t, jar, srvURL)
+	if beforeSession == "" {
+		t.Fatal("expected a session cookie to exist after the login redirect")
+	}
+
 	callbackURL := srv.URL + "/auth/discord/callback?code=fake-code&state=" + state
 	resp, err = client.Get(callbackURL)
 	if err != nil {
@@ -145,12 +170,24 @@ func TestFullOAuthRoundTripCreatesPlayerAndSession(t *testing.T) {
 		t.Fatalf("expected 302 from callback, got %d", resp.StatusCode)
 	}
 
+	afterSession := sessionCookieValue(t, jar, srvURL)
+	if afterSession == "" {
+		t.Fatal("expected a session cookie to exist after the callback")
+	}
+	if afterSession == beforeSession {
+		t.Fatal("expected the session token to be renewed by the callback (cookie value should change), but it did not")
+	}
+
 	player, err := queries.GetPlayerByDiscordID(t.Context(), "discord-user-1")
 	if err != nil {
 		t.Fatalf("expected player to be created: %v", err)
 	}
 	if player.Username != "testuser" {
 		t.Fatalf("expected username 'testuser', got %q", player.Username)
+	}
+	wantAvatarURL := "https://cdn.discordapp.com/avatars/discord-user-1/avatarhash.png"
+	if player.AvatarUrl.String != wantAvatarURL {
+		t.Fatalf("expected avatar URL %q, got %q", wantAvatarURL, player.AvatarUrl.String)
 	}
 
 	var gotPlayerID string
