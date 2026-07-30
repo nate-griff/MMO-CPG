@@ -4,7 +4,7 @@ Repo map and workflow rules for anyone (human or AI coding agent) working in thi
 
 ## What this repo is
 
-MMO CPG is a mod-based, cross-game item interoperability layer — see the [wiki](../../wiki) for the full design, starting with [Vision](../../wiki/Vision). Read [Vision](../../wiki/Vision), [Architecture](../../wiki/Architecture), and [Roadmap](../../wiki/Roadmap) before proposing anything non-trivial. Most core design decisions (anchor game, checkout flow, hosting model, identity provider, game sequencing) are already locked — see [Decisions](../../wiki/Decisions) for what's settled vs. still open. Reopening a "Confirmed" decision needs a genuinely new argument, not just a preference.
+MMO CPG is a mod-based, cross-game item interoperability layer — see the [wiki](../../wiki) for the full design, starting with [Vision](../../wiki/Vision). Read [Vision](../../wiki/Vision), [Architecture](../../wiki/Architecture), [Roadmap](../../wiki/Roadmap), and [Economy](../../wiki/Economy) before proposing anything non-trivial. Most core design decisions (anchor game, checkout flow, hosting model, identity provider, game sequencing) are already locked — see [Decisions](../../wiki/Decisions) for what's settled vs. still open. Reopening a "Confirmed" decision needs a genuinely new argument, not just a preference.
 
 ## Repo structure
 
@@ -24,7 +24,7 @@ docs/
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
 ```
 
-The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.
+The wiki (Vision, Architecture, Roadmap, Decisions, Games, Economy) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.
 
 `docs/superpowers/specs/` and `docs/superpowers/plans/` are a different tier: specs are implementation-design docs for how a specific phase or feature gets built (stack choices, repo layout, issue mapping), one file per phase/feature, dated (`YYYY-MM-DD-<topic>-design.md`). Plans are the task-by-task breakdown generated from an approved spec (`YYYY-MM-DD-<topic>.md`), meant to be followed literally by whoever (human or agent) implements it. Specs were originally attempted as nested wiki pages, but GitHub wiki doesn't support multi-level page paths reliably (breaks on the second directory segment) — so both specs and plans live in-repo instead. Don't move them to the wiki; don't mistake them for Vision/Architecture-level canonical docs.
 
@@ -49,10 +49,10 @@ The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git r
 ## Labels & milestones, quick reference
 
 - `type:feature` / `type:bug` / `type:docs` / `type:chore` / `type:design`
-- `area:vault-service` / `area:web-dashboard` / `area:adapter-minecraft` / `area:adapter-stardew` / `area:adapter-rust` / `area:adapter-fallout4` / `area:adapter-proposal` / `area:schema` / `area:infra`
+- `area:vault-service` / `area:web-dashboard` / `area:adapter-minecraft` / `area:adapter-stardew` / `area:adapter-rust` / `area:adapter-fallout4` / `area:adapter-proposal` / `area:schema` / `area:infra` / `area:economy`
 - `priority:high` / `priority:medium` / `priority:low`
 - `status:blocked` / `status:needs-decision`
-- Milestones map 1:1 to Roadmap phases 0–6; use them instead of a redundant phase label.
+- Milestones map to Roadmap phases; use them instead of a redundant phase label. Phases 0–6 are the original set, with half-numbered phases (0.5, 5.5, ...) inserted later between them — see [Roadmap](../../wiki/Roadmap) for the current full list.
 
 ## Issues vs. Discussions vs. Wiki
 

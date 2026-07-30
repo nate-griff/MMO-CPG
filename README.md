@@ -18,7 +18,8 @@ The full design lives on the [wiki](../../wiki):
 2. **[Architecture](../../wiki/Architecture)** — requirements, component diagram, canonical item schema, checkout flow, self-hosting model.
 3. **[Roadmap](../../wiki/Roadmap)** — phased plan from repo scaffold through a working two-game demo to open-sourcing and expansion.
 4. **[Decisions](../../wiki/Decisions)** — what's been decided, what's still open, what's been deliberately deferred.
-5. **[Games](../../wiki/Games)** — candidate games for future adapters, compared by mod/server control model, item depth, price, and legal risk.
+5. **[Games](../../wiki/Games)** — candidate games for future adapters, compared by mod/server control model, item depth, price, and legal risk, plus the citizenship-tier framework.
+6. **[Economy](../../wiki/Economy)** — vault currency, storage capacity, resource shop, and (long-term) auction house.
 
 ## Contributing
 
