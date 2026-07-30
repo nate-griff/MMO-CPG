@@ -27,6 +27,7 @@ jobs:
       - run: npm run build
         working-directory: dashboard
       - run: cp -r dashboard/dist/. vault/web/
+      - run: test -f vault/web/index.html
       - run: go build ./...
         working-directory: vault
       - run: go vet ./...
