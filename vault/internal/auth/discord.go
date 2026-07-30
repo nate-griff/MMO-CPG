@@ -101,6 +101,10 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.Sessions.RenewToken(ctx); err != nil {
+		http.Error(w, "failed to renew session token", http.StatusInternalServerError)
+		return
+	}
 	h.Sessions.Put(ctx, SessionKeyPlayerID, player.ID)
 	h.Sessions.Remove(ctx, sessionKeyState)
 	http.Redirect(w, r, "/", http.StatusFound)

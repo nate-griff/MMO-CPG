@@ -198,3 +198,143 @@ func TestCallbackRejectsMismatchedState(t *testing.T) {
 		t.Fatalf("expected 400 for mismatched state, got %d", resp.StatusCode)
 	}
 }
+
+func TestRequireSessionUnauthorized(t *testing.T) {
+	sessions := scs.New()
+	middleware := RequireSession(sessions)
+
+	mux := http.NewServeMux()
+	nextHandlerCalled := false
+	mux.Handle("/protected", middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextHandlerCalled = true
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Request without player ID in session should return 401
+	resp, err := client.Get(srv.URL + "/protected")
+	if err != nil {
+		t.Fatalf("GET protected: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", resp.StatusCode)
+	}
+	if nextHandlerCalled {
+		t.Fatal("next handler should not be called when no player ID")
+	}
+}
+
+func TestRequireSessionAuthorized(t *testing.T) {
+	sessions := scs.New()
+	middleware := RequireSession(sessions)
+
+	mux := http.NewServeMux()
+
+	// Setup handler to put player ID in session
+	mux.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
+		sessions.Put(r.Context(), SessionKeyPlayerID, "test-player-id")
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Protected handler
+	nextHandlerCalled := false
+	mux.Handle("/protected", middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nextHandlerCalled = true
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// First set player ID in session
+	resp, err := client.Get(srv.URL + "/setup")
+	if err != nil {
+		t.Fatalf("GET setup: %v", err)
+	}
+	resp.Body.Close()
+
+	// Request with player ID in session should succeed
+	resp, err = client.Get(srv.URL + "/protected")
+	if err != nil {
+		t.Fatalf("GET protected: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if !nextHandlerCalled {
+		t.Fatal("next handler should be called when player ID exists")
+	}
+}
+
+func TestLogout(t *testing.T) {
+	queries := newTestQueries(t)
+	sessions := scs.New()
+	h := NewHandlers(&oauth2.Config{Endpoint: discordEndpoint}, sessions, queries)
+
+	mux := http.NewServeMux()
+
+	// Setup handler to put player ID in session
+	mux.HandleFunc("/setup", func(w http.ResponseWriter, r *http.Request) {
+		sessions.Put(r.Context(), SessionKeyPlayerID, "test-player-id")
+		w.WriteHeader(http.StatusOK)
+	})
+
+	mux.HandleFunc("/logout", h.Logout)
+
+	// Check handler to verify player ID presence
+	mux.HandleFunc("/check", func(w http.ResponseWriter, r *http.Request) {
+		playerID := sessions.GetString(r.Context(), SessionKeyPlayerID)
+		if playerID != "" {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Set player ID in session
+	resp, err := client.Get(srv.URL + "/setup")
+	if err != nil {
+		t.Fatalf("GET setup: %v", err)
+	}
+	resp.Body.Close()
+
+	// Call logout
+	resp, err = client.Get(srv.URL + "/logout")
+	if err != nil {
+		t.Fatalf("GET logout: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 from logout, got %d", resp.StatusCode)
+	}
+
+	// Verify player ID is no longer in session
+	resp, err = client.Get(srv.URL + "/check")
+	if err != nil {
+		t.Fatalf("GET check: %v", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("expected 204 (no player ID in session), got %d", resp.StatusCode)
+	}
+}
