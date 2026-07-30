@@ -33,6 +33,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireSession(deps.Sessions))
 		r.Get("/players/me", playersHandler.Me)
+		r.Get("/players/me/items", playersHandler.MyItems)
 	})
 
 	if deps.StaticHandler != nil {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/alexedwards/scs/v2"
@@ -100,5 +101,31 @@ func TestApiMeReturnsPlayerWhenLoggedIn(t *testing.T) {
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMyItemsReturnsEmptyArrayForFreshPlayer(t *testing.T) {
+	router, sessions, queries := newTestRouter(t)
+
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
+		ID:        "player-1",
+		DiscordID: "discord-1",
+		Username:  "tester",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/players/me/items", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("expected body '[]', got %q", rec.Body.String())
 	}
 }

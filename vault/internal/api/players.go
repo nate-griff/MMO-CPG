@@ -26,6 +26,21 @@ func (h *PlayersHandler) Me(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, models.PlayerFromDB(row))
 }
 
+func (h *PlayersHandler) MyItems(w http.ResponseWriter, r *http.Request) {
+	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	rows, err := h.Queries.ListItemsByOwner(r.Context(), playerID)
+	if err != nil {
+		http.Error(w, "failed to load items", http.StatusInternalServerError)
+		return
+	}
+	items, err := models.CanonicalItemsFromDB(rows)
+	if err != nil {
+		http.Error(w, "failed to convert items", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, items)
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(v)
