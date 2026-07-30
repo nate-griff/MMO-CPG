@@ -16,6 +16,7 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
+	"github.com/nate-griff/MMO-CPG/vault/web"
 )
 
 func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries) {
@@ -35,9 +36,10 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 
 	authHandlers := auth.NewHandlers(&oauth2.Config{}, sessions, queries)
 	router := NewRouter(Dependencies{
-		Auth:     authHandlers,
-		Sessions: sessions,
-		Queries:  queries,
+		Auth:           authHandlers,
+		Sessions:       sessions,
+		Queries:        queries,
+		StaticHandler:  NewStaticHandler(web.FS),
 	})
 	return router, sessions, queries
 }
@@ -127,5 +129,18 @@ func TestMyItemsReturnsEmptyArrayForFreshPlayer(t *testing.T) {
 	}
 	if strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Fatalf("expected body '[]', got %q", rec.Body.String())
+	}
+}
+
+func TestStaticFallbackServesIndexHTML(t *testing.T) {
+	router, _, _ := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/some/spa/route", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "MMO CPG") {
+		t.Fatalf("expected index.html content, got %q", rec.Body.String())
 	}
 }
