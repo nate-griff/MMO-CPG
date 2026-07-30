@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Open-ended question or discussion
-    url: https://github.com/nate-griff/MMO-CPG/discussions
-    about: For design conversation, ideas, or questions that aren't yet a concrete proposal.
+  - name: Ask a question (Q&A)
+    url: https://github.com/nate-griff/MMO-CPG/discussions/categories/q-a
+    about: Setup/self-hosting help or "how do I..." questions that aren't a bug report.
+  - name: Pitch a game informally (Game Recommendations)
+    url: https://github.com/nate-griff/MMO-CPG/discussions/categories/game-recommendations
+    about: Not ready for a full Game adapter proposal issue yet? Float the idea here first.
+  - name: General discussion
+    url: https://github.com/nate-griff/MMO-CPG/discussions/categories/general
+    about: Anything else that isn't yet a concrete proposal.

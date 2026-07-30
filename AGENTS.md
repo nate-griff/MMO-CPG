@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Repo map and workflow rules for anyone (human or AI coding agent) working in this repository. Read this before opening an issue or PR. This complements [CONTRIBUTING.md](CONTRIBUTING.md), which covers the contribution process in more prose; this file is the quick-reference map plus the rules an automated agent specifically needs to follow.
+
+## What this repo is
+
+MMO CPG is a mod-based, cross-game item interoperability layer — see the [wiki](../../wiki) for the full design, starting with [Vision](../../wiki/Vision). Read [Vision](../../wiki/Vision), [Architecture](../../wiki/Architecture), and [Roadmap](../../wiki/Roadmap) before proposing anything non-trivial. Most core design decisions (anchor game, checkout flow, hosting model, identity provider, game sequencing) are already locked — see [Decisions](../../wiki/Decisions) for what's settled vs. still open. Reopening a "Confirmed" decision needs a genuinely new argument, not just a preference.
+
+## Repo structure
+
+```
+README.md              landing page, points to wiki + contributing
+LICENSE                GPL-3.0
+CONTRIBUTING.md         contribution process (issue-first policy, PR process)
+CODE_OF_CONDUCT.md      Contributor Covenant
+AGENTS.md               this file
+.github/
+  CODEOWNERS            approval requirements (currently: @nate-griff for everything)
+  PULL_REQUEST_TEMPLATE.md
+  ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
+```
+
+The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference, not mirrored into repo root.
+
+**No application code exists yet.** The project is at Phase 0 (Foundation) — don't assume a `src/`, test suite, build tooling, or coding-style precedent exists. Check open issues under the "Phase 0 - Foundation" milestone for what's currently being built.
+
+## Current priorities
+
+- Open **Milestones** (Phase 0 through Phase 6, one per [Roadmap](../../wiki/Roadmap) phase) show what's active vs. future.
+- The [Project board](https://github.com/users/nate-griff/projects/1) shows per-issue status.
+- Issues tagged `status:needs-decision` are open design questions — don't build against them until resolved.
+
+## Workflow rules
+
+1. **Design-shaping work first goes through an issue, not straight to a PR.** This means anything touching the `CanonicalItem`/`ImportRule` schema, the checkout/session flow, or adding a new game adapter. Use the "Design decision" or "Game adapter proposal" issue template. The project's hard problem is the semantic translation + governance layer — changes there need discussion before code.
+2. **Small, self-contained fixes** can go straight to a PR.
+3. **One change per PR.** Keep it scoped and reviewable.
+4. Branch off `main`, PR back into `main`. Fill out the PR template, including which Roadmap phase / milestone / Decisions entry it relates to.
+5. **Branch protection on `main` requires 1 approval from a code owner** (see `.github/CODEOWNERS`) before merge, review conversations must be resolved, and force-pushes/deletion are blocked. This is enforced by GitHub, not a suggestion — don't attempt to bypass it, self-approve, or ask for an exception. If you're an agent operating with elevated repo permissions, do not use them to skip required review on someone else's behalf.
+6. Squash merge is the repo convention (keeps history readable).
+7. No enforced coding-standards doc exists yet (Phase 0). Once real code lands, match whatever conventions are already established in the area you're touching rather than inventing new ones.
+
+## Labels & milestones, quick reference
+
+- `type:feature` / `type:bug` / `type:docs` / `type:chore` / `type:design`
+- `area:vault-service` / `area:web-dashboard` / `area:adapter-minecraft` / `area:adapter-stardew` / `area:adapter-rust` / `area:adapter-fallout4` / `area:adapter-proposal` / `area:schema` / `area:infra`
+- `priority:high` / `priority:medium` / `priority:low`
+- `status:blocked` / `status:needs-decision`
+- Milestones map 1:1 to Roadmap phases 0–6; use them instead of a redundant phase label.
+
+## Issues vs. Discussions vs. Wiki
+
+- **Issues** — concrete bugs, ready-to-work proposals, and open design questions. PR-reviewed indirectly (they gate what code gets written).
+- **[Discussions](../../discussions)** — open-ended conversation, not authoritative and not PR-reviewed: Announcements (maintainer updates), General, Game Recommendations (informal game-adapter pitches before they're issue-ready), Polls, Q&A, Show and tell.
+- **[Wiki](../../wiki)** — canonical design docs. Currently editable only by repo collaborators (not PR-reviewed). If you don't have wiki write access, propose changes via an issue rather than expecting to edit it directly.
+
+## Rules specific to automated coding agents
+
+- Don't edit `LICENSE`, `.github/CODEOWNERS`, or branch protection settings — these are governance decisions, not implementation details.
+- Don't treat a "Confirmed" entry in [Decisions](../../wiki/Decisions) as up for silent reinterpretation in code. If you think one is wrong, open a "Design decision" issue and explain why — don't just implement it differently and let review catch it.
+- Don't duplicate wiki content back into repo root docs. The root README stays a thin pointer by design (see [Decisions](../../wiki/Decisions) #8) — if you're tempted to write a design doc in-repo, it probably belongs on the wiki or in an issue instead.
+- Don't invent conventions (commit style, test framework, folder layout) where none exist yet — flag the gap in your PR description instead, or raise it as a `type:design` issue if it's a decision worth making deliberately.
+- Contributions are made under this repo's GPL-3.0 license (see [LICENSE](LICENSE) and [CONTRIBUTING.md](CONTRIBUTING.md)).

@@ -22,7 +22,9 @@ The full design lives on the [wiki](../../wiki):
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose changes, the branch/PR process, and review requirements.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) (how to propose changes, PR process, review requirements) and [AGENTS.md](AGENTS.md) (repo structure and workflow rules, for humans and coding agents alike).
+
+Concrete proposals and bugs go in [Issues](../../issues). Open-ended conversation goes in [Discussions](../../discussions) — Announcements, General, Game Recommendations, Polls, Q&A, and Show and tell.
 
 ## License
 
