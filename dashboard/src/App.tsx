@@ -5,6 +5,7 @@ export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
   const [items, setItems] = useState<CanonicalItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     getMe()
@@ -12,10 +13,13 @@ export default function App() {
         setPlayer(p);
         if (p) setItems(await getMyItems());
       })
+      .catch((err) => setError(err instanceof Error ? err.message : "Something went wrong"))
       .finally(() => setLoading(false));
   }, []);
 
   if (loading) return <p>Loading…</p>;
+
+  if (error) return <p>Error: {error}</p>;
 
   if (!player) {
     return (

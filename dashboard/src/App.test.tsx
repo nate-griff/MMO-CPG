@@ -41,4 +41,15 @@ describe("App", () => {
     expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
     expect(screen.getByText("No items yet.")).toBeInTheDocument();
   });
+
+  it("shows an error message when fetch fails with a server error", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => null,
+    });
+    render(<App />);
+
+    expect(await screen.findByText(/Error:/)).toBeInTheDocument();
+  });
 });
