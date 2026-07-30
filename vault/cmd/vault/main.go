@@ -36,6 +36,7 @@ func main() {
 		log.Fatalf("opening database: %v", err)
 	}
 	defer sqlDB.Close()
+	sqlDB.SetMaxOpenConns(1)
 	if _, err := sqlDB.Exec("PRAGMA foreign_keys = ON;"); err != nil {
 		log.Fatalf("enabling foreign keys: %v", err)
 	}
