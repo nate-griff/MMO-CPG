@@ -17,6 +17,7 @@ AGENTS.md               this file
 docs/
   superpowers/
     specs/               per-phase/feature implementation-design docs, written before coding starts
+    plans/               task-by-task implementation plans generated from an approved spec
 .github/
   CODEOWNERS            approval requirements (currently: @nate-griff for everything)
   PULL_REQUEST_TEMPLATE.md
@@ -25,7 +26,7 @@ docs/
 
 The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.
 
-`docs/superpowers/specs/` is a different tier: implementation-design docs for how a specific phase or feature gets built (stack choices, repo layout, issue mapping), one file per phase/feature, dated (`YYYY-MM-DD-<topic>-design.md`). These were originally attempted as nested wiki pages, but GitHub wiki doesn't support multi-level page paths reliably (breaks on the second directory segment) — so they live here instead. Don't move them to the wiki; don't mistake them for Vision/Architecture-level canonical docs.
+`docs/superpowers/specs/` and `docs/superpowers/plans/` are a different tier: specs are implementation-design docs for how a specific phase or feature gets built (stack choices, repo layout, issue mapping), one file per phase/feature, dated (`YYYY-MM-DD-<topic>-design.md`). Plans are the task-by-task breakdown generated from an approved spec (`YYYY-MM-DD-<topic>.md`), meant to be followed literally by whoever (human or agent) implements it. Specs were originally attempted as nested wiki pages, but GitHub wiki doesn't support multi-level page paths reliably (breaks on the second directory segment) — so both specs and plans live in-repo instead. Don't move them to the wiki; don't mistake them for Vision/Architecture-level canonical docs.
 
 **No application code exists yet.** The project is at Phase 0 (Foundation) — don't assume a `src/`, test suite, build tooling, or coding-style precedent exists. Check open issues under the "Phase 0 - Foundation" milestone for what's currently being built.
 
