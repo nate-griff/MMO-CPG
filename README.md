@@ -1,17 +1,29 @@
-# MMO CPG — Planning Docs
+# MMO CPG
 
-Working-title project: a mod-based, cross-game item (and eventually avatar/currency) interoperability layer. Read in this order:
+*(working title — "MMO CPG," a Cross-Platform Game layer, riffing on "MMORPG")*
 
-1. **[VISION.md](VISION.md)** — the pitch, the four architectural layers, what's actually unsolved, and explicit non-goals.
-2. **[ARCHITECTURE.md](ARCHITECTURE.md)** — requirements, component diagram, canonical item schema, checkout flow, self-hosting model, and trade-offs made along the way.
-3. **[ROADMAP.md](ROADMAP.md)** — phased plan from repo scaffold through a working two-game demo to open-sourcing and expansion.
-4. **[DECISIONS.md](DECISIONS.md)** — what's been decided, what's still open, and what's been deliberately deferred.
-5. **[GAMES.md](GAMES.md)** — candidate games for the second adapter, compared by mod/server control model, dedicated server maturity, item depth, price, and legal risk.
+A mod-based, cross-game item interoperability layer. Your Minecraft diamonds, your Fallout caps, your Skyrim loot — none of it currently means anything outside the game it was earned in. MMO CPG lets a player's items move between participating games, translated into whatever form makes sense in the destination game, so you can choose which grind you do and carry the payoff everywhere else.
 
-## Where this came from
+It's not a new game and not a single studio's product — it's a protocol plus a set of community-maintained mods, so no original developer's cooperation is required.
 
-Distilled from an initial brainstorm plus a research pass mapping existing tools to each layer (Ready Player Me/VRM for avatars, OASIS API's provider pattern and OpenSimulator's Hypergrid as the closest real precedent for the vault/permission model, Forge/Fabric/SKSE/tModLoader for per-game modding) and a follow-up interview that locked in: Minecraft as the anchor game, a web-dashboard checkout flow for MVP, self-hostable-but-not-federated vault hosting, and Discord OAuth for identity.
+## Status
 
-## Next concrete step
+**Planning complete, implementation not yet started.** See the [Roadmap](../../wiki/Roadmap) for the phased build-out — currently entering **Phase 0 (Foundation)**: repo scaffold, vault service skeleton, and the core schemas.
 
-Check your Steam library against the game-B shortlist in DECISIONS.md (Valheim / Terraria / Project Zomboid), then move into Phase 0 of ROADMAP.md — likely in Claude Code, per your plan.
+## Learn more — start with the wiki
+
+The full design lives on the [wiki](../../wiki):
+
+1. **[Vision](../../wiki/Vision)** — the pitch, the four architectural layers, what's actually unsolved, and non-goals.
+2. **[Architecture](../../wiki/Architecture)** — requirements, component diagram, canonical item schema, checkout flow, self-hosting model.
+3. **[Roadmap](../../wiki/Roadmap)** — phased plan from repo scaffold through a working two-game demo to open-sourcing and expansion.
+4. **[Decisions](../../wiki/Decisions)** — what's been decided, what's still open, what's been deliberately deferred.
+5. **[Games](../../wiki/Games)** — candidate games for future adapters, compared by mod/server control model, item depth, price, and legal risk.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose changes, the branch/PR process, and review requirements.
+
+## License
+
+[GPL-3.0](LICENSE) — any derivative adapter or fork stays open source.

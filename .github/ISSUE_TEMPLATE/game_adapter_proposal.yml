@@ -1,0 +1,59 @@
+name: Game adapter proposal
+description: Propose a new game as an adapter target, or discuss adapter design for a game already on the candidate list
+labels: ["type:feature", "area:adapter-proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        See the **Games** wiki page for the existing candidate list and evaluation format. New proposals should be scored against the same criteria used there.
+  - type: input
+    id: game
+    attributes:
+      label: Game
+    validations:
+      required: true
+  - type: dropdown
+    id: control-model
+    attributes:
+      label: Mod/server control model
+      description: "See Games wiki page for definitions."
+      options:
+        - Full control (files you own, e.g. a mods/plugins folder)
+        - CurseForge-based
+        - Steam Workshop-dependent
+        - Platform-locked / walled garden
+    validations:
+      required: true
+  - type: dropdown
+    id: session-model
+    attributes:
+      label: Session model
+      options:
+        - Singleplayer only
+        - Multiplayer/dedicated server only
+        - Both singleplayer and dedicated server
+    validations:
+      required: true
+  - type: textarea
+    id: item-depth
+    attributes:
+      label: Item/inventory depth
+      description: How rich is the item/inventory system? Rough category/tier/stat fit against CanonicalItem.
+    validations:
+      required: true
+  - type: input
+    id: price
+    attributes:
+      label: Price
+  - type: textarea
+    id: legal-risk
+    attributes:
+      label: Legal / ToS risk
+      description: Any publisher stance on modding, private servers, or third-party tools that could block this?
+    validations:
+      required: true
+  - type: textarea
+    id: why-now
+    attributes:
+      label: Why this game, why now?
+      description: How does it compare to what's already queued in the Roadmap sequencing?

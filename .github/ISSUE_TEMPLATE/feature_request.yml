@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a new capability or improvement
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: What's missing or awkward today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: touches-core
+    attributes:
+      label: Scope check
+      options:
+        - label: This touches the canonical item schema, import rules, or the checkout/session flow (see CONTRIBUTING.md — discuss here before opening a PR)

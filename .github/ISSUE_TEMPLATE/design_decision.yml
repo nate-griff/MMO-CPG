@@ -1,0 +1,29 @@
+name: Design decision
+description: Raise an open design question, or propose reopening a decision already logged on the Decisions wiki page
+labels: ["type:design", "status:needs-decision"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: The question
+      description: State it as a concrete question, not just a topic.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Why does this matter now? Link the relevant wiki section (Architecture, Decisions, Roadmap phase).
+    validations:
+      required: true
+  - type: checkboxes
+    id: reopening
+    attributes:
+      label: Reopening check
+      options:
+        - label: This revisits a decision already marked "Confirmed" on the Decisions wiki page (explain the new argument in Context above)
+  - type: textarea
+    id: options
+    attributes:
+      label: Options considered
+      description: List the options and trade-offs, if you have a view.

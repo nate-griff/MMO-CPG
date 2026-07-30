@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in the vault service, dashboard, or an adapter isn't working as expected
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include game/adapter version, vault deployment mode (self-hosted/dev), and exact steps.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Vault service
+        - Web dashboard
+        - Minecraft adapter
+        - Stardew Valley adapter
+        - Rust adapter
+        - Fallout 4 adapter
+        - Self-hosting / infra
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      render: shell
