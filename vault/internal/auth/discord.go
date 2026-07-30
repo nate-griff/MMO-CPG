@@ -1,0 +1,151 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/alexedwards/scs/v2"
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+
+	"github.com/nate-griff/MMO-CPG/vault/internal/db"
+)
+
+const (
+	SessionKeyPlayerID = "playerID"
+	sessionKeyState    = "oauthState"
+
+	defaultUserInfoURL = "https://discord.com/api/users/@me"
+)
+
+var discordEndpoint = oauth2.Endpoint{
+	AuthURL:  "https://discord.com/api/oauth2/authorize",
+	TokenURL: "https://discord.com/api/oauth2/token",
+}
+
+func NewDiscordOAuthConfig(clientID, clientSecret, baseURL string) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		RedirectURL:  baseURL + "/auth/discord/callback",
+		Scopes:       []string{"identify"},
+		Endpoint:     discordEndpoint,
+	}
+}
+
+type Handlers struct {
+	OAuthConfig *oauth2.Config
+	Sessions    *scs.SessionManager
+	Queries     *db.Queries
+	UserInfoURL string
+}
+
+func NewHandlers(cfg *oauth2.Config, sessions *scs.SessionManager, queries *db.Queries) *Handlers {
+	return &Handlers{
+		OAuthConfig: cfg,
+		Sessions:    sessions,
+		Queries:     queries,
+		UserInfoURL: defaultUserInfoURL,
+	}
+}
+
+func (h *Handlers) Login(w http.ResponseWriter, r *http.Request) {
+	state := uuid.NewString()
+	h.Sessions.Put(r.Context(), sessionKeyState, state)
+	http.Redirect(w, r, h.OAuthConfig.AuthCodeURL(state), http.StatusFound)
+}
+
+type discordUser struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Avatar   string `json:"avatar"`
+}
+
+func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	wantState := h.Sessions.GetString(ctx, sessionKeyState)
+	gotState := r.URL.Query().Get("state")
+	if wantState == "" || gotState != wantState {
+		http.Error(w, "invalid oauth state", http.StatusBadRequest)
+		return
+	}
+
+	code := r.URL.Query().Get("code")
+	token, err := h.OAuthConfig.Exchange(ctx, code)
+	if err != nil {
+		http.Error(w, "oauth exchange failed", http.StatusBadGateway)
+		return
+	}
+
+	du, err := h.fetchDiscordUser(ctx, token)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	player, err := h.Queries.GetPlayerByDiscordID(ctx, du.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		player, err = h.Queries.CreatePlayer(ctx, db.CreatePlayerParams{
+			ID:        uuid.NewString(),
+			DiscordID: du.ID,
+			Username:  du.Username,
+			AvatarUrl: sql.NullString{String: du.Avatar, Valid: du.Avatar != ""},
+		})
+	}
+	if err != nil {
+		http.Error(w, "failed to load player", http.StatusInternalServerError)
+		return
+	}
+
+	h.Sessions.Put(ctx, SessionKeyPlayerID, player.ID)
+	h.Sessions.Remove(ctx, sessionKeyState)
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
+func (h *Handlers) fetchDiscordUser(ctx context.Context, token *oauth2.Token) (*discordUser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.UserInfoURL, nil)
+	if err != nil {
+		return nil, errors.New("internal error building discord request")
+	}
+	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, errors.New("failed to reach discord")
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("discord user fetch failed")
+	}
+
+	var du discordUser
+	if err := json.NewDecoder(resp.Body).Decode(&du); err != nil {
+		return nil, errors.New("invalid discord response")
+	}
+	return &du, nil
+}
+
+func (h *Handlers) Logout(w http.ResponseWriter, r *http.Request) {
+	if err := h.Sessions.Destroy(r.Context()); err != nil {
+		http.Error(w, "failed to logout", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func RequireSession(sm *scs.SessionManager) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sm.GetString(r.Context(), SessionKeyPlayerID) == "" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
