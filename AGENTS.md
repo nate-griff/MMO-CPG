@@ -14,13 +14,18 @@ LICENSE                GPL-3.0
 CONTRIBUTING.md         contribution process (issue-first policy, PR process)
 CODE_OF_CONDUCT.md      Contributor Covenant
 AGENTS.md               this file
+docs/
+  superpowers/
+    specs/               per-phase/feature implementation-design docs, written before coding starts
 .github/
   CODEOWNERS            approval requirements (currently: @nate-griff for everything)
   PULL_REQUEST_TEMPLATE.md
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
 ```
 
-The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference, not mirrored into repo root.
+The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.
+
+`docs/superpowers/specs/` is a different tier: implementation-design docs for how a specific phase or feature gets built (stack choices, repo layout, issue mapping), one file per phase/feature, dated (`YYYY-MM-DD-<topic>-design.md`). These were originally attempted as nested wiki pages, but GitHub wiki doesn't support multi-level page paths reliably (breaks on the second directory segment) — so they live here instead. Don't move them to the wiki; don't mistake them for Vision/Architecture-level canonical docs.
 
 **No application code exists yet.** The project is at Phase 0 (Foundation) — don't assume a `src/`, test suite, build tooling, or coding-style precedent exists. Check open issues under the "Phase 0 - Foundation" milestone for what's currently being built.
 
@@ -58,6 +63,6 @@ The wiki (Vision, Architecture, Roadmap, Decisions, Games) is a **separate git r
 
 - Don't edit `LICENSE`, `.github/CODEOWNERS`, or branch protection settings — these are governance decisions, not implementation details.
 - Don't treat a "Confirmed" entry in [Decisions](../../wiki/Decisions) as up for silent reinterpretation in code. If you think one is wrong, open a "Design decision" issue and explain why — don't just implement it differently and let review catch it.
-- Don't duplicate wiki content back into repo root docs. The root README stays a thin pointer by design (see [Decisions](../../wiki/Decisions) #8) — if you're tempted to write a design doc in-repo, it probably belongs on the wiki or in an issue instead.
+- Don't duplicate wiki content back into repo root docs. The root README stays a thin pointer by design (see [Decisions](../../wiki/Decisions) #8) — Vision/Architecture/Roadmap/Decisions/Games stay wiki-only. Per-phase implementation-design docs belong in `docs/superpowers/specs/` instead (see above), not the wiki and not scattered elsewhere in-repo.
 - Don't invent conventions (commit style, test framework, folder layout) where none exist yet — flag the gap in your PR description instead, or raise it as a `type:design` issue if it's a decision worth making deliberately.
 - Contributions are made under this repo's GPL-3.0 license (see [LICENSE](LICENSE) and [CONTRIBUTING.md](CONTRIBUTING.md)).
