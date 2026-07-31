@@ -48,6 +48,7 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 		Auth:          authHandlers,
 		Sessions:      sessions,
 		Queries:       queries,
+		DB:            sqlDB,
 		StaticHandler: NewStaticHandler(testFS),
 	})
 	return router, sessions, queries, sqlDB

@@ -61,6 +61,7 @@ func main() {
 		Auth:          authHandlers,
 		Sessions:      sessions,
 		Queries:       queries,
+		DB:            sqlDB,
 		StaticHandler: api.NewStaticHandler(web.FS),
 	})
 
