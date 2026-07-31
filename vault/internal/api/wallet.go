@@ -125,15 +125,15 @@ func (h *WalletHandler) PurchaseSlots(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to increase vault capacity", http.StatusInternalServerError)
 		return
 	}
+	used, err := txQueries.CountStoredItemsByOwner(ctx, playerID)
+	if err != nil {
+		http.Error(w, "failed to count stored items", http.StatusInternalServerError)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit purchase", http.StatusInternalServerError)
 		return
 	}
 
-	used, err := h.Queries.CountStoredItemsByOwner(ctx, playerID)
-	if err != nil {
-		http.Error(w, "failed to count stored items", http.StatusInternalServerError)
-		return
-	}
 	writeJSON(w, purchaseResponse{Slots: newCap.Slots, Used: used, Balance: newWallet.Balance})
 }
