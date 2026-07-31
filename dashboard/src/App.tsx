@@ -1,21 +1,60 @@
 import { useEffect, useState } from "react";
-import { getMe, getMyItems, type Player, type CanonicalItem } from "./api";
+import {
+  getMe,
+  getMyItems,
+  getWallet,
+  getVaultCapacity,
+  purchaseSlots,
+  type Player,
+  type CanonicalItem,
+  type Wallet,
+  type VaultCapacity,
+} from "./api";
 
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
   const [items, setItems] = useState<CanonicalItem[]>([]);
+  const [wallet, setWallet] = useState<Wallet | null>(null);
+  const [capacity, setCapacity] = useState<VaultCapacity | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const [purchasing, setPurchasing] = useState(false);
 
   useEffect(() => {
     getMe()
       .then(async (p) => {
         setPlayer(p);
-        if (p) setItems(await getMyItems());
+        if (p) {
+          const [fetchedItems, fetchedWallet, fetchedCapacity] = await Promise.all([
+            getMyItems(),
+            getWallet(),
+            getVaultCapacity(),
+          ]);
+          setItems(fetchedItems);
+          setWallet(fetchedWallet);
+          setCapacity(fetchedCapacity);
+        }
       })
       .catch((err) => setError(err instanceof Error ? err.message : "Something went wrong"))
       .finally(() => setLoading(false));
   }, []);
+
+  async function handleBuySlots() {
+    setPurchaseError(null);
+    setPurchasing(true);
+    try {
+      const result = await purchaseSlots();
+      setWallet({ balance: result.balance });
+      setCapacity((prev) =>
+        prev ? { ...prev, slots: result.slots, used: result.used } : prev,
+      );
+    } catch (err) {
+      setPurchaseError(err instanceof Error ? err.message : "Purchase failed");
+    } finally {
+      setPurchasing(false);
+    }
+  }
 
   if (loading) return <p>Loading…</p>;
 
@@ -33,6 +72,21 @@ export default function App() {
   return (
     <main>
       <h1>Welcome, {player.username}</h1>
+
+      {wallet && <p>Coins: {wallet.balance}</p>}
+      {capacity && (
+        <p>
+          Vault: {capacity.used}/{capacity.slots} slots
+        </p>
+      )}
+      {capacity && !capacity.atMax && (
+        <button onClick={handleBuySlots} disabled={purchasing}>
+          Buy +5 slots ({capacity.nextBandCost} coins)
+        </button>
+      )}
+      {capacity?.atMax && <p>Vault capacity is at maximum.</p>}
+      {purchaseError && <p>{purchaseError}</p>}
+
       <h2>Your items</h2>
       {items.length === 0 ? (
         <p>No items yet.</p>
