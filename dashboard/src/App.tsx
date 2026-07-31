@@ -80,7 +80,7 @@ export default function App() {
       )}
       {capacity && !capacity.atMax && (
         <button onClick={handleBuySlots} disabled={purchasing}>
-          Buy +5 slots ({capacity.nextBandCost} coins)
+          Buy +{capacity.slotsPerBand} slots ({capacity.nextBandCost} coins)
         </button>
       )}
       {capacity?.atMax && <p>Vault capacity is at maximum.</p>}

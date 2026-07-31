@@ -64,12 +64,13 @@ func TestVaultCapacityReturnsSlotsUsedAndNextCost(t *testing.T) {
 		Used         int64 `json:"used"`
 		NextBandCost int64 `json:"nextBandCost"`
 		AtMax        bool  `json:"atMax"`
+		SlotsPerBand int64 `json:"slotsPerBand"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("unmarshalling response: %v", err)
 	}
-	if got.Slots != 25 || got.Used != 0 || got.NextBandCost != 50 || got.AtMax {
-		t.Errorf("got %+v, want {Slots:25 Used:0 NextBandCost:50 AtMax:false}", got)
+	if got.Slots != 25 || got.Used != 0 || got.NextBandCost != 50 || got.AtMax || got.SlotsPerBand != 5 {
+		t.Errorf("got %+v, want {Slots:25 Used:0 NextBandCost:50 AtMax:false SlotsPerBand:5}", got)
 	}
 }
 

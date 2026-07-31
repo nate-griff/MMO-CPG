@@ -48,6 +48,7 @@ export interface VaultCapacity {
   used: number;
   nextBandCost: number;
   atMax: boolean;
+  slotsPerBand: number;
 }
 
 export async function getWallet(): Promise<Wallet> {

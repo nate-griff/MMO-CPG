@@ -43,7 +43,7 @@ describe("App", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false }),
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
         }),
       );
 
@@ -93,7 +93,7 @@ describe("App", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false }),
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
         }),
       );
 
@@ -125,7 +125,7 @@ describe("App", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false }),
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
         }),
       )
       .mockImplementationOnce(() =>
@@ -135,7 +135,7 @@ describe("App", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({ slots: 30, used: 0, nextBandCost: 58, atMax: false }),
+          json: async () => ({ slots: 30, used: 0, nextBandCost: 58, atMax: false, slotsPerBand: 5 }),
         }),
       );
 
@@ -162,7 +162,7 @@ describe("App", () => {
         Promise.resolve({
           ok: true,
           status: 200,
-          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false }),
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
         }),
       )
       .mockImplementationOnce(() =>

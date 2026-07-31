@@ -27,6 +27,7 @@ type vaultCapacityResponse struct {
 	Used         int64 `json:"used"`
 	NextBandCost int64 `json:"nextBandCost"`
 	AtMax        bool  `json:"atMax"`
+	SlotsPerBand int64 `json:"slotsPerBand"`
 }
 
 type purchaseResponse struct {
@@ -65,7 +66,7 @@ func (h *WalletHandler) VaultCapacity(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, nextCost, atMax := economy.NextBandCost(cfg, cap.Slots)
-	writeJSON(w, vaultCapacityResponse{Slots: cap.Slots, Used: used, NextBandCost: nextCost, AtMax: atMax})
+	writeJSON(w, vaultCapacityResponse{Slots: cap.Slots, Used: used, NextBandCost: nextCost, AtMax: atMax, SlotsPerBand: cfg.SlotsPerBand})
 }
 
 func (h *WalletHandler) PurchaseSlots(w http.ResponseWriter, r *http.Request) {
