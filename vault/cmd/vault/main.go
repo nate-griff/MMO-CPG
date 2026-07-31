@@ -55,7 +55,7 @@ func main() {
 	sessions.Cookie.Secure = strings.HasPrefix(cfg.BaseURL, "https://")
 
 	oauthConfig := auth.NewDiscordOAuthConfig(cfg.DiscordClientID, cfg.DiscordClientSecret, cfg.BaseURL)
-	authHandlers := auth.NewHandlers(oauthConfig, sessions, queries)
+	authHandlers := auth.NewHandlers(oauthConfig, sessions, queries, sqlDB)
 
 	router := api.NewRouter(api.Dependencies{
 		Auth:          authHandlers,
