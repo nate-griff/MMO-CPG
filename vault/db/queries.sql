@@ -9,6 +9,12 @@ SELECT * FROM players WHERE discord_id = ?;
 -- name: GetPlayerByID :one
 SELECT * FROM players WHERE id = ?;
 
+-- name: UpdatePlayerProfile :one
+UPDATE players
+SET username = sqlc.arg(username), avatar_url = sqlc.arg(avatar_url)
+WHERE id = sqlc.arg(id)
+RETURNING *;
+
 -- name: ListItemsByOwner :many
 SELECT * FROM canonical_items WHERE owner_id = ? ORDER BY created_at;
 

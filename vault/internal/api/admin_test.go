@@ -50,8 +50,8 @@ func TestAdminEconomyConfigRequiresSession(t *testing.T) {
 }
 
 func TestAdminEconomyConfigRejectsNonAdmin(t *testing.T) {
-	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"admin_user": {}})
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-1", Username: "regular_player"})
+	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"discord-admin": {}})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-regular", Username: "tester"})
 	if err != nil {
 		t.Fatalf("CreatePlayer: %v", err)
 	}
@@ -67,8 +67,8 @@ func TestAdminEconomyConfigRejectsNonAdmin(t *testing.T) {
 }
 
 func TestAdminGetAndPutEconomyConfig(t *testing.T) {
-	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"admin_user": {}})
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-1", Username: "admin_user"})
+	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"discord-admin": {}})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-admin", Username: "tester"})
 	if err != nil {
 		t.Fatalf("CreatePlayer: %v", err)
 	}
@@ -107,8 +107,8 @@ func TestAdminGetAndPutEconomyConfig(t *testing.T) {
 }
 
 func TestAdminPutEconomyConfigRejectsInvalidValues(t *testing.T) {
-	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"admin_user": {}})
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-1", Username: "admin_user"})
+	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"discord-admin": {}})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-admin", Username: "tester"})
 	if err != nil {
 		t.Fatalf("CreatePlayer: %v", err)
 	}

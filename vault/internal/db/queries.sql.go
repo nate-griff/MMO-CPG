@@ -310,3 +310,29 @@ func (q *Queries) UpdateEconomyConfig(ctx context.Context, arg UpdateEconomyConf
 	)
 	return i, err
 }
+
+const updatePlayerProfile = `-- name: UpdatePlayerProfile :one
+UPDATE players
+SET username = ?1, avatar_url = ?2
+WHERE id = ?3
+RETURNING id, discord_id, username, avatar_url, created_at
+`
+
+type UpdatePlayerProfileParams struct {
+	Username  string         `json:"username"`
+	AvatarUrl sql.NullString `json:"avatar_url"`
+	ID        string         `json:"id"`
+}
+
+func (q *Queries) UpdatePlayerProfile(ctx context.Context, arg UpdatePlayerProfileParams) (Player, error) {
+	row := q.db.QueryRowContext(ctx, updatePlayerProfile, arg.Username, arg.AvatarUrl, arg.ID)
+	var i Player
+	err := row.Scan(
+		&i.ID,
+		&i.DiscordID,
+		&i.Username,
+		&i.AvatarUrl,
+		&i.CreatedAt,
+	)
+	return i, err
+}

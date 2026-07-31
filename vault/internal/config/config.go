@@ -7,24 +7,24 @@ import (
 )
 
 type Config struct {
-	Port                  string
-	DBPath                string
-	DiscordClientID       string
-	DiscordClientSecret   string
-	BaseURL               string
-	AdminPort             string
-	AdminDiscordUsernames map[string]struct{}
+	Port                string
+	DBPath              string
+	DiscordClientID     string
+	DiscordClientSecret string
+	BaseURL             string
+	AdminPort           string
+	AdminDiscordIDs     map[string]struct{}
 }
 
 func Load() (Config, error) {
 	cfg := Config{
-		Port:                  getEnvDefault("PORT", "8080"),
-		DBPath:                getEnvDefault("DB_PATH", "vault.db"),
-		DiscordClientID:       os.Getenv("DISCORD_CLIENT_ID"),
-		DiscordClientSecret:   os.Getenv("DISCORD_CLIENT_SECRET"),
-		BaseURL:               os.Getenv("BASE_URL"),
-		AdminPort:             getEnvDefault("ADMIN_PORT", "8081"),
-		AdminDiscordUsernames: parseAllowlist(os.Getenv("ADMIN_DISCORD_USERNAMES")),
+		Port:                getEnvDefault("PORT", "8080"),
+		DBPath:              getEnvDefault("DB_PATH", "vault.db"),
+		DiscordClientID:     os.Getenv("DISCORD_CLIENT_ID"),
+		DiscordClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+		BaseURL:             os.Getenv("BASE_URL"),
+		AdminPort:           getEnvDefault("ADMIN_PORT", "8081"),
+		AdminDiscordIDs:     parseAllowlist(os.Getenv("ADMIN_DISCORD_IDS")),
 	}
 
 	var missing []string

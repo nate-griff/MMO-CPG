@@ -69,7 +69,7 @@ func main() {
 		Sessions:       sessions,
 		Queries:        queries,
 		DB:             sqlDB,
-		AdminAllowlist: cfg.AdminDiscordUsernames,
+		AdminAllowlist: cfg.AdminDiscordIDs,
 	})
 
 	errCh := make(chan error, 2)

@@ -37,7 +37,7 @@ func TestLoadDefaultsAdminPortAndEmptyAllowlist(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
 	t.Setenv("BASE_URL", "http://localhost:8080")
 	t.Setenv("ADMIN_PORT", "")
-	t.Setenv("ADMIN_DISCORD_USERNAMES", "")
+	t.Setenv("ADMIN_DISCORD_IDS", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -46,8 +46,8 @@ func TestLoadDefaultsAdminPortAndEmptyAllowlist(t *testing.T) {
 	if cfg.AdminPort != "8081" {
 		t.Errorf("expected default admin port 8081, got %q", cfg.AdminPort)
 	}
-	if len(cfg.AdminDiscordUsernames) != 0 {
-		t.Errorf("expected empty allowlist, got %v", cfg.AdminDiscordUsernames)
+	if len(cfg.AdminDiscordIDs) != 0 {
+		t.Errorf("expected empty allowlist, got %v", cfg.AdminDiscordIDs)
 	}
 }
 
@@ -55,19 +55,19 @@ func TestLoadParsesAdminAllowlist(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_ID", "id")
 	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
 	t.Setenv("BASE_URL", "http://localhost:8080")
-	t.Setenv("ADMIN_DISCORD_USERNAMES", " alice, bob ,,charlie")
+	t.Setenv("ADMIN_DISCORD_IDS", " 111111111111111111, 222222222222222222 ,,333333333333333333")
 
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"alice", "bob", "charlie"}
-	if len(cfg.AdminDiscordUsernames) != len(want) {
-		t.Fatalf("expected %d admins, got %d: %v", len(want), len(cfg.AdminDiscordUsernames), cfg.AdminDiscordUsernames)
+	want := []string{"111111111111111111", "222222222222222222", "333333333333333333"}
+	if len(cfg.AdminDiscordIDs) != len(want) {
+		t.Fatalf("expected %d admins, got %d: %v", len(want), len(cfg.AdminDiscordIDs), cfg.AdminDiscordIDs)
 	}
-	for _, name := range want {
-		if _, ok := cfg.AdminDiscordUsernames[name]; !ok {
-			t.Errorf("expected %q in allowlist", name)
+	for _, id := range want {
+		if _, ok := cfg.AdminDiscordIDs[id]; !ok {
+			t.Errorf("expected %q in allowlist", id)
 		}
 	}
 }

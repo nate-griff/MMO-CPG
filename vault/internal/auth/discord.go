@@ -74,6 +74,19 @@ type discordUser struct {
 	Avatar   string `json:"avatar"`
 }
 
+// discordAvatarURL composes a player's avatar CDN URL from their Discord ID
+// and avatar hash. avatarHash is Discord's raw avatar hash, not a URL;
+// avatar_url is documented and typed as a URL everywhere it's consumed (DB
+// column, models.Player.AvatarURL, the dashboard's TypeScript Player type),
+// so this composes the real CDN URL rather than storing the hash as-is.
+// Returns "" if the user has no avatar set.
+func discordAvatarURL(discordID, avatarHash string) string {
+	if avatarHash == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png", discordID, avatarHash)
+}
+
 func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
@@ -98,16 +111,20 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	player, err := h.Queries.GetPlayerByDiscordID(ctx, du.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// du.Avatar is Discord's raw avatar hash, not a URL. avatar_url is
-		// documented and typed as a URL everywhere it's consumed (DB column,
-		// models.Player.AvatarURL, the dashboard's TypeScript Player type), so
-		// compose the real CDN URL here rather than storing the hash as-is.
-		var avatarURL string
-		if du.Avatar != "" {
-			avatarURL = fmt.Sprintf("https://cdn.discordapp.com/avatars/%s/%s.png", du.ID, du.Avatar)
-		}
-		player, err = h.createPlayerWithEconomyDefaults(ctx, du.ID, du.Username, avatarURL)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		player, err = h.createPlayerWithEconomyDefaults(ctx, du.ID, du.Username, discordAvatarURL(du.ID, du.Avatar))
+	case err == nil:
+		// Refresh username/avatar on every login so a stale Discord handle
+		// (e.g. after the player renamed) never lingers past a login. This
+		// also matters for security: RequireAdmin keys off DiscordID, not
+		// username, but keeping the displayed username current avoids
+		// showing a player's old handle indefinitely.
+		player, err = h.Queries.UpdatePlayerProfile(ctx, db.UpdatePlayerProfileParams{
+			Username:  du.Username,
+			AvatarUrl: sql.NullString{String: discordAvatarURL(du.ID, du.Avatar), Valid: du.Avatar != ""},
+			ID:        player.ID,
+		})
 	}
 	if err != nil {
 		http.Error(w, "failed to load player", http.StatusInternalServerError)
@@ -210,9 +227,9 @@ func RequireSession(sm *scs.SessionManager) func(http.Handler) http.Handler {
 // RequireAdmin gates access to the second, admin-only HTTP listener. It must
 // run after RequireSession in the middleware chain (it assumes a valid
 // player session already exists) and checks the session's player's Discord
-// username against allowlist — the same ADMIN_DISCORD_USERNAMES set loaded
-// once at startup, not re-read per request. Being on the allowlist is
-// sufficient by itself; there is no further activation step.
+// user ID against allowlist — the same ADMIN_DISCORD_IDS set loaded once at
+// startup, not re-read per request. Being on the allowlist is sufficient by
+// itself; there is no further activation step.
 func RequireAdmin(sessions *scs.SessionManager, queries *db.Queries, allowlist map[string]struct{}) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +239,7 @@ func RequireAdmin(sessions *scs.SessionManager, queries *db.Queries, allowlist m
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
-			if _, ok := allowlist[player.Username]; !ok {
+			if _, ok := allowlist[player.DiscordID]; !ok {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}

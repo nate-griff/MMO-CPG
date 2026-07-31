@@ -32,13 +32,13 @@ func newAdminTestQueries(t *testing.T) *db.Queries {
 
 func TestRequireAdminRejectsPlayerNotOnAllowlist(t *testing.T) {
 	queries := newAdminTestQueries(t)
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-1", Username: "regular_player"})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-regular", Username: "tester"})
 	if err != nil {
 		t.Fatalf("CreatePlayer: %v", err)
 	}
 
 	sessions := scs.New()
-	allowlist := map[string]struct{}{"admin_user": {}}
+	allowlist := map[string]struct{}{"discord-admin": {}}
 	middleware := RequireAdmin(sessions, queries, allowlist)
 
 	mux := http.NewServeMux()
@@ -73,13 +73,13 @@ func TestRequireAdminRejectsPlayerNotOnAllowlist(t *testing.T) {
 
 func TestRequireAdminAllowsPlayerOnAllowlist(t *testing.T) {
 	queries := newAdminTestQueries(t)
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-1", Username: "admin_user"})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-admin", Username: "tester"})
 	if err != nil {
 		t.Fatalf("CreatePlayer: %v", err)
 	}
 
 	sessions := scs.New()
-	allowlist := map[string]struct{}{"admin_user": {}}
+	allowlist := map[string]struct{}{"discord-admin": {}}
 	middleware := RequireAdmin(sessions, queries, allowlist)
 
 	mux := http.NewServeMux()
