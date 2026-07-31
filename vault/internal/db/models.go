@@ -39,6 +39,16 @@ type CheckoutSession struct {
 	Status          string       `json:"status"`
 }
 
+type EconomyConfig struct {
+	ID                int64     `json:"id"`
+	StartingSlots     int64     `json:"starting_slots"`
+	SlotsPerBand      int64     `json:"slots_per_band"`
+	BandBaseCost      int64     `json:"band_base_cost"`
+	BandGrowthPercent int64     `json:"band_growth_percent"`
+	MaxSlots          int64     `json:"max_slots"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
 type ImportRule struct {
 	ID                       string         `json:"id"`
 	GameID                   string         `json:"game_id"`
@@ -62,4 +72,25 @@ type Session struct {
 	Token  string  `json:"token"`
 	Data   []byte  `json:"data"`
 	Expiry float64 `json:"expiry"`
+}
+
+type VaultCapacity struct {
+	PlayerID  string    `json:"player_id"`
+	Slots     int64     `json:"slots"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type Wallet struct {
+	PlayerID  string    `json:"player_id"`
+	Balance   int64     `json:"balance"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type WalletTransaction struct {
+	ID           string    `json:"id"`
+	PlayerID     string    `json:"player_id"`
+	Amount       int64     `json:"amount"`
+	BalanceAfter int64     `json:"balance_after"`
+	Reason       string    `json:"reason"`
+	CreatedAt    time.Time `json:"created_at"`
 }

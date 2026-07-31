@@ -38,3 +38,43 @@ export async function getMyItems(): Promise<CanonicalItem[]> {
   if (!res.ok) throw new Error(`GET /api/players/me/items failed: ${res.status}`);
   return res.json();
 }
+
+export interface Wallet {
+  balance: number;
+}
+
+export interface VaultCapacity {
+  slots: number;
+  used: number;
+  nextBandCost: number;
+  atMax: boolean;
+  slotsPerBand: number;
+}
+
+export async function getWallet(): Promise<Wallet> {
+  const res = await fetch("/api/players/me/wallet", { credentials: "include" });
+  if (!res.ok) throw new Error(`GET /api/players/me/wallet failed: ${res.status}`);
+  return res.json();
+}
+
+export async function getVaultCapacity(): Promise<VaultCapacity> {
+  const res = await fetch("/api/players/me/vault-capacity", { credentials: "include" });
+  if (!res.ok) throw new Error(`GET /api/players/me/vault-capacity failed: ${res.status}`);
+  return res.json();
+}
+
+export async function purchaseSlots(): Promise<{
+  slots: number;
+  used: number;
+  balance: number;
+}> {
+  const res = await fetch("/api/players/me/vault-capacity/purchase", {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST purchase failed: ${res.status}`);
+  }
+  return res.json();
+}

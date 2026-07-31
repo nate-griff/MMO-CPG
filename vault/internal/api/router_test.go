@@ -35,7 +35,7 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 	queries := db.New(sqlDB)
 	sessions := scs.New()
 
-	authHandlers := auth.NewHandlers(&oauth2.Config{}, sessions, queries)
+	authHandlers := auth.NewHandlers(&oauth2.Config{}, sessions, queries, sqlDB)
 	// testFS stands in for the real dashboard build (vault/web, gitignored
 	// build output) so this test suite never depends on an external build
 	// artifact being present on disk. It only needs to prove NewStaticHandler's
@@ -48,6 +48,7 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 		Auth:          authHandlers,
 		Sessions:      sessions,
 		Queries:       queries,
+		DB:            sqlDB,
 		StaticHandler: NewStaticHandler(testFS),
 	})
 	return router, sessions, queries, sqlDB

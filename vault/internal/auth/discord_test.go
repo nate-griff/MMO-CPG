@@ -19,7 +19,7 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
 )
 
-func newTestQueries(t *testing.T) *db.Queries {
+func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
 	sqlDB, err := sql.Open("sqlite", path)
@@ -30,7 +30,7 @@ func newTestQueries(t *testing.T) *db.Queries {
 	if err := migrations.Run(sqlDB); err != nil {
 		t.Fatalf("running migrations: %v", err)
 	}
-	return db.New(sqlDB)
+	return db.New(sqlDB), sqlDB
 }
 
 // fakeDiscord serves both the OAuth token endpoint and the user-info endpoint.
@@ -60,6 +60,36 @@ func fakeDiscord(t *testing.T) *httptest.Server {
 	return httptest.NewServer(mux)
 }
 
+// fakeDiscordWithUsername serves both the OAuth token endpoint and the
+// user-info endpoint, like fakeDiscord, but reads the returned username from
+// username on every request to /users/@me — letting a test simulate the
+// same Discord user renaming between logins.
+func fakeDiscordWithUsername(t *testing.T, username *string) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"access_token": "fake-access-token",
+			"token_type":   "Bearer",
+			"expires_in":   604800,
+		})
+	})
+	mux.HandleFunc("/users/@me", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fake-access-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"id":       "discord-user-1",
+			"username": *username,
+			"avatar":   "avatarhash",
+		})
+	})
+	return httptest.NewServer(mux)
+}
+
 // sessionCookieValue returns the "session" cookie's current value from jar
 // for u, or "" if it isn't set.
 func sessionCookieValue(t *testing.T, jar http.CookieJar, u *url.URL) string {
@@ -77,7 +107,7 @@ func TestLoginRedirectsToDiscordWithState(t *testing.T) {
 		ClientID:    "client-id",
 		RedirectURL: "http://localhost:8080/auth/discord/callback",
 		Endpoint:    discordEndpoint,
-	}, scs.New(), nil)
+	}, scs.New(), nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/auth/discord/login", nil)
 	rec := httptest.NewRecorder()
@@ -103,7 +133,7 @@ func TestFullOAuthRoundTripCreatesPlayerAndSession(t *testing.T) {
 	discord := fakeDiscord(t)
 	defer discord.Close()
 
-	queries := newTestQueries(t)
+	queries, sqlDB := newTestQueries(t)
 	sessions := scs.New()
 
 	oauthCfg := &oauth2.Config{
@@ -115,7 +145,7 @@ func TestFullOAuthRoundTripCreatesPlayerAndSession(t *testing.T) {
 			TokenURL: discord.URL + "/oauth2/token",
 		},
 	}
-	h := NewHandlers(oauthCfg, sessions, queries)
+	h := NewHandlers(oauthCfg, sessions, queries, sqlDB)
 	h.UserInfoURL = discord.URL + "/users/@me"
 
 	mux := http.NewServeMux()
@@ -204,10 +234,180 @@ func TestFullOAuthRoundTripCreatesPlayerAndSession(t *testing.T) {
 	}
 }
 
-func TestCallbackRejectsMismatchedState(t *testing.T) {
-	queries := newTestQueries(t)
+// TestCallbackRefreshesUsernameOnSubsequentLogin is the regression test for
+// the "keep players.username fresh on every login" fix: RequireAdmin keys
+// off the immutable Discord user ID, not username, but a stale username
+// displayed in the UI (or matched against old allowlist entries by anyone
+// still reading it that way) is a related staleness bug worth closing while
+// touching this code. Logs the same Discord user in twice with a different
+// username the second time, and asserts the stored player.Username reflects
+// the second login, not the first.
+func TestCallbackRefreshesUsernameOnSubsequentLogin(t *testing.T) {
+	username := "firstname"
+	discord := fakeDiscordWithUsername(t, &username)
+	defer discord.Close()
+
+	queries, sqlDB := newTestQueries(t)
 	sessions := scs.New()
-	h := NewHandlers(&oauth2.Config{Endpoint: discordEndpoint}, sessions, queries)
+
+	oauthCfg := &oauth2.Config{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		RedirectURL:  "http://localhost:8080/auth/discord/callback",
+		Endpoint: oauth2.Endpoint{
+			AuthURL:  discord.URL + "/oauth2/authorize",
+			TokenURL: discord.URL + "/oauth2/token",
+		},
+	}
+	h := NewHandlers(oauthCfg, sessions, queries, sqlDB)
+	h.UserInfoURL = discord.URL + "/users/@me"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/discord/login", h.Login)
+	mux.HandleFunc("/auth/discord/callback", h.Callback)
+
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	login := func() {
+		resp, err := client.Get(srv.URL + "/auth/discord/login")
+		if err != nil {
+			t.Fatalf("GET login: %v", err)
+		}
+		resp.Body.Close()
+		loc, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatalf("parsing login redirect: %v", err)
+		}
+		state := loc.Query().Get("state")
+
+		resp, err = client.Get(srv.URL + "/auth/discord/callback?code=fake-code&state=" + state)
+		if err != nil {
+			t.Fatalf("GET callback: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Fatalf("expected 302 from callback, got %d", resp.StatusCode)
+		}
+	}
+
+	login() // first login creates the player with username "firstname"
+
+	player, err := queries.GetPlayerByDiscordID(t.Context(), "discord-user-1")
+	if err != nil {
+		t.Fatalf("expected player to be created after first login: %v", err)
+	}
+	if player.Username != "firstname" {
+		t.Fatalf("expected username %q after first login, got %q", "firstname", player.Username)
+	}
+	firstPlayerID := player.ID
+
+	username = "secondname" // the same Discord user renames before logging in again
+	login()
+
+	player, err = queries.GetPlayerByDiscordID(t.Context(), "discord-user-1")
+	if err != nil {
+		t.Fatalf("GetPlayerByDiscordID after second login: %v", err)
+	}
+	if player.ID != firstPlayerID {
+		t.Fatalf("expected the same player row to be reused across logins, got a different ID %q vs %q", player.ID, firstPlayerID)
+	}
+	if player.Username != "secondname" {
+		t.Fatalf("expected username to be refreshed to %q after second login, got %q", "secondname", player.Username)
+	}
+}
+
+func TestCallbackBootstrapsWalletAndVaultCapacity(t *testing.T) {
+	discord := fakeDiscord(t)
+	defer discord.Close()
+
+	queries, sqlDB := newTestQueries(t)
+	sessions := scs.New()
+
+	oauthCfg := &oauth2.Config{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		RedirectURL:  "http://localhost:8080/auth/discord/callback",
+		Endpoint: oauth2.Endpoint{
+			AuthURL:  discord.URL + "/oauth2/authorize",
+			TokenURL: discord.URL + "/oauth2/token",
+		},
+	}
+	h := NewHandlers(oauthCfg, sessions, queries, sqlDB)
+	h.UserInfoURL = discord.URL + "/users/@me"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/discord/login", h.Login)
+	mux.HandleFunc("/auth/discord/callback", h.Callback)
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	defer srv.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{
+		Jar: jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	resp, err := client.Get(srv.URL + "/auth/discord/login")
+	if err != nil {
+		t.Fatalf("GET login: %v", err)
+	}
+	resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parsing login redirect: %v", err)
+	}
+	state := loc.Query().Get("state")
+
+	resp, err = client.Get(srv.URL + "/auth/discord/callback?code=fake-code&state=" + state)
+	if err != nil {
+		t.Fatalf("GET callback: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 from callback, got %d", resp.StatusCode)
+	}
+
+	player, err := queries.GetPlayerByDiscordID(t.Context(), "discord-user-1")
+	if err != nil {
+		t.Fatalf("expected player to be created: %v", err)
+	}
+
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("expected wallet to be created for new player: %v", err)
+	}
+	if wallet.Balance != 0 {
+		t.Errorf("expected starting balance 0, got %d", wallet.Balance)
+	}
+
+	cap, err := queries.GetVaultCapacityByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("expected vault capacity to be created for new player: %v", err)
+	}
+	econCfg, err := queries.GetEconomyConfig(t.Context())
+	if err != nil {
+		t.Fatalf("GetEconomyConfig: %v", err)
+	}
+	if cap.Slots != econCfg.StartingSlots {
+		t.Errorf("expected starting slots %d, got %d", econCfg.StartingSlots, cap.Slots)
+	}
+}
+
+func TestCallbackRejectsMismatchedState(t *testing.T) {
+	queries, sqlDB := newTestQueries(t)
+	sessions := scs.New()
+	h := NewHandlers(&oauth2.Config{Endpoint: discordEndpoint}, sessions, queries, sqlDB)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/auth/discord/login", h.Login)
@@ -316,9 +516,9 @@ func TestRequireSessionAuthorized(t *testing.T) {
 }
 
 func TestLogout(t *testing.T) {
-	queries := newTestQueries(t)
+	queries, sqlDB := newTestQueries(t)
 	sessions := scs.New()
-	h := NewHandlers(&oauth2.Config{Endpoint: discordEndpoint}, sessions, queries)
+	h := NewHandlers(&oauth2.Config{Endpoint: discordEndpoint}, sessions, queries, sqlDB)
 
 	mux := http.NewServeMux()
 

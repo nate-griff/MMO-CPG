@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -11,10 +12,12 @@ import (
 )
 
 type Dependencies struct {
-	Auth          *auth.Handlers
-	Sessions      *scs.SessionManager
-	Queries       *db.Queries
-	StaticHandler http.Handler
+	Auth           *auth.Handlers
+	Sessions       *scs.SessionManager
+	Queries        *db.Queries
+	DB             *sql.DB
+	StaticHandler  http.Handler
+	AdminAllowlist map[string]struct{}
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -30,10 +33,14 @@ func NewRouter(deps Dependencies) http.Handler {
 	r.Post("/auth/logout", deps.Auth.Logout)
 
 	playersHandler := &PlayersHandler{Sessions: deps.Sessions, Queries: deps.Queries}
+	walletHandler := &WalletHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireSession(deps.Sessions))
 		r.Get("/players/me", playersHandler.Me)
 		r.Get("/players/me/items", playersHandler.MyItems)
+		r.Get("/players/me/wallet", walletHandler.Wallet)
+		r.Get("/players/me/vault-capacity", walletHandler.VaultCapacity)
+		r.Post("/players/me/vault-capacity/purchase", walletHandler.PurchaseSlots)
 	})
 
 	if deps.StaticHandler != nil {

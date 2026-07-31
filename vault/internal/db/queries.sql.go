@@ -10,6 +10,17 @@ import (
 	"database/sql"
 )
 
+const countStoredItemsByOwner = `-- name: CountStoredItemsByOwner :one
+SELECT COUNT(*) FROM canonical_items WHERE owner_id = ? AND vault_state IN ('Stored', 'CheckedOut')
+`
+
+func (q *Queries) CountStoredItemsByOwner(ctx context.Context, ownerID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countStoredItemsByOwner, ownerID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createPlayer = `-- name: CreatePlayer :one
 INSERT INTO players (id, discord_id, username, avatar_url)
 VALUES (?, ?, ?, ?)
@@ -37,6 +48,105 @@ func (q *Queries) CreatePlayer(ctx context.Context, arg CreatePlayerParams) (Pla
 		&i.Username,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createVaultCapacity = `-- name: CreateVaultCapacity :one
+INSERT INTO vault_capacities (player_id, slots) VALUES (?, ?) RETURNING player_id, slots, updated_at
+`
+
+type CreateVaultCapacityParams struct {
+	PlayerID string `json:"player_id"`
+	Slots    int64  `json:"slots"`
+}
+
+func (q *Queries) CreateVaultCapacity(ctx context.Context, arg CreateVaultCapacityParams) (VaultCapacity, error) {
+	row := q.db.QueryRowContext(ctx, createVaultCapacity, arg.PlayerID, arg.Slots)
+	var i VaultCapacity
+	err := row.Scan(&i.PlayerID, &i.Slots, &i.UpdatedAt)
+	return i, err
+}
+
+const createWallet = `-- name: CreateWallet :one
+INSERT INTO wallets (player_id) VALUES (?) RETURNING player_id, balance, updated_at
+`
+
+func (q *Queries) CreateWallet(ctx context.Context, playerID string) (Wallet, error) {
+	row := q.db.QueryRowContext(ctx, createWallet, playerID)
+	var i Wallet
+	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
+	return i, err
+}
+
+const createWalletTransaction = `-- name: CreateWalletTransaction :one
+INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason)
+VALUES (?, ?, ?, ?, ?)
+RETURNING id, player_id, amount, balance_after, reason, created_at
+`
+
+type CreateWalletTransactionParams struct {
+	ID           string `json:"id"`
+	PlayerID     string `json:"player_id"`
+	Amount       int64  `json:"amount"`
+	BalanceAfter int64  `json:"balance_after"`
+	Reason       string `json:"reason"`
+}
+
+func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletTransactionParams) (WalletTransaction, error) {
+	row := q.db.QueryRowContext(ctx, createWalletTransaction,
+		arg.ID,
+		arg.PlayerID,
+		arg.Amount,
+		arg.BalanceAfter,
+		arg.Reason,
+	)
+	var i WalletTransaction
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.Amount,
+		&i.BalanceAfter,
+		&i.Reason,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const debitWallet = `-- name: DebitWallet :one
+UPDATE wallets
+SET balance = balance - ?1, updated_at = CURRENT_TIMESTAMP
+WHERE player_id = ?2
+RETURNING player_id, balance, updated_at
+`
+
+type DebitWalletParams struct {
+	Amount   int64  `json:"amount"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) DebitWallet(ctx context.Context, arg DebitWalletParams) (Wallet, error) {
+	row := q.db.QueryRowContext(ctx, debitWallet, arg.Amount, arg.PlayerID)
+	var i Wallet
+	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
+	return i, err
+}
+
+const getEconomyConfig = `-- name: GetEconomyConfig :one
+SELECT id, starting_slots, slots_per_band, band_base_cost, band_growth_percent, max_slots, updated_at FROM economy_config WHERE id = 1
+`
+
+func (q *Queries) GetEconomyConfig(ctx context.Context) (EconomyConfig, error) {
+	row := q.db.QueryRowContext(ctx, getEconomyConfig)
+	var i EconomyConfig
+	err := row.Scan(
+		&i.ID,
+		&i.StartingSlots,
+		&i.SlotsPerBand,
+		&i.BandBaseCost,
+		&i.BandGrowthPercent,
+		&i.MaxSlots,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -72,6 +182,47 @@ func (q *Queries) GetPlayerByID(ctx context.Context, id string) (Player, error) 
 		&i.AvatarUrl,
 		&i.CreatedAt,
 	)
+	return i, err
+}
+
+const getVaultCapacityByPlayerID = `-- name: GetVaultCapacityByPlayerID :one
+SELECT player_id, slots, updated_at FROM vault_capacities WHERE player_id = ?
+`
+
+func (q *Queries) GetVaultCapacityByPlayerID(ctx context.Context, playerID string) (VaultCapacity, error) {
+	row := q.db.QueryRowContext(ctx, getVaultCapacityByPlayerID, playerID)
+	var i VaultCapacity
+	err := row.Scan(&i.PlayerID, &i.Slots, &i.UpdatedAt)
+	return i, err
+}
+
+const getWalletByPlayerID = `-- name: GetWalletByPlayerID :one
+SELECT player_id, balance, updated_at FROM wallets WHERE player_id = ?
+`
+
+func (q *Queries) GetWalletByPlayerID(ctx context.Context, playerID string) (Wallet, error) {
+	row := q.db.QueryRowContext(ctx, getWalletByPlayerID, playerID)
+	var i Wallet
+	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
+	return i, err
+}
+
+const incrementVaultCapacitySlots = `-- name: IncrementVaultCapacitySlots :one
+UPDATE vault_capacities
+SET slots = slots + ?1, updated_at = CURRENT_TIMESTAMP
+WHERE player_id = ?2
+RETURNING player_id, slots, updated_at
+`
+
+type IncrementVaultCapacitySlotsParams struct {
+	Delta    int64  `json:"delta"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) IncrementVaultCapacitySlots(ctx context.Context, arg IncrementVaultCapacitySlotsParams) (VaultCapacity, error) {
+	row := q.db.QueryRowContext(ctx, incrementVaultCapacitySlots, arg.Delta, arg.PlayerID)
+	var i VaultCapacity
+	err := row.Scan(&i.PlayerID, &i.Slots, &i.UpdatedAt)
 	return i, err
 }
 
@@ -117,4 +268,71 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateEconomyConfig = `-- name: UpdateEconomyConfig :one
+UPDATE economy_config
+SET starting_slots = ?1,
+    slots_per_band = ?2,
+    band_base_cost = ?3,
+    band_growth_percent = ?4,
+    max_slots = ?5,
+    updated_at = CURRENT_TIMESTAMP
+WHERE id = 1
+RETURNING id, starting_slots, slots_per_band, band_base_cost, band_growth_percent, max_slots, updated_at
+`
+
+type UpdateEconomyConfigParams struct {
+	StartingSlots     int64 `json:"starting_slots"`
+	SlotsPerBand      int64 `json:"slots_per_band"`
+	BandBaseCost      int64 `json:"band_base_cost"`
+	BandGrowthPercent int64 `json:"band_growth_percent"`
+	MaxSlots          int64 `json:"max_slots"`
+}
+
+func (q *Queries) UpdateEconomyConfig(ctx context.Context, arg UpdateEconomyConfigParams) (EconomyConfig, error) {
+	row := q.db.QueryRowContext(ctx, updateEconomyConfig,
+		arg.StartingSlots,
+		arg.SlotsPerBand,
+		arg.BandBaseCost,
+		arg.BandGrowthPercent,
+		arg.MaxSlots,
+	)
+	var i EconomyConfig
+	err := row.Scan(
+		&i.ID,
+		&i.StartingSlots,
+		&i.SlotsPerBand,
+		&i.BandBaseCost,
+		&i.BandGrowthPercent,
+		&i.MaxSlots,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updatePlayerProfile = `-- name: UpdatePlayerProfile :one
+UPDATE players
+SET username = ?1, avatar_url = ?2
+WHERE id = ?3
+RETURNING id, discord_id, username, avatar_url, created_at
+`
+
+type UpdatePlayerProfileParams struct {
+	Username  string         `json:"username"`
+	AvatarUrl sql.NullString `json:"avatar_url"`
+	ID        string         `json:"id"`
+}
+
+func (q *Queries) UpdatePlayerProfile(ctx context.Context, arg UpdatePlayerProfileParams) (Player, error) {
+	row := q.db.QueryRowContext(ctx, updatePlayerProfile, arg.Username, arg.AvatarUrl, arg.ID)
+	var i Player
+	err := row.Scan(
+		&i.ID,
+		&i.DiscordID,
+		&i.Username,
+		&i.AvatarUrl,
+		&i.CreatedAt,
+	)
+	return i, err
 }
