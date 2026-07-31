@@ -62,6 +62,23 @@ func TestNextBandCostDerivesBandFromCurrentSlots(t *testing.T) {
 	}
 }
 
+func TestNextBandCostClampsBandToOneWhenStartingSlotsExceedsCurrent(t *testing.T) {
+	cfg := testConfig()
+	cfg.StartingSlots = 100 // admin raised starting_slots above this player's current capacity
+
+	band, cost, atMax := NextBandCost(cfg, 25)
+	if atMax {
+		t.Fatal("expected atMax=false")
+	}
+	if band != 1 {
+		t.Errorf("band = %d, want 1 (clamped, not negative)", band)
+	}
+	wantCost := BandCost(cfg, 1)
+	if cost != wantCost {
+		t.Errorf("cost = %d, want %d (base cost, not a discount)", cost, wantCost)
+	}
+}
+
 func TestNextBandCostReportsAtMax(t *testing.T) {
 	cfg := testConfig()
 	_, _, atMax := NextBandCost(cfg, cfg.MaxSlots)

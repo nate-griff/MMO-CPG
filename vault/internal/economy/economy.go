@@ -27,6 +27,9 @@ func NextBandCost(cfg db.EconomyConfig, currentSlots int64) (band int64, cost in
 		return 0, 0, true
 	}
 	band = (currentSlots-cfg.StartingSlots)/cfg.SlotsPerBand + 1
+	if band < 1 {
+		band = 1
+	}
 	return band, BandCost(cfg, band), false
 }
 
