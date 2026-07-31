@@ -26,7 +26,7 @@ func TestRunAppliesAllTables(t *testing.T) {
 		t.Fatalf("Run() failed: %v", err)
 	}
 
-	wantTables := []string{"players", "canonical_items", "import_rules", "checkout_sessions", "sessions"}
+	wantTables := []string{"players", "canonical_items", "import_rules", "checkout_sessions", "sessions", "wallets", "wallet_transactions", "vault_capacities", "economy_config"}
 	for _, table := range wantTables {
 		var name string
 		err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
