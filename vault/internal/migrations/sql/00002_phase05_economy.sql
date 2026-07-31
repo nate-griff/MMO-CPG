@@ -32,6 +32,10 @@ CREATE TABLE economy_config (
 );
 INSERT INTO economy_config (id) VALUES (1);
 
+INSERT INTO wallets (player_id) SELECT id FROM players;
+INSERT INTO vault_capacities (player_id, slots)
+    SELECT id, (SELECT starting_slots FROM economy_config WHERE id = 1) FROM players;
+
 -- +goose Down
 DROP TABLE economy_config;
 DROP TABLE vault_capacities;
