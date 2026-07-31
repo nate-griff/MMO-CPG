@@ -206,3 +206,27 @@ func RequireSession(sm *scs.SessionManager) func(http.Handler) http.Handler {
 		})
 	}
 }
+
+// RequireAdmin gates access to the second, admin-only HTTP listener. It must
+// run after RequireSession in the middleware chain (it assumes a valid
+// player session already exists) and checks the session's player's Discord
+// username against allowlist — the same ADMIN_DISCORD_USERNAMES set loaded
+// once at startup, not re-read per request. Being on the allowlist is
+// sufficient by itself; there is no further activation step.
+func RequireAdmin(sessions *scs.SessionManager, queries *db.Queries, allowlist map[string]struct{}) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			playerID := sessions.GetString(r.Context(), SessionKeyPlayerID)
+			player, err := queries.GetPlayerByID(r.Context(), playerID)
+			if err != nil {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			if _, ok := allowlist[player.Username]; !ok {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}

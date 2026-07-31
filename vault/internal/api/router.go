@@ -12,11 +12,12 @@ import (
 )
 
 type Dependencies struct {
-	Auth          *auth.Handlers
-	Sessions      *scs.SessionManager
-	Queries       *db.Queries
-	DB            *sql.DB
-	StaticHandler http.Handler
+	Auth           *auth.Handlers
+	Sessions       *scs.SessionManager
+	Queries        *db.Queries
+	DB             *sql.DB
+	StaticHandler  http.Handler
+	AdminAllowlist map[string]struct{}
 }
 
 func NewRouter(deps Dependencies) http.Handler {

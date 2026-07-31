@@ -65,8 +65,21 @@ func main() {
 		StaticHandler: api.NewStaticHandler(web.FS),
 	})
 
-	log.Printf("listening on :%s", cfg.Port)
-	if err := http.ListenAndServe(":"+cfg.Port, router); err != nil {
-		log.Fatal(err)
-	}
+	adminRouter := api.NewAdminRouter(api.Dependencies{
+		Sessions:       sessions,
+		Queries:        queries,
+		DB:             sqlDB,
+		AdminAllowlist: cfg.AdminDiscordUsernames,
+	})
+
+	errCh := make(chan error, 2)
+	go func() {
+		log.Printf("listening on :%s", cfg.Port)
+		errCh <- http.ListenAndServe(":"+cfg.Port, router)
+	}()
+	go func() {
+		log.Printf("admin listening on :%s", cfg.AdminPort)
+		errCh <- http.ListenAndServe(":"+cfg.AdminPort, adminRouter)
+	}()
+	log.Fatal(<-errCh)
 }
