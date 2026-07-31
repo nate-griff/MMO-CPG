@@ -62,7 +62,11 @@ export async function getVaultCapacity(): Promise<VaultCapacity> {
   return res.json();
 }
 
-export async function purchaseSlots(): Promise<VaultCapacity & { balance: number }> {
+export async function purchaseSlots(): Promise<{
+  slots: number;
+  used: number;
+  balance: number;
+}> {
   const res = await fetch("/api/players/me/vault-capacity/purchase", {
     method: "POST",
     credentials: "include",

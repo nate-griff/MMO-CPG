@@ -130,6 +130,13 @@ describe("App", () => {
       )
       .mockImplementationOnce(() =>
         Promise.resolve({ ok: true, status: 200, json: async () => ({ slots: 30, used: 0, balance: 50 }) }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 30, used: 0, nextBandCost: 58, atMax: false }),
+        }),
       );
 
     render(<App />);
@@ -139,6 +146,9 @@ describe("App", () => {
 
     expect(await screen.findByText("Coins: 50")).toBeInTheDocument();
     expect(screen.getByText("Vault: 0/30 slots")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("button", { name: /Buy \+5 slots \(58 coins\)/ }),
+    ).toBeInTheDocument();
   });
 
   it("shows the rejection message when a purchase fails", async () => {

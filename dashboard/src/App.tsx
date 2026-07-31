@@ -46,9 +46,8 @@ export default function App() {
     try {
       const result = await purchaseSlots();
       setWallet({ balance: result.balance });
-      setCapacity((prev) =>
-        prev ? { ...prev, slots: result.slots, used: result.used } : prev,
-      );
+      const refreshedCapacity = await getVaultCapacity();
+      setCapacity(refreshedCapacity);
     } catch (err) {
       setPurchaseError(err instanceof Error ? err.message : "Purchase failed");
     } finally {
