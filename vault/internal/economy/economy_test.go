@@ -1,6 +1,7 @@
 package economy
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -26,6 +27,18 @@ func TestBandCostMatchesVerifiedCurve(t *testing.T) {
 		if got := BandCost(cfg, band); got != w {
 			t.Errorf("BandCost(band=%d) = %d, want %d", band, got, w)
 		}
+	}
+}
+
+func TestBandCostSaturatesInsteadOfOverflowingNegative(t *testing.T) {
+	cfg := testConfig() // default growth: 15% per band
+
+	got := BandCost(cfg, 10000)
+	if got != math.MaxInt64 {
+		t.Errorf("BandCost(band=10000) = %d, want %d (saturated, not a negative overflow)", got, int64(math.MaxInt64))
+	}
+	if got < 0 {
+		t.Fatalf("BandCost(band=10000) = %d is negative; overflow guard failed", got)
 	}
 }
 
