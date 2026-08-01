@@ -1,0 +1,1 @@
+For documentation, check out the [wiki](https://github.com/nate-griff/MMO-CPG/wiki)
