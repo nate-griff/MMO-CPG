@@ -6,7 +6,7 @@
 
 **Architecture:** Extends the existing Go vault service (chi router, sqlc/SQLite, scs sessions) with a new migration, new handler files following the established package-per-concern layout, and a combined session-or-bearer-token auth middleware. Extends the React dashboard with view components (no router — matches the existing single-page pattern). Adds a new Fabric mod project under `adapters/minecraft/` that talks to the vault exclusively over the new adapter-token-authenticated `/api` surface.
 
-**Tech Stack:** Go 1.25 / chi v5 / sqlc v1.27 / goose / SQLite (vault, unchanged from Phase 0/0.5). React 19 / TypeScript / Vite / Vitest (dashboard, unchanged). Java (Fabric mod, new) targeting Minecraft **1.21.11** — not the actual-latest **26.2** (Minecraft has moved to calendar versioning since this project's design docs were written; 26.2 is the newest *stable release*, confirmed live against `meta.fabricmc.net` on 2026-08-03, but Yarn mappings — the human-readable API names virtually all Fabric mod code is written against — hadn't been published for it as of the same check, only up through 1.21.11. Targeting 26.2 today would mean coding against raw intermediary names. 1.21.11 is the newest version that's actually developable; re-verify at Task 14 in case Yarn has caught up to a newer version by execution time and you'd rather retarget). Toolchain, all confirmed live on 2026-08-03: Fabric Loader **0.19.3**, Yarn mappings **1.21.11+build.6**, Fabric API **0.141.6+1.21.11**.
+**Tech Stack:** Go 1.25 / chi v5 / sqlc v1.27 / goose / SQLite (vault, unchanged from Phase 0/0.5). React 19 / TypeScript / Vite / Vitest (dashboard, unchanged). Java (Fabric mod, new) targeting Minecraft **26.2**. Correction from this plan's first draft: 26.2 has no Yarn mappings published, which looked like a blocker — but per project-owner correction, Mojang changed this starting with **26.1**: the game now ships as unobfuscated Java (real class/method/field names baked into the jar itself), which is exactly what Yarn used to exist to provide. Yarn mappings are therefore not just unavailable but **unnecessary** from 26.1 onward — Loom builds directly against the vanilla jar's own native names, no separate mapping/deobfuscation step at all. This is a significant, recent toolchain change with no prior-version precedent I have training knowledge of; Task 14 carries a strong "verify before implementing" step for the exact Loom configuration this requires. Confirmed live on 2026-08-03: Fabric Loader **0.19.3**, Fabric API **0.156.0+26.2**.
 
 ## Global Constraints
 
@@ -16,7 +16,7 @@
 - Every new handler reads the player ID via `h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)` for session-authenticated routes, or the injected adapter-token player-ID context for adapter routes (Task 3) — never trust a player ID from the request body.
 - JSON responses always go through the existing `writeJSON` helper in `vault/internal/api/players.go`. Errors always go through `http.Error(w, "<message>", <status>)`, lowercase message, matching every existing handler.
 - Dashboard: no new npm dependencies (no router library) — new views are plain components switched by local `useState`, matching `dashboard/src/App.tsx`'s existing single-page style. All new `dashboard/src/api.ts` functions use `fetch(..., { credentials: "include" })` and throw on `!res.ok`, matching the existing functions.
-- **Fabric mod, Minecraft-API-touching code only** (inventory scanning, screens, keybinds — NOT the HTTP client or link/token logic, which are plain Java): now that the target is 1.21.11 rather than the untooled 26.2, this plan's code is written with real confidence in the API shape (post-1.20.5 data-components era — `DataComponentTypes`, `ItemStack`, `Screen`/`DrawContext`). Still, exact method names can shift patch-to-patch and I cannot run this code myself. Every Minecraft-API-touching task carries a **"Verify before implementing"** step — confirm the referenced method/class still exists via IntelliJ's "Go to Declaration" on the decompiled source before treating the plan's code as final. Treat plan code in these tasks as a strong, likely-correct draft, not gospel.
+- **Fabric mod, Minecraft-API-touching code only** (inventory scanning, screens, keybinds — NOT the HTTP client or link/token logic, which are plain Java): 26.2 is a full version line beyond the newest Minecraft release in my training data (my confident knowledge tops out around the 1.21.x, post-1.20.5 data-components era — `DataComponentTypes`, `ItemStack`, `Screen`/`DrawContext`). This plan's code for those tasks is my best-effort draft from that last-known API shape, not a verified match for 26.2 specifically — treat it as materially less certain than a same-line patch bump would be, since 26.x may have restructured things I have no visibility into (the unobfuscation change itself is one example of a 26.x change I only know about because you told me). Every Minecraft-API-touching task carries a **"Verify before implementing"** step — with real native names now baked into the jar (no Yarn translation layer), IntelliJ's "Go to Declaration"/"Go to Source" on any Minecraft class will show you the actual current method signatures directly, which makes this verification step faster and more reliable than it would have been under the old Yarn-mapped toolchain. Do this check before trusting any Minecraft-API-touching code below.
 - Testing split (per the spec's Local Dev & Testing section): Go-side tasks are TDD with real `go test` runs at each step. Fabric-mod tasks end each task's steps with a **manual test checkpoint** — a pause for you to run `./gradlew runClient` and confirm specific in-game behavior — instead of an automated test run.
 - Commit after every task, following this repo's existing commit style (no `--no-verify`, message describes the "why").
 
@@ -3203,9 +3203,9 @@ git commit -m "test(vault): add full Phase 1 HTTP contract test (link through sh
 **Interfaces:**
 - Produces: a buildable, runnable Fabric mod skeleton. `MmoCpgMod.onInitialize()` is the entrypoint every later mod task hangs its own initialization off of.
 
-- [ ] **Step 1: "Verify before implementing"**
+- [ ] **Step 1: "Verify before implementing" — generate the real scaffold, don't hand-copy this plan's files verbatim**
 
-Before writing the files below, confirm against `https://fabricmc.net/develop/` (the official Fabric template generator) or a fresh clone of `https://github.com/FabricMC/fabric-example-mod` that: (a) `fabric-loom` plugin version is still current for Loader 0.19.3/MC 1.21.11, and (b) Minecraft 1.20.5+ (which includes 1.21.11) still requires **Java 21** to run — this plan assumes both are true as of 2026-08-03; if the template generator shows different Loom/Java versions, use those instead of the ones below.
+Minecraft 26.1+ ships as unobfuscated Java — real class/method/field names baked directly into the game jar — which is what Yarn mappings used to exist to provide. That's a significant, recent toolchain change (per project-owner correction; not something in this plan's training-data knowledge), and it changes what Loom's `dependencies` block needs: no `mappings` line at all, since there's no obfuscation to translate. **Before writing any file below, go to `https://fabricmc.net/develop/`, select Minecraft 26.2, and generate a real scaffold.** Use its `build.gradle`/`gradle.properties`/`settings.gradle` as the actual source of truth — the versions below (Loom plugin version, exact dependency block shape) are this plan's best-effort placeholders, current knowledge of Fabric Loader `0.19.3` and Fabric API `0.156.0+26.2` (both confirmed live against Fabric's own APIs on 2026-08-03) is solid, but the *mappings-free dependency block syntax itself* is not — the generator will have it right since Fabric's own tooling has to already support whatever 26.1 changed. Treat this task's files as a structural checklist (what files need to exist, what the entrypoint class needs to do) rather than a literal copy source for the Gradle files specifically.
 
 - [ ] **Step 2: `settings.gradle`**
 
@@ -3221,16 +3221,17 @@ pluginManagement {
 - [ ] **Step 3: `gradle.properties`**
 
 ```properties
-minecraft_version=1.21.11
-yarn_mappings=1.21.11+build.6
+minecraft_version=26.2
 loader_version=0.19.3
 
 mod_version=0.1.0
 maven_group=dev.nategriff
 archives_base_name=mmo-cpg-minecraft
 
-fabric_version=0.141.6+1.21.11
+fabric_version=0.156.0+26.2
 ```
+
+No `yarn_mappings` property — intentional, per Step 1. If the generated scaffold from Step 1 uses a differently-named property for something mappings-adjacent (e.g. a flag selecting "no mappings" mode explicitly), adopt its naming instead of inventing one here.
 
 - [ ] **Step 4: `build.gradle`**
 
@@ -3249,7 +3250,10 @@ repositories {
 
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    // No `mappings` line — 26.2 ships unobfuscated, so there is nothing for
+    // Loom to remap. Confirm this is actually all Loom needs (vs. requiring
+    // some explicit "skip mappings" call) against Step 1's generated scaffold
+    // before trusting this dependency block as complete.
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 }
@@ -3267,7 +3271,7 @@ processResources {
 }
 ```
 
-(`fabric-loom` version `1.9-SNAPSHOT` is a placeholder pinned only as loosely as Step 1's verification allows — replace with whatever the template generator currently recommends for Loader 0.19.3 before running the first build.)
+(`fabric-loom` version `1.9-SNAPSHOT` is a placeholder, same caveat as Step 1 — use whatever the generator produces. A Loom version old enough to predate 26.1's unobfuscation change may not support building against 26.2 at all; the generator selecting 26.2 as an option is itself the signal that the Loom version it pairs with does support it.)
 
 - [ ] **Step 5: `src/main/resources/fabric.mod.json`**
 
@@ -3287,7 +3291,7 @@ processResources {
   "mixins": ["mmocpg.mixins.json"],
   "depends": {
     "fabricloader": ">=0.19.3",
-    "minecraft": "~1.21.11",
+    "minecraft": "~26.2",
     "java": ">=21",
     "fabric-api": "*"
   }
@@ -3336,7 +3340,7 @@ public class MmoCpgMod implements ClientModInitializer {
 - [ ] **Step 8: Manual test checkpoint**
 
 Run: `cd adapters/minecraft && ./gradlew build`
-Expected: `BUILD SUCCESSFUL`. If Loom fails to resolve Yarn/Fabric API, that's a version-pin mismatch from Step 1 — re-check the template generator's current recommended versions rather than guessing at a fix.
+Expected: `BUILD SUCCESSFUL`. If Loom fails to resolve the Minecraft/Fabric API dependencies, that's a version-pin or dependency-block-shape mismatch from Step 1 — go back to the generated scaffold and diff against what's here rather than guessing at a fix.
 
 Then run: `./gradlew runClient`
 Expected: a vanilla-looking Minecraft client window opens, and `MMO CPG vault mod initializing` appears in the log console Gradle prints to. **Stop here and confirm this with your human partner before proceeding to Task 15** — this is the first point real Minecraft involvement enters the plan, and everything after this depends on the dev environment actually working.
@@ -3345,7 +3349,7 @@ Expected: a vanilla-looking Minecraft client window opens, and `MMO CPG vault mo
 
 ```bash
 git add adapters/minecraft
-git commit -m "feat(minecraft): scaffold Fabric mod project (MC 1.21.11)"
+git commit -m "feat(minecraft): scaffold Fabric mod project (MC 26.2)"
 ```
 
 **Suggested model:** most capable (toolchain/version judgment calls, and the human checkpoint here gates everything downstream — a wrong scaffold wastes every later task).
@@ -3841,7 +3845,7 @@ No automated test for this task — it can't run outside a live `PlayerEntity`, 
 - [ ] **Step 1: "Verify before implementing" — read this before writing any code below**
 
 This task has the highest API-drift risk in the whole mod. Before implementing, open a decompiled `ItemStack` and `EnchantmentHelper` in IntelliJ (Loom's `genSources` task, or just navigate via "Go to Declaration" from any Minecraft class reference once the project's synced) and confirm:
-1. `ItemStack.isDamageable()`, `getDamage()`, `getMaxDamage()` still exist as instance methods on `ItemStack` (they're convenience wrappers over the `DataComponentTypes.DAMAGE`/`MAX_DAMAGE` components introduced in 1.20.5 — this plan assumes the wrappers are still present in 1.21.11).
+1. `ItemStack.isDamageable()`, `getDamage()`, `getMaxDamage()` still exist as instance methods on `ItemStack` (they're convenience wrappers over the `DataComponentTypes.DAMAGE`/`MAX_DAMAGE` components introduced in 1.20.5 — this plan assumes the wrappers are still present in 26.2, a full version line later, which is exactly the kind of gap "verify before implementing" exists for).
 2. The exact call shape for reading enchantments — this plan's best-confidence guess is `EnchantmentHelper.getEnchantments(stack)` returning an `ItemEnchantmentsComponent` with a `getEnchantments()` method returning `Set<RegistryEntry<Enchantment>>`, each entry's level read via `component.getLevel(entry)` and its string ID via `entry.getKey().orElseThrow().getValue().toString()`. Enchantment's registry API had multiple shape changes across 1.20.5-1.21.2 — if what you find in the decompiled source doesn't match this shape, use what you actually find; the method signature below (`scanForImport`) is what matters to the rest of the mod, not its internals.
 
 - [ ] **Step 2: Implement (best-effort, verify per Step 1 before trusting)**
@@ -3926,7 +3930,7 @@ Expected: compiles cleanly. A compile error here means Step 1's verification fou
 
 - [ ] **Step 4: Manual test checkpoint**
 
-Run: `./gradlew runClient`, create a singleplayer world in creative mode, give yourself a Sharpness V + Unbreaking III diamond sword (`/give @s minecraft:diamond_sword[minecraft:enchantments={levels:{"minecraft:sharpness":5,"minecraft:unbreaking":3}}]` — the exact `/give` NBT/component syntax may itself need adjusting for 1.21.11, another good cross-check for Step 1's findings) and some damaged tools. From a temporary debug hook (a keybind or a chat command that just logs `InventoryScanner.scanForImport(player)`'s output — wire something minimal and throwaway for this check, not part of the mod's real UI) confirm the scanned output lists the sword's correct `nativeItemId`, `currentDurability`/`maxDurability`, and both enchantments with correct levels. **Report back what you see before this task is marked complete** — this is the task most likely to need a code fix based on what 1.21.11 actually does.
+Run: `./gradlew runClient`, create a singleplayer world in creative mode, give yourself a Sharpness V + Unbreaking III diamond sword (`/give @s minecraft:diamond_sword[minecraft:enchantments={levels:{"minecraft:sharpness":5,"minecraft:unbreaking":3}}]` — the exact `/give` NBT/component syntax may itself need adjusting for 26.2, another good cross-check for Step 1's findings) and some damaged tools. From a temporary debug hook (a keybind or a chat command that just logs `InventoryScanner.scanForImport(player)`'s output — wire something minimal and throwaway for this check, not part of the mod's real UI) confirm the scanned output lists the sword's correct `nativeItemId`, `currentDurability`/`maxDurability`, and both enchantments with correct levels. **Report back what you see before this task is marked complete** — this is the task most likely to need a code fix based on what 26.2 actually does, and with real names in the jar now, the fix should be a straightforward rename once you see the actual method in IntelliJ, not a mapping-lookup exercise.
 
 - [ ] **Step 5: Commit**
 
@@ -3954,7 +3958,7 @@ git commit -m "feat(minecraft): add inventory scanner for vault import"
 
 - [ ] **Step 1: "Verify before implementing"**
 
-Confirm these still exist with roughly this shape in 1.21.11 (all have been stable since ~1.20, low risk, but check via IntelliJ "Go to Declaration" before trusting): `net.minecraft.client.gui.screen.Screen` (constructor takes a `Text title`; `init()` is where widgets get added; `render(DrawContext, int mouseX, int mouseY, float delta)` calls `super.render(...)` then custom drawing; `clearChildren()` removes all added widgets), `net.minecraft.client.gui.widget.ButtonWidget` (built via `ButtonWidget.builder(Text, ButtonWidget.PressAction).dimensions(x, y, width, height).build()`), `net.minecraft.client.gui.DrawContext.drawText(TextRenderer, Text, int x, int y, int color, boolean shadow)`.
+Confirm these still exist with roughly this shape in 26.2 (all have been stable since ~1.20 in the last version line I have confident knowledge of, so likely lower-risk than Task 17's inventory/enchantment APIs, but check via IntelliJ "Go to Declaration" before trusting — the real native names now visible in the decompiled/unobfuscated source make this a quick check): `net.minecraft.client.gui.screen.Screen` (constructor takes a `Text title`; `init()` is where widgets get added; `render(DrawContext, int mouseX, int mouseY, float delta)` calls `super.render(...)` then custom drawing; `clearChildren()` removes all added widgets), `net.minecraft.client.gui.widget.ButtonWidget` (built via `ButtonWidget.builder(Text, ButtonWidget.PressAction).dimensions(x, y, width, height).build()`), `net.minecraft.client.gui.DrawContext.drawText(TextRenderer, Text, int x, int y, int color, boolean shadow)`.
 
 - [ ] **Step 2: `VaultTab.java`**
 
@@ -4094,7 +4098,7 @@ public class LinkTab implements VaultTab {
 
 - [ ] **Step 5: `WalletTab.java`**
 
-`VaultApiClient.getWallet()` (Task 15) already exists — this tab is just rendering its result. `TextWidget.builder(...)` is a "verify before implementing" item per this task's Step 1 (less certain than `ButtonWidget`'s factory); if it doesn't exist in 1.21.11's API, fall back to a plain `String` field rendered via `renderExtra`'s `context.drawText(...)`, same pattern `MyVaultTab` (Task 19) uses:
+`VaultApiClient.getWallet()` (Task 15) already exists — this tab is just rendering its result. `TextWidget.builder(...)` is a "verify before implementing" item per this task's Step 1 (less certain than `ButtonWidget`'s factory); if it doesn't exist in 26.2's API, fall back to a plain `String` field rendered via `renderExtra`'s `context.drawText(...)`, same pattern `MyVaultTab` (Task 19) uses:
 
 ```java
 package dev.nategriff.mmocpg.gui;
@@ -4288,7 +4292,7 @@ git commit -m "feat(minecraft): add My Vault and Import tabs"
 
 - [ ] **Step 1: "Verify before implementing" — same risk profile as Task 17**
 
-`CheckoutTab`'s claim logic constructs and spawns native `ItemStack`s — the write-direction mirror of Task 17's read-direction inventory scan, and just as likely to need adjustment once checked against 1.21.11's actual API. Before trusting the code below, confirm: `new ItemStack(ItemConvertible, int count)`'s constructor shape, `ItemStack.setDamage(int)`, and re-applying enchantments — this plan's best-confidence guess is building a fresh `ItemEnchantmentsComponent` via its `Builder` (`new ItemEnchantmentsComponent.Builder(ItemEnchantmentsComponent.DEFAULT)`, `.add(RegistryEntry<Enchantment>, int level)`, `.build()`) and setting it with `stack.set(DataComponentTypes.ENCHANTMENTS, component)`. If the decompiled source shows a different shape, use it — keep `claimItems`'s method signature (`List<VaultApiClient.SessionItem> → void`, giving each stack to the player) stable since nothing else in the mod calls into this method's internals.
+`CheckoutTab`'s claim logic constructs and spawns native `ItemStack`s — the write-direction mirror of Task 17's read-direction inventory scan, and just as likely to need adjustment once checked against 26.2's actual API. Before trusting the code below, confirm: `new ItemStack(ItemConvertible, int count)`'s constructor shape, `ItemStack.setDamage(int)`, and re-applying enchantments — this plan's best-confidence guess is building a fresh `ItemEnchantmentsComponent` via its `Builder` (`new ItemEnchantmentsComponent.Builder(ItemEnchantmentsComponent.DEFAULT)`, `.add(RegistryEntry<Enchantment>, int level)`, `.build()`) and setting it with `stack.set(DataComponentTypes.ENCHANTMENTS, component)`. If the decompiled source shows a different shape, use it — keep `claimItems`'s method signature (`List<VaultApiClient.SessionItem> → void`, giving each stack to the player) stable since nothing else in the mod calls into this method's internals.
 
 - [ ] **Step 2: `CheckoutTab.java`**
 
@@ -5241,4 +5245,4 @@ Push the branch and confirm the new `minecraft` job actually goes green on GitHu
   - **Standard:** Tasks 3 (adapter token auth), 4 (device link), 6 (admin catalog CRUD), 7 (import endpoint), 11 (shop buy/sell), 13 (contract test), 15 (VaultApiClient), 16 (LinkManager), 20 (Checkout+Shop tabs), 21 (keybind+command), 24 (CheckoutView).
   - **Most capable:** Task 1 (schema — gets everything downstream right or wrong), 8 (eligibility+session create — dupe-risk-adjacent), 9 (heartbeat+reconcile — the anti-dupe backbone), 10 (abandon sweep — concurrency), 14 (Gradle scaffold — toolchain judgment + gates everything after it), 17 (inventory scanner — highest API-uncertainty task in the plan), 18 (VaultScreen shell — establishes the GUI pattern every later tab copies), 19 (My Vault+Import tabs — the import-removal wiring needs real integration judgment).
 - **Human-in-the-loop pauses:** Tasks 14, 17, 18, 19, 20, 21 (every Fabric-mod task) each end with a manual test checkpoint — stop and wait for confirmation that `./gradlew runClient` behaves as described before marking the task complete. Task 26 needs a live GitHub Actions confirmation, not just a local build. Tasks 1-13 (vault) and 22-25 (dashboard) are fully automated (`go test` / `vitest`) and need no pause.
-- **Fabric-mod uncertainty is concentrated, not spread evenly:** Task 17 (inventory scanning) carries the real risk — its enchantment-reading code is a best-effort guess flagged for verification. Tasks 18-21's GUI/keybind/command code is lower-risk (those APIs have been stable for years). Don't apply the same level of skepticism uniformly; spend the extra scrutiny where Task 17's own notes say to.
+- **Fabric-mod uncertainty, and where it actually sits:** Task 14 (Gradle scaffold) carries the toolchain-level risk — the exact Loom dependency-block shape for a mappings-free, unobfuscated 26.2 build is genuinely unverified in this plan and should come from a freshly generated scaffold, not be hand-copied from Task 14's files. Once that's resolved, Task 17 (inventory/enchantment scanning) and its write-direction mirror in Task 20 (claim) carry the next tier of risk — real Minecraft API surface a full version line beyond this plan's confident knowledge. Tasks 18-19, 21's GUI/keybind/command code is comparatively lower-risk (those specific APIs have been stable for years across many version lines), but every Minecraft-API-touching task still gets its own "verify before implementing" step — don't skip it just because the risk is lower, since with real native names now in the jar (no Yarn indirection) that verification is fast: open the class in IntelliJ and read it.
