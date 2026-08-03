@@ -35,7 +35,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	playersHandler := &PlayersHandler{Sessions: deps.Sessions, Queries: deps.Queries}
 	walletHandler := &WalletHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	r.Route("/api", func(r chi.Router) {
-		r.Use(auth.RequireSession(deps.Sessions))
+		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
 		r.Get("/players/me", playersHandler.Me)
 		r.Get("/players/me/items", playersHandler.MyItems)
 		r.Get("/players/me/wallet", walletHandler.Wallet)
