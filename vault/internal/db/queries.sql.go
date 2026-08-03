@@ -8,7 +8,51 @@ package db
 import (
 	"context"
 	"database/sql"
+	"time"
 )
+
+const claimDeviceLink = `-- name: ClaimDeviceLink :one
+UPDATE device_links SET status = 'Claimed'
+WHERE code = ?1 AND status = 'Confirmed'
+RETURNING code, player_id, status, created_at, expires_at
+`
+
+func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, claimDeviceLink, code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const confirmDeviceLink = `-- name: ConfirmDeviceLink :one
+UPDATE device_links SET player_id = ?1, status = 'Confirmed'
+WHERE code = ?2 AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+RETURNING code, player_id, status, created_at, expires_at
+`
+
+type ConfirmDeviceLinkParams struct {
+	PlayerID sql.NullString `json:"player_id"`
+	Code     string         `json:"code"`
+}
+
+func (q *Queries) ConfirmDeviceLink(ctx context.Context, arg ConfirmDeviceLinkParams) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, confirmDeviceLink, arg.PlayerID, arg.Code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
 
 const countStoredItemsByOwner = `-- name: CountStoredItemsByOwner :one
 SELECT COUNT(*) FROM canonical_items WHERE owner_id = ? AND vault_state IN ('Stored', 'CheckedOut')
@@ -19,6 +63,96 @@ func (q *Queries) CountStoredItemsByOwner(ctx context.Context, ownerID string) (
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createAdapterToken = `-- name: CreateAdapterToken :one
+INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at
+`
+
+type CreateAdapterTokenParams struct {
+	TokenHash string `json:"token_hash"`
+	PlayerID  string `json:"player_id"`
+	Label     string `json:"label"`
+}
+
+func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterTokenParams) (AdapterToken, error) {
+	row := q.db.QueryRowContext(ctx, createAdapterToken, arg.TokenHash, arg.PlayerID, arg.Label)
+	var i AdapterToken
+	err := row.Scan(
+		&i.TokenHash,
+		&i.PlayerID,
+		&i.Label,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const createDeviceLink = `-- name: CreateDeviceLink :one
+INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
+`
+
+type CreateDeviceLinkParams struct {
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkParams) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const createGameItemMapping = `-- name: CreateGameItemMapping :one
+INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability
+`
+
+type CreateGameItemMappingParams struct {
+	ID            string         `json:"id"`
+	GameID        string         `json:"game_id"`
+	NativeItemID  string         `json:"native_item_id"`
+	Category      string         `json:"category"`
+	Subcategory   string         `json:"subcategory"`
+	BaseTier      int64          `json:"base_tier"`
+	Material      sql.NullString `json:"material"`
+	Element       sql.NullString `json:"element"`
+	MaxDurability sql.NullInt64  `json:"max_durability"`
+}
+
+func (q *Queries) CreateGameItemMapping(ctx context.Context, arg CreateGameItemMappingParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, createGameItemMapping,
+		arg.ID,
+		arg.GameID,
+		arg.NativeItemID,
+		arg.Category,
+		arg.Subcategory,
+		arg.BaseTier,
+		arg.Material,
+		arg.Element,
+		arg.MaxDurability,
+	)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
+	)
+	return i, err
 }
 
 const createPlayer = `-- name: CreatePlayer :one
@@ -48,6 +182,41 @@ func (q *Queries) CreatePlayer(ctx context.Context, arg CreatePlayerParams) (Pla
 		&i.Username,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createShopListing = `-- name: CreateShopListing :one
+INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
+VALUES (?, ?, ?, ?, ?, ?) RETURNING id, game_id, category, subcategory, sell_price, buy_price
+`
+
+type CreateShopListingParams struct {
+	ID          string `json:"id"`
+	GameID      string `json:"game_id"`
+	Category    string `json:"category"`
+	Subcategory string `json:"subcategory"`
+	SellPrice   int64  `json:"sell_price"`
+	BuyPrice    int64  `json:"buy_price"`
+}
+
+func (q *Queries) CreateShopListing(ctx context.Context, arg CreateShopListingParams) (ShopListing, error) {
+	row := q.db.QueryRowContext(ctx, createShopListing,
+		arg.ID,
+		arg.GameID,
+		arg.Category,
+		arg.Subcategory,
+		arg.SellPrice,
+		arg.BuyPrice,
+	)
+	var i ShopListing
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.Category,
+		&i.Subcategory,
+		&i.SellPrice,
+		&i.BuyPrice,
 	)
 	return i, err
 }
@@ -132,6 +301,59 @@ func (q *Queries) DebitWallet(ctx context.Context, arg DebitWalletParams) (Walle
 	return i, err
 }
 
+const deleteGameItemMappings = `-- name: DeleteGameItemMappings :exec
+DELETE FROM game_item_mappings WHERE game_id = ?
+`
+
+func (q *Queries) DeleteGameItemMappings(ctx context.Context, gameID string) error {
+	_, err := q.db.ExecContext(ctx, deleteGameItemMappings, gameID)
+	return err
+}
+
+const deleteShopListings = `-- name: DeleteShopListings :exec
+DELETE FROM shop_listings WHERE game_id = ?
+`
+
+func (q *Queries) DeleteShopListings(ctx context.Context, gameID string) error {
+	_, err := q.db.ExecContext(ctx, deleteShopListings, gameID)
+	return err
+}
+
+const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
+SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (AdapterToken, error) {
+	row := q.db.QueryRowContext(ctx, getAdapterTokenByHash, tokenHash)
+	var i AdapterToken
+	err := row.Scan(
+		&i.TokenHash,
+		&i.PlayerID,
+		&i.Label,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getDeviceLinkByCode = `-- name: GetDeviceLinkByCode :one
+SELECT code, player_id, status, created_at, expires_at FROM device_links WHERE code = ?
+`
+
+func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, getDeviceLinkByCode, code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getEconomyConfig = `-- name: GetEconomyConfig :one
 SELECT id, starting_slots, slots_per_band, band_base_cost, band_growth_percent, max_slots, updated_at FROM economy_config WHERE id = 1
 `
@@ -147,6 +369,66 @@ func (q *Queries) GetEconomyConfig(ctx context.Context) (EconomyConfig, error) {
 		&i.BandGrowthPercent,
 		&i.MaxSlots,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getGameItemMappingByNativeID = `-- name: GetGameItemMappingByNativeID :one
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings WHERE game_id = ? AND native_item_id = ?
+`
+
+type GetGameItemMappingByNativeIDParams struct {
+	GameID       string `json:"game_id"`
+	NativeItemID string `json:"native_item_id"`
+}
+
+func (q *Queries) GetGameItemMappingByNativeID(ctx context.Context, arg GetGameItemMappingByNativeIDParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, getGameItemMappingByNativeID, arg.GameID, arg.NativeItemID)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
+	)
+	return i, err
+}
+
+const getGameItemMappingByReverseKey = `-- name: GetGameItemMappingByReverseKey :one
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings
+WHERE game_id = ? AND category = ? AND subcategory = ? AND COALESCE(material, '') = COALESCE(?, '')
+`
+
+type GetGameItemMappingByReverseKeyParams struct {
+	GameID      string         `json:"game_id"`
+	Category    string         `json:"category"`
+	Subcategory string         `json:"subcategory"`
+	Material    sql.NullString `json:"material"`
+}
+
+func (q *Queries) GetGameItemMappingByReverseKey(ctx context.Context, arg GetGameItemMappingByReverseKeyParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, getGameItemMappingByReverseKey,
+		arg.GameID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Material,
+	)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
 	)
 	return i, err
 }
@@ -181,6 +463,29 @@ func (q *Queries) GetPlayerByID(ctx context.Context, id string) (Player, error) 
 		&i.Username,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getShopListingBySubcategory = `-- name: GetShopListingBySubcategory :one
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? AND subcategory = ?
+`
+
+type GetShopListingBySubcategoryParams struct {
+	GameID      string `json:"game_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopListingBySubcategoryParams) (ShopListing, error) {
+	row := q.db.QueryRowContext(ctx, getShopListingBySubcategory, arg.GameID, arg.Subcategory)
+	var i ShopListing
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.Category,
+		&i.Subcategory,
+		&i.SellPrice,
+		&i.BuyPrice,
 	)
 	return i, err
 }
@@ -226,6 +531,43 @@ func (q *Queries) IncrementVaultCapacitySlots(ctx context.Context, arg Increment
 	return i, err
 }
 
+const listGameItemMappings = `-- name: ListGameItemMappings :many
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings WHERE game_id = ? ORDER BY native_item_id
+`
+
+func (q *Queries) ListGameItemMappings(ctx context.Context, gameID string) ([]GameItemMapping, error) {
+	rows, err := q.db.QueryContext(ctx, listGameItemMappings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GameItemMapping
+	for rows.Next() {
+		var i GameItemMapping
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.NativeItemID,
+			&i.Category,
+			&i.Subcategory,
+			&i.BaseTier,
+			&i.Material,
+			&i.Element,
+			&i.MaxDurability,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listItemsByOwner = `-- name: ListItemsByOwner :many
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? ORDER BY created_at
 `
@@ -268,6 +610,49 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 		return nil, err
 	}
 	return items, nil
+}
+
+const listShopListings = `-- name: ListShopListings :many
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
+`
+
+func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopListing, error) {
+	rows, err := q.db.QueryContext(ctx, listShopListings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShopListing
+	for rows.Next() {
+		var i ShopListing
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Subcategory,
+			&i.SellPrice,
+			&i.BuyPrice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const touchAdapterToken = `-- name: TouchAdapterToken :exec
+UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
+`
+
+func (q *Queries) TouchAdapterToken(ctx context.Context, tokenHash string) error {
+	_, err := q.db.ExecContext(ctx, touchAdapterToken, tokenHash)
+	return err
 }
 
 const updateEconomyConfig = `-- name: UpdateEconomyConfig :one

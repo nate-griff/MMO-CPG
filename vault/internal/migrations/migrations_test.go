@@ -100,3 +100,27 @@ func TestMigrationTwoBackfillsWalletAndCapacityForPreExistingPlayers(t *testing.
 		t.Errorf("backfilled vault_capacities.slots = %d, want %d (economy_config.starting_slots)", slots, startingSlots)
 	}
 }
+
+func TestMigrationsCreatePhase1Tables(t *testing.T) {
+	db := openTestDB(t)
+
+	if err := Run(db); err != nil {
+		t.Fatalf("running migrations: %v", err)
+	}
+
+	for _, table := range []string{"adapter_tokens", "device_links", "game_item_mappings", "shop_listings"} {
+		var name string
+		err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
+		if err != nil {
+			t.Errorf("table %q not found after migration: %v", table, err)
+		}
+	}
+
+	var ruleCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM import_rules WHERE game_id = 'minecraft'`).Scan(&ruleCount); err != nil {
+		t.Fatalf("counting minecraft import_rules: %v", err)
+	}
+	if ruleCount != 5 {
+		t.Errorf("expected 5 seeded minecraft import_rules, got %d", ruleCount)
+	}
+}

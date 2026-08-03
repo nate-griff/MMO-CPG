@@ -63,3 +63,58 @@ SET starting_slots = sqlc.arg(starting_slots),
     updated_at = CURRENT_TIMESTAMP
 WHERE id = 1
 RETURNING *;
+
+-- name: CreateAdapterToken :one
+INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING *;
+
+-- name: GetAdapterTokenByHash :one
+SELECT * FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL;
+
+-- name: TouchAdapterToken :exec
+UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?;
+
+-- name: CreateDeviceLink :one
+INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING *;
+
+-- name: GetDeviceLinkByCode :one
+SELECT * FROM device_links WHERE code = ?;
+
+-- name: ConfirmDeviceLink :one
+UPDATE device_links SET player_id = sqlc.arg(player_id), status = 'Confirmed'
+WHERE code = sqlc.arg(code) AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+RETURNING *;
+
+-- name: ClaimDeviceLink :one
+UPDATE device_links SET status = 'Claimed'
+WHERE code = sqlc.arg(code) AND status = 'Confirmed'
+RETURNING *;
+
+-- name: ListGameItemMappings :many
+SELECT * FROM game_item_mappings WHERE game_id = ? ORDER BY native_item_id;
+
+-- name: GetGameItemMappingByNativeID :one
+SELECT * FROM game_item_mappings WHERE game_id = ? AND native_item_id = ?;
+
+-- name: GetGameItemMappingByReverseKey :one
+SELECT * FROM game_item_mappings
+WHERE game_id = ? AND category = ? AND subcategory = ? AND COALESCE(material, '') = COALESCE(?, '');
+
+-- name: DeleteGameItemMappings :exec
+DELETE FROM game_item_mappings WHERE game_id = ?;
+
+-- name: CreateGameItemMapping :one
+INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: ListShopListings :many
+SELECT * FROM shop_listings WHERE game_id = ? ORDER BY subcategory;
+
+-- name: GetShopListingBySubcategory :one
+SELECT * FROM shop_listings WHERE game_id = ? AND subcategory = ?;
+
+-- name: DeleteShopListings :exec
+DELETE FROM shop_listings WHERE game_id = ?;
+
+-- name: CreateShopListing :one
+INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
+VALUES (?, ?, ?, ?, ?, ?) RETURNING *;
