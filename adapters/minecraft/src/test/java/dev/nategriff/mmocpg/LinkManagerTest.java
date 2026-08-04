@@ -1,0 +1,246 @@
+package dev.nategriff.mmocpg;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LinkManagerTest {
+    private HttpServer server;
+
+    @AfterEach
+    void tearDown() {
+        if (server != null) {
+            server.stop(0);
+        }
+    }
+
+    private HttpServer startServer() throws IOException {
+        HttpServer s = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        s.setExecutor(null);
+        s.start();
+        return s;
+    }
+
+    private void respond(HttpServer s, String path, int status, String json) {
+        s.createContext(path, exchange -> {
+            byte[] body = json.getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+    }
+
+    // --- Brief's Step 2 tests -------------------------------------------------
+
+    @Test
+    void loadSavedTokenReturnsEmptyWhenNoFileExists(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        assertTrue(manager.loadSavedToken().isEmpty());
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+    }
+
+    @Test
+    void loadSavedTokenReadsPersistedTokenAndSetsLinkedState(@TempDir Path configDir) throws Exception {
+        Path modDir = configDir.resolve("mmocpg");
+        Files.createDirectories(modDir);
+        Files.writeString(modDir.resolve("adapter-token.json"), "{\"token\":\"saved-token-value\"}");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        Optional<String> token = manager.loadSavedToken();
+        assertEquals("saved-token-value", token.orElseThrow());
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+    }
+
+    @Test
+    void saveTokenPersistsToConfigDir(@TempDir Path configDir) throws Exception {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        manager.saveToken("new-token-value");
+
+        Path savedFile = configDir.resolve("mmocpg").resolve("adapter-token.json");
+        assertTrue(Files.exists(savedFile));
+        assertTrue(Files.readString(savedFile).contains("new-token-value"));
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+    }
+
+    // --- startLinking / background poll behavior --------------------------
+    //
+    // These exercise the concurrency-sensitive parts of the class: the
+    // background poll thread writing state/currentToken while a test thread
+    // (standing in for the render thread) reads them via getState() /
+    // loadSavedToken(). Without correct visibility (volatile fields), these
+    // would be flaky rather than reliably failing, which is why the brief's
+    // Step 2 tests alone don't exercise this path.
+
+    @Test
+    void startLinkingInvokesOnCodeReadyImmediatelyWithServerCode(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"ABCD1234\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        respond(server, "/api/adapter/link/poll", 202, "{\"status\":\"pending\"}");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch codeLatch = new CountDownLatch(1);
+        AtomicReference<String> receivedCode = new AtomicReference<>();
+
+        manager.startLinking(
+            code -> { receivedCode.set(code); codeLatch.countDown(); },
+            () -> fail("onLinked should not fire while poll keeps returning pending"),
+            e -> fail("onError should not fire for a pending poll: " + e)
+        );
+
+        assertTrue(codeLatch.await(5, TimeUnit.SECONDS), "onCodeReady did not fire in time");
+        assertEquals("ABCD1234", receivedCode.get());
+        assertEquals(LinkManager.State.LINKING, manager.getState());
+
+        manager.unlink(); // stop the background poll loop before the server goes away
+    }
+
+    @Test
+    void startLinkingPersistsTokenAndSignalsOnLinkedWhenPollConfirms(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"WXYZ5678\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        respond(server, "/api/adapter/link/poll", 200, "{\"token\":\"issued-token-abc\",\"playerId\":\"p1\"}");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch linkedLatch = new CountDownLatch(1);
+
+        manager.startLinking(
+            code -> { },
+            linkedLatch::countDown,
+            e -> fail("onError should not fire when poll confirms: " + e)
+        );
+
+        assertTrue(linkedLatch.await(10, TimeUnit.SECONDS), "onLinked did not fire in time");
+        // getState()/loadSavedToken() below run on this test thread, not the
+        // poll thread that wrote them — this is the cross-thread visibility
+        // this task's volatile fix protects.
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+        Path savedFile = configDir.resolve("mmocpg").resolve("adapter-token.json");
+        assertTrue(Files.exists(savedFile));
+        assertEquals("issued-token-abc", manager.loadSavedToken().orElseThrow());
+    }
+
+    @Test
+    void startLinkingReportsErrorAndStopsPollingOn410Gone(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"GONE0001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        AtomicInteger pollCount = new AtomicInteger();
+        server.createContext("/api/adapter/link/poll", exchange -> {
+            pollCount.incrementAndGet();
+            byte[] body = "code already used or expired".getBytes();
+            exchange.sendResponseHeaders(410, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch errorLatch = new CountDownLatch(1);
+        AtomicReference<Exception> receivedError = new AtomicReference<>();
+
+        manager.startLinking(
+            code -> { },
+            () -> fail("onLinked should not fire on a 410"),
+            e -> { receivedError.set(e); errorLatch.countDown(); }
+        );
+
+        assertTrue(errorLatch.await(10, TimeUnit.SECONDS), "onError did not fire in time");
+        assertInstanceOf(VaultApiClient.VaultApiException.class, receivedError.get());
+        assertEquals(410, ((VaultApiClient.VaultApiException) receivedError.get()).statusCode);
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+
+        int countAfterError = pollCount.get();
+        Thread.sleep(3500); // longer than the 3s poll interval
+        assertEquals(countAfterError, pollCount.get(), "polling should have stopped after the terminal 410");
+    }
+
+    @Test
+    void startLinkingReportsErrorAndStopsPollingOn404UnknownCode(@TempDir Path configDir) throws Exception {
+        // The vault's Poll handler (vault/internal/api/adapterlink.go) returns
+        // 404 "unknown code" when the code was never created or the row is
+        // gone outright (e.g. a DB reset mid-flow) — distinct from 410, which
+        // means "existed but expired/claimed". A 404 can never resolve into
+        // success, so LinkManager should treat it as terminal too rather than
+        // polling silently until some other bound kicks in.
+        server = startServer();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"UNKNOWN1\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        respond(server, "/api/adapter/link/poll", 404, "unknown code");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch errorLatch = new CountDownLatch(1);
+        AtomicReference<Exception> receivedError = new AtomicReference<>();
+
+        manager.startLinking(
+            code -> { },
+            () -> fail("onLinked should not fire on a 404"),
+            e -> { receivedError.set(e); errorLatch.countDown(); }
+        );
+
+        assertTrue(errorLatch.await(10, TimeUnit.SECONDS), "onError did not fire in time");
+        assertInstanceOf(VaultApiClient.VaultApiException.class, receivedError.get());
+        assertEquals(404, ((VaultApiClient.VaultApiException) receivedError.get()).statusCode);
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+    }
+
+    @Test
+    void reentrantStartLinkingStopsThePreviousPollLoop(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        AtomicInteger firstCodePolls = new AtomicInteger();
+        AtomicInteger secondCodePolls = new AtomicInteger();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"FIRST001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        server.createContext("/api/adapter/link/poll", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            if (query != null && query.contains("FIRST001")) {
+                firstCodePolls.incrementAndGet();
+            } else {
+                secondCodePolls.incrementAndGet();
+            }
+            byte[] body = "{\"status\":\"pending\"}".getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(202, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch firstCodeLatch = new CountDownLatch(1);
+        manager.startLinking(code -> firstCodeLatch.countDown(), () -> { }, e -> { });
+        assertTrue(firstCodeLatch.await(5, TimeUnit.SECONDS));
+
+        // Let the first poll loop fire at least once so we know its thread is alive.
+        Thread.sleep(3500);
+        assertTrue(firstCodePolls.get() >= 1, "expected the first flow's poll loop to have run");
+
+        // Re-open (e.g. the screen was re-opened): a second startLinking call
+        // must not leak the first flow's background thread.
+        server.removeContext("/api/adapter/link/start");
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"SECOND02\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        CountDownLatch secondCodeLatch = new CountDownLatch(1);
+        manager.startLinking(code -> secondCodeLatch.countDown(), () -> { }, e -> { });
+        assertTrue(secondCodeLatch.await(5, TimeUnit.SECONDS));
+
+        int firstCountAtSwitch = firstCodePolls.get();
+        Thread.sleep(3500); // long enough for another poll cycle to have happened, for either flow
+
+        assertEquals(firstCountAtSwitch, firstCodePolls.get(), "first flow's poll loop should have been shut down, not left running");
+        assertTrue(secondCodePolls.get() >= 1, "second flow's poll loop should be the one still running");
+
+        manager.unlink();
+    }
+}
