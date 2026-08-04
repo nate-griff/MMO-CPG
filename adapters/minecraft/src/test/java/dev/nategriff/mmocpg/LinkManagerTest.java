@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -240,6 +241,130 @@ class LinkManagerTest {
 
         assertEquals(firstCountAtSwitch, firstCodePolls.get(), "first flow's poll loop should have been shut down, not left running");
         assertTrue(secondCodePolls.get() >= 1, "second flow's poll loop should be the one still running");
+
+        manager.unlink();
+    }
+
+    // --- generation guard: stale poll task must not resurrect superseded state -----
+    //
+    // These target the gap left by shutdownNow() alone: it only *attempts* to
+    // interrupt an in-flight poll task and can't stop one that's already past
+    // its last interruptible point. See LinkManager's stopPolling()/generation
+    // field and startLinking()'s myGeneration capture.
+    //
+    // A literal reproduction of "task already has the HTTP response in hand,
+    // about to call saveToken()" isn't reliably reproducible through real
+    // thread timing: java.net.http.HttpClient's blocking send() responds to
+    // Thread.interrupt() by throwing InterruptedException promptly (verified
+    // directly: interrupting a send() blocked on a 3s-delayed server response
+    // unblocks it via InterruptedException in ~300ms, well before the
+    // response arrives) — so stopPolling()'s shutdownNow() reliably aborts an
+    // in-flight poll's HTTP call before it can reach the success branch. The
+    // exact window the finding describes is therefore a genuine, narrow
+    // scheduling-level race, not one a test can force open through the public
+    // API alone. The two tests below cover it from both practical angles:
+    // a real concurrent race that exercises the same guard via the
+    // generic-exception branch, and a targeted test of the success branch
+    // (the one saveToken() actually lives in) via a direct generation bump.
+
+    @Test
+    void reentrantStartLinkingDuringInFlightPollDoesNotLetStaleResponseOverwriteNewFlowState(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        CountDownLatch firstPollReceived = new CountDownLatch(1);
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"RACE0001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        server.createContext("/api/adapter/link/poll", exchange -> {
+            String query = exchange.getRequestURI().getQuery();
+            if (query != null && query.contains("RACE0001")) {
+                firstPollReceived.countDown();
+                // Hold the response open so the test thread has a window to
+                // race a reentrant startLinking() call in while this poll
+                // is genuinely in flight.
+                try {
+                    Thread.sleep(4000);
+                } catch (InterruptedException ignored) {
+                }
+            }
+            byte[] body = "{\"token\":\"first-flow-stale-token\",\"playerId\":\"p1\"}".getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch firstCodeLatch = new CountDownLatch(1);
+        manager.startLinking(
+            code -> firstCodeLatch.countDown(),
+            () -> fail("first flow's onLinked must not fire once its generation has been superseded"),
+            e -> fail("first flow's onError must not fire once its generation has been superseded: " + e)
+        );
+        assertTrue(firstCodeLatch.await(5, TimeUnit.SECONDS));
+        assertTrue(firstPollReceived.await(6, TimeUnit.SECONDS), "expected the first flow's poll request to have been issued");
+
+        // The first flow's poll is now blocked server-side, mid-HTTP-call.
+        // Re-enter startLinking() right now for a second flow: this calls
+        // stopPolling(), which bumps the generation and shutdownNow()s the
+        // first flow's executor, interrupting its blocked call.
+        server.removeContext("/api/adapter/link/start");
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"RACE0002\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        CountDownLatch secondCodeLatch = new CountDownLatch(1);
+        manager.startLinking(code -> secondCodeLatch.countDown(), () -> { }, e -> { });
+        assertTrue(secondCodeLatch.await(5, TimeUnit.SECONDS));
+        assertEquals(LinkManager.State.LINKING, manager.getState());
+
+        // Give the first flow's now-interrupted, stale poll task time to
+        // unwind through its exception handler. Without the generation
+        // guard it would set state back to NOT_LINKED (and fire its
+        // onError, which fail()s above) right after the second flow set it
+        // to LINKING.
+        Thread.sleep(3000);
+
+        assertEquals(LinkManager.State.LINKING, manager.getState(),
+            "the stale first-flow poll task must not have overwritten the second flow's state");
+
+        manager.unlink();
+    }
+
+    @Test
+    void staleGenerationPreventsSuccessfulPollFromPersistingTokenOrFlippingState(@TempDir Path configDir) throws Exception {
+        // Directly targets the exact branch the finding calls out: the
+        // success path where a poll task is about to call saveToken() (and
+        // thus write currentToken/state). Bumping `generation` via
+        // reflection - rather than by calling unlink()/startLinking(), which
+        // would also shutdownNow() and reliably interrupt (and abort) this
+        // flow's in-flight HTTP call before it ever reached this branch -
+        // simulates precisely the race window shutdownNow() alone can't
+        // close: a stopPolling() has already run elsewhere, but this poll
+        // task already has its successful response in hand.
+        server = startServer();
+        respond(server, "/api/adapter/link/start", 200, "{\"code\":\"STALE001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
+        respond(server, "/api/adapter/link/poll", 200, "{\"token\":\"stale-token-should-not-persist\",\"playerId\":\"p1\"}");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch codeLatch = new CountDownLatch(1);
+
+        manager.startLinking(
+            code -> codeLatch.countDown(),
+            () -> fail("onLinked must not fire once this flow's generation has been superseded"),
+            e -> fail("onError should not fire for a successful poll: " + e)
+        );
+        assertTrue(codeLatch.await(5, TimeUnit.SECONDS));
+        assertEquals(LinkManager.State.LINKING, manager.getState());
+
+        Field generationField = LinkManager.class.getDeclaredField("generation");
+        generationField.setAccessible(true);
+        generationField.setInt(manager, generationField.getInt(manager) + 1);
+
+        // Longer than the 3s poll interval, with a generous margin, so the
+        // still-running scheduled task actually receives the successful
+        // response and reaches the (now-failing) generation check.
+        Thread.sleep(4500);
+
+        assertEquals(LinkManager.State.LINKING, manager.getState(),
+            "a poll task from a superseded generation must not flip state to LINKED");
+        Path savedFile = configDir.resolve("mmocpg").resolve("adapter-token.json");
+        assertFalse(Files.exists(savedFile), "a superseded poll task must not persist a token to disk");
 
         manager.unlink();
     }

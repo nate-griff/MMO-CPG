@@ -31,6 +31,16 @@ import java.util.function.Consumer;
  * it a little late". {@code pollExecutor} is volatile for the same reason:
  * {@link #startLinking} and {@link #unlink} may run on the render thread
  * while a previous poll loop's own background thread is still winding down.
+ *
+ * <p>{@code shutdownNow()} in {@link #stopPolling} only *attempts* to
+ * interrupt an in-flight poll task; it does not block until the task
+ * terminates, and can't stop a task that already has its HTTP response in
+ * hand and is about to write {@code state}/{@code currentToken}. {@code
+ * generation} closes that gap: it's bumped every time {@link #stopPolling}
+ * runs, and each poll task captures the generation it was started under, so
+ * a task that's about to write shared state can notice its flow has since
+ * been superseded (by {@link #unlink} or a re-entrant {@link #startLinking})
+ * and skip the write instead of clobbering whatever the newer flow did.
  */
 public class LinkManager {
     public enum State { NOT_LINKED, LINKING, LINKED }
@@ -43,6 +53,7 @@ public class LinkManager {
     private volatile State state = State.NOT_LINKED;
     private volatile String currentToken;
     private volatile ScheduledExecutorService pollExecutor;
+    private volatile int generation = 0;
 
     public LinkManager(Path configDir, String baseUrl) {
         this.tokenFilePath = configDir.resolve("mmocpg").resolve("adapter-token.json");
@@ -99,6 +110,15 @@ public class LinkManager {
     }
 
     private void stopPolling() {
+        // Bump the generation first: any poll task from the outgoing flow
+        // that's already past its interrupt checkpoint (e.g. it already has
+        // the HTTP response and is about to call saveToken()) will see this
+        // new value doesn't match what it captured at scheduling time and
+        // bail out, rather than writing state/currentToken after this
+        // method's caller has already moved on. shutdownNow() below only
+        // interrupts; it can't guarantee the task hasn't already passed its
+        // last interruptible point.
+        generation++;
         ScheduledExecutorService existing = pollExecutor;
         if (existing != null && !existing.isTerminated()) {
             existing.shutdownNow();
@@ -121,6 +141,12 @@ public class LinkManager {
      */
     public void startLinking(Consumer<String> onCodeReady, Runnable onLinked, Consumer<Exception> onError) {
         stopPolling();
+        // Captured after stopPolling() just bumped the counter above, so
+        // this is the generation for the flow being started here. The
+        // scheduled poll task below closes over this local (not the field),
+        // so it keeps recognizing itself as current-at-scheduling-time even
+        // if a later stopPolling() call bumps the field again.
+        final int myGeneration = generation;
 
         state = State.LINKING;
         VaultApiClient unauthenticatedClient = new VaultApiClient(baseUrl, null);
@@ -146,6 +172,15 @@ public class LinkManager {
                         return; // keep polling
                     }
                     if (poll.token() != null) {
+                        if (myGeneration != generation) {
+                            // This flow was superseded (unlink() or a
+                            // re-entrant startLinking() already ran) between
+                            // this task receiving its HTTP response and
+                            // reaching this point. shutdownNow() couldn't
+                            // stop us in time; don't resurrect stale state
+                            // on top of whatever the newer flow already set.
+                            return;
+                        }
                         saveToken(poll.token());
                         // Shut down the executor this task itself belongs to
                         // (captured local), not whatever `pollExecutor`
@@ -169,11 +204,19 @@ public class LinkManager {
                         // (e.g. a transient 5xx) falls through and keeps
                         // polling — don't surface every blip.
                         executor.shutdown();
+                        if (myGeneration != generation) {
+                            // Superseded, same as the success path above:
+                            // don't overwrite whatever the newer flow set.
+                            return;
+                        }
                         state = State.NOT_LINKED;
                         onError.accept(e);
                     }
                 } catch (Exception e) {
                     executor.shutdown();
+                    if (myGeneration != generation) {
+                        return;
+                    }
                     state = State.NOT_LINKED;
                     onError.accept(e);
                 }
