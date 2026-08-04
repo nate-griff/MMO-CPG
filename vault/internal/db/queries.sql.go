@@ -89,6 +89,63 @@ func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterToken
 	return i, err
 }
 
+const createCanonicalItem = `-- name: CreateCanonicalItem :one
+INSERT INTO canonical_items
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type CreateCanonicalItemParams struct {
+	ID           string         `json:"id"`
+	OwnerID      string         `json:"owner_id"`
+	Category     string         `json:"category"`
+	Subcategory  string         `json:"subcategory"`
+	Tier         int64          `json:"tier"`
+	Material     sql.NullString `json:"material"`
+	StatsJson    string         `json:"stats_json"`
+	Quantity     int64          `json:"quantity"`
+	OriginGame   string         `json:"origin_game"`
+	OriginItemID string         `json:"origin_item_id"`
+	TagsJson     string         `json:"tags_json"`
+}
+
+func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, createCanonicalItem,
+		arg.ID,
+		arg.OwnerID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Tier,
+		arg.Material,
+		arg.StatsJson,
+		arg.Quantity,
+		arg.OriginGame,
+		arg.OriginItemID,
+		arg.TagsJson,
+	)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const createDeviceLink = `-- name: CreateDeviceLink :one
 INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
 `

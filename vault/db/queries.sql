@@ -106,6 +106,12 @@ DELETE FROM game_item_mappings WHERE game_id = ?;
 INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
+-- name: CreateCanonicalItem :one
+INSERT INTO canonical_items
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING *;
+
 -- name: ListShopListings :many
 SELECT * FROM shop_listings WHERE game_id = ? ORDER BY subcategory;
 

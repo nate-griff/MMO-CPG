@@ -1,0 +1,156 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/alexedwards/scs/v2"
+	"github.com/google/uuid"
+
+	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
+	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
+	"github.com/nate-griff/MMO-CPG/vault/internal/db"
+	"github.com/nate-griff/MMO-CPG/vault/internal/economy"
+	"github.com/nate-griff/MMO-CPG/vault/internal/models"
+)
+
+type ItemsImportHandler struct {
+	Sessions *scs.SessionManager
+	Queries  *db.Queries
+	DB       *sql.DB
+}
+
+type enchantment struct {
+	ID    string `json:"id"`
+	Level int64  `json:"level"`
+}
+
+type importItemRequest struct {
+	NativeItemID      string        `json:"nativeItemId"`
+	Quantity          int64         `json:"quantity"`
+	CurrentDurability *int64        `json:"currentDurability,omitempty"`
+	MaxDurability     *int64        `json:"maxDurability,omitempty"`
+	Enchantments      []enchantment `json:"enchantments,omitempty"`
+}
+
+type importRejection struct {
+	NativeItemID string `json:"nativeItemId"`
+	Reason       string `json:"reason"`
+}
+
+func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	var req struct {
+		GameID string              `json:"gameId"`
+		Items  []importItemRequest `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	imported := []models.CanonicalItem{}
+	rejected := []importRejection{}
+
+	for _, item := range req.Items {
+		mapping, err := catalog.ForwardLookup(ctx, h.Queries, req.GameID, item.NativeItemID)
+		if err != nil {
+			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "unsupported item"})
+			continue
+		}
+
+		canonicalItem, rejection, err := h.importOne(ctx, playerID, req.GameID, item, mapping)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if rejection != nil {
+			rejected = append(rejected, *rejection)
+			continue
+		}
+		imported = append(imported, canonicalItem)
+	}
+
+	writeJSON(w, map[string]any{"imported": imported, "rejected": rejected})
+}
+
+// importOne performs the capacity-check-then-mint sequence for a single item
+// inside its own transaction, so that a concurrent request (or a later item
+// in the same request) can never read a stale "under capacity" count that
+// hasn't yet accounted for this item's insert. The DB connection pool is
+// SetMaxOpenConns(1), so holding this transaction open genuinely blocks other
+// goroutines' queries from interleaving between the check and the write.
+func (h *ItemsImportHandler) importOne(
+	ctx context.Context,
+	playerID, gameID string,
+	item importItemRequest,
+	mapping db.GameItemMapping,
+) (models.CanonicalItem, *importRejection, error) {
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to start transaction: %w", err)
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	used, err := txQueries.CountStoredItemsByOwner(ctx, playerID)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to check vault capacity: %w", err)
+	}
+	cap, err := txQueries.GetVaultCapacityByPlayerID(ctx, playerID)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to load vault capacity: %w", err)
+	}
+	if !economy.HasCapacity(used, cap.Slots) {
+		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
+	}
+
+	var enchantLevels []int64
+	tags := []string{}
+	for _, e := range item.Enchantments {
+		enchantLevels = append(enchantLevels, e.Level)
+		tags = append(tags, fmt.Sprintf("enchant:%s:%d", e.ID, e.Level))
+	}
+	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
+
+	stats := models.Stats{}
+	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {
+		durability := float64(*item.CurrentDurability) / float64(*item.MaxDurability)
+		stats.Durability = &durability
+	}
+	statsJSON, err := json.Marshal(stats)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item stats: %w", err)
+	}
+	tagsJSON, err := json.Marshal(tags)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item tags: %w", err)
+	}
+
+	quantity := item.Quantity
+	if quantity < 1 {
+		quantity = 1
+	}
+	row, err := txQueries.CreateCanonicalItem(ctx, db.CreateCanonicalItemParams{
+		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
+		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
+		OriginGame: gameID, OriginItemID: item.NativeItemID, TagsJson: string(tagsJSON),
+	})
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to commit import: %w", err)
+	}
+
+	canonicalItem, err := models.CanonicalItemFromDB(row)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert minted item: %w", err)
+	}
+	return canonicalItem, nil, nil
+}
