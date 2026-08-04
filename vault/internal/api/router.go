@@ -36,6 +36,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	walletHandler := &WalletHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	adapterLinkHandler := &AdapterLinkHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	itemsImportHandler := &ItemsImportHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
+	sessionsHandler := &SessionsHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 
 	// link/start and link/poll are unauthenticated: the Minecraft mod has no
 	// adapter token or session yet at this point in the device-code flow, so
@@ -52,6 +53,10 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Get("/players/me/vault-capacity", walletHandler.VaultCapacity)
 		r.Post("/players/me/vault-capacity/purchase", walletHandler.PurchaseSlots)
 		r.Post("/players/me/link-device", adapterLinkHandler.Confirm)
+		r.Get("/players/me/sessions/active", sessionsHandler.Active)
+		r.Post("/games/{gameId}/eligibility", sessionsHandler.Eligibility)
+		r.Post("/sessions", sessionsHandler.Create)
+		r.Get("/sessions/{id}", sessionsHandler.Get)
 	})
 
 	if deps.StaticHandler != nil {

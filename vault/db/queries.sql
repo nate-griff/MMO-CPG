@@ -124,3 +124,33 @@ DELETE FROM shop_listings WHERE game_id = ?;
 -- name: CreateShopListing :one
 INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
 VALUES (?, ?, ?, ?, ?, ?) RETURNING *;
+
+-- name: ListImportRulesByGameID :many
+SELECT * FROM import_rules WHERE game_id = ?;
+
+-- name: ListItemsByOwnerAndVaultState :many
+SELECT * FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at;
+
+-- name: GetCanonicalItemByID :one
+SELECT * FROM canonical_items WHERE id = ?;
+
+-- name: CreateCheckoutSession :one
+INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING *;
+
+-- name: GetCheckoutSessionByID :one
+SELECT * FROM checkout_sessions WHERE id = ?;
+
+-- name: GetActiveCheckoutSessionByPlayerAndGame :one
+SELECT * FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1;
+
+-- The `AND vault_state = 'Stored'` predicate makes this a compare-and-swap
+-- rather than a blind write: combined with RETURNING + :one, a row that is no
+-- longer Stored yields sql.ErrNoRows instead of silently re-checking-out an
+-- item that some other path already moved. The checkout handler re-reads and
+-- validates each row inside the same transaction first, so this is defence in
+-- depth against ever double-issuing one vault item into a game.
+-- name: UpdateCanonicalItemCheckedOut :one
+UPDATE canonical_items
+SET vault_state = 'CheckedOut', checked_out_to_game_id = sqlc.arg(game_id), checked_out_to_session_id = sqlc.arg(session_id)
+WHERE id = sqlc.arg(id) AND vault_state = 'Stored'
+RETURNING *;

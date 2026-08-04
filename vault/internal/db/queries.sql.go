@@ -146,6 +146,38 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 	return i, err
 }
 
+const createCheckoutSession = `-- name: CreateCheckoutSession :one
+INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+`
+
+type CreateCheckoutSessionParams struct {
+	ID          string `json:"id"`
+	PlayerID    string `json:"player_id"`
+	GameID      string `json:"game_id"`
+	ItemIdsJson string `json:"item_ids_json"`
+}
+
+func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutSessionParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, createCheckoutSession,
+		arg.ID,
+		arg.PlayerID,
+		arg.GameID,
+		arg.ItemIdsJson,
+	)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+	)
+	return i, err
+}
+
 const createDeviceLink = `-- name: CreateDeviceLink :one
 INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
 `
@@ -376,6 +408,31 @@ func (q *Queries) DeleteShopListings(ctx context.Context, gameID string) error {
 	return err
 }
 
+const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
+`
+
+type GetActiveCheckoutSessionByPlayerAndGameParams struct {
+	PlayerID string `json:"player_id"`
+	GameID   string `json:"game_id"`
+}
+
+func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, arg GetActiveCheckoutSessionByPlayerAndGameParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, getActiveCheckoutSessionByPlayerAndGame, arg.PlayerID, arg.GameID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+	)
+	return i, err
+}
+
 const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
 SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL
 `
@@ -390,6 +447,54 @@ func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getCanonicalItemByID = `-- name: GetCanonicalItemByID :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE id = ?
+`
+
+func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getCanonicalItemByID, id)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getCheckoutSessionByID = `-- name: GetCheckoutSessionByID :one
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE id = ?
+`
+
+func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, getCheckoutSessionByID, id)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
 	)
 	return i, err
 }
@@ -625,12 +730,97 @@ func (q *Queries) ListGameItemMappings(ctx context.Context, gameID string) ([]Ga
 	return items, nil
 }
 
+const listImportRulesByGameID = `-- name: ListImportRulesByGameID :many
+SELECT id, game_id, category, allowed, subcategory_allowlist_json, subcategory_denylist_json, max_tier, translation_json FROM import_rules WHERE game_id = ?
+`
+
+func (q *Queries) ListImportRulesByGameID(ctx context.Context, gameID string) ([]ImportRule, error) {
+	rows, err := q.db.QueryContext(ctx, listImportRulesByGameID, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ImportRule
+	for rows.Next() {
+		var i ImportRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Allowed,
+			&i.SubcategoryAllowlistJson,
+			&i.SubcategoryDenylistJson,
+			&i.MaxTier,
+			&i.TranslationJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listItemsByOwner = `-- name: ListItemsByOwner :many
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? ORDER BY created_at
 `
 
 func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]CanonicalItem, error) {
 	rows, err := q.db.QueryContext(ctx, listItemsByOwner, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CanonicalItem
+	for rows.Next() {
+		var i CanonicalItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Category,
+			&i.Subcategory,
+			&i.Tier,
+			&i.Material,
+			&i.Element,
+			&i.StatsJson,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.OriginItemID,
+			&i.TagsJson,
+			&i.VaultState,
+			&i.CheckedOutToGameID,
+			&i.CheckedOutToSessionID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsByOwnerAndVaultState = `-- name: ListItemsByOwnerAndVaultState :many
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
+`
+
+type ListItemsByOwnerAndVaultStateParams struct {
+	OwnerID    string `json:"owner_id"`
+	VaultState string `json:"vault_state"`
+}
+
+func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListItemsByOwnerAndVaultStateParams) ([]CanonicalItem, error) {
+	rows, err := q.db.QueryContext(ctx, listItemsByOwnerAndVaultState, arg.OwnerID, arg.VaultState)
 	if err != nil {
 		return nil, err
 	}
@@ -710,6 +900,49 @@ UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
 func (q *Queries) TouchAdapterToken(ctx context.Context, tokenHash string) error {
 	_, err := q.db.ExecContext(ctx, touchAdapterToken, tokenHash)
 	return err
+}
+
+const updateCanonicalItemCheckedOut = `-- name: UpdateCanonicalItemCheckedOut :one
+UPDATE canonical_items
+SET vault_state = 'CheckedOut', checked_out_to_game_id = ?1, checked_out_to_session_id = ?2
+WHERE id = ?3 AND vault_state = 'Stored'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemCheckedOutParams struct {
+	GameID    sql.NullString `json:"game_id"`
+	SessionID sql.NullString `json:"session_id"`
+	ID        string         `json:"id"`
+}
+
+// The `AND vault_state = 'Stored'` predicate makes this a compare-and-swap
+// rather than a blind write: combined with RETURNING + :one, a row that is no
+// longer Stored yields sql.ErrNoRows instead of silently re-checking-out an
+// item that some other path already moved. The checkout handler re-reads and
+// validates each row inside the same transaction first, so this is defence in
+// depth against ever double-issuing one vault item into a game.
+func (q *Queries) UpdateCanonicalItemCheckedOut(ctx context.Context, arg UpdateCanonicalItemCheckedOutParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemCheckedOut, arg.GameID, arg.SessionID, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const updateEconomyConfig = `-- name: UpdateEconomyConfig :one
