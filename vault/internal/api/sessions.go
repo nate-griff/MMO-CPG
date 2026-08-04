@@ -191,8 +191,8 @@ type sessionItemResponse struct {
 // adapter should spawn, via the reverse lookup on
 // (game, category, subcategory, material).
 func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.CheckoutSession) ([]sessionItemResponse, error) {
-	var itemIDs []string
-	if err := json.Unmarshal([]byte(session.ItemIdsJson), &itemIDs); err != nil {
+	itemIDs, err := parseSessionItemIDs(session)
+	if err != nil {
 		return nil, err
 	}
 	results := make([]sessionItemResponse, 0, len(itemIDs))
@@ -256,6 +256,20 @@ var (
 	errDuplicateSessionItem = errors.New("duplicate item ids in request")
 )
 
+// parseSessionItemIDs decodes item_ids_json into the exact set of item ids the
+// vault itself recorded at checkout time, after Create had already verified
+// every one of them was Stored and owned by this player. It is both the
+// membership allow-list for client-supplied ids and the coverage list
+// Reconcile must close out, so every caller reads it from this one place.
+// A failure here is us failing to parse our own column, never a client error.
+func parseSessionItemIDs(session db.CheckoutSession) ([]string, error) {
+	var itemIDs []string
+	if err := json.Unmarshal([]byte(session.ItemIdsJson), &itemIDs); err != nil {
+		return nil, fmt.Errorf("parsing item_ids_json for session %s: %w", session.ID, err)
+	}
+	return itemIDs, nil
+}
+
 // validateSessionItemStates is the authorization gate on heartbeat/reconcile
 // request bodies. Owning an Active session says nothing about *which* item
 // rows the caller may write through it, and the item ids arrive from the
@@ -274,9 +288,9 @@ var (
 // A subset of the session's items is fine — the adapter only needs to report
 // items whose state changed — so this checks membership, never coverage.
 func validateSessionItemStates(session db.CheckoutSession, states []liveItemState) error {
-	var sessionItemIDs []string
-	if err := json.Unmarshal([]byte(session.ItemIdsJson), &sessionItemIDs); err != nil {
-		return fmt.Errorf("parsing item_ids_json for session %s: %w", session.ID, err)
+	sessionItemIDs, err := parseSessionItemIDs(session)
+	if err != nil {
+		return err
 	}
 	checkedOut := make(map[string]struct{}, len(sessionItemIDs))
 	for _, itemID := range sessionItemIDs {
@@ -434,7 +448,18 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // state, returns those items to the vault as Stored (or Consumed when the game
 // used them up), and marks the session Reconciled.
 //
-// Every write — one canonical_items row per reported item, plus the session
+// The request body reports only the items whose state changed, so it is a
+// subset of the session (see validateSessionItemStates). Reconcile therefore
+// closes out *every* id in item_ids_json, not just the reported ones:
+// finalising only the reported subset while still flipping the session to
+// Reconciled would leave the rest CheckedOut with nothing left to free them —
+// Task 10's abandon sweep only looks at Active sessions, and Phase 1 ships no
+// admin unlock tooling. Un-reported items keep whatever state the last
+// heartbeat wrote (heartbeats keep canonical_items current continuously) and
+// simply go back to Stored — never Consumed, since destroying an item the mod
+// never reported as used up would be worse than returning it as-is.
+//
+// Every write — one canonical_items row per session item, plus the session
 // row — runs inside one transaction (Global Constraint #3). A partial failure
 // here is exactly the dupe/loss hazard this endpoint exists to prevent: items
 // freed back to Stored while the session stayed Active would leave them
@@ -474,6 +499,12 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		writeSessionStateError(w, err, "failed to apply item state")
 		return
 	}
+	sessionItemIDs, err := parseSessionItemIDs(session)
+	if err != nil {
+		http.Error(w, "failed to read session items", http.StatusInternalServerError)
+		return
+	}
+	reported := make(map[string]struct{}, len(states))
 	for _, state := range states {
 		vaultState := "Stored"
 		if state.Quantity != nil && *state.Quantity <= 0 {
@@ -481,6 +512,24 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		}
 		if _, err := txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
 			ID: state.ItemID, VaultState: vaultState,
+		}); err != nil {
+			writeSessionStateError(w, err, "failed to reconcile item")
+			return
+		}
+		reported[state.ItemID] = struct{}{}
+	}
+	// Everything else the session holds: the adapter had nothing new to say
+	// about these, so their stored state (last heartbeat, or checkout time if
+	// none) is already their final state and they just come home as Stored.
+	// The same CheckedOut compare-and-swap applies, so an id some other path
+	// already moved still fails the whole reconcile rather than being freed
+	// twice — and that leaves the session Active, where Task 10 can find it.
+	for _, itemID := range sessionItemIDs {
+		if _, ok := reported[itemID]; ok {
+			continue
+		}
+		if _, err := txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
+			ID: itemID, VaultState: "Stored",
 		}); err != nil {
 			writeSessionStateError(w, err, "failed to reconcile item")
 			return

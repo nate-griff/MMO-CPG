@@ -698,6 +698,59 @@ func TestReconcileMarksZeroQuantityConsumed(t *testing.T) {
 	}
 }
 
+// TestReconcileClosesOutUnreportedSessionItems covers the coverage half of the
+// membership rule: the adapter only reports items whose state changed, so a
+// reconcile body is legitimately a subset of the session. Finalising only that
+// subset while flipping the session to Reconciled would strand the rest at
+// CheckedOut forever — Task 10's abandon sweep only scans Active sessions, and
+// Phase 1 ships no admin unlock path, so the player would simply lose them.
+// Every session item must come home, reported or not.
+func TestReconcileClosesOutUnreportedSessionItems(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding reported item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 20); err != nil {
+		t.Fatalf("seeding unreported item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1", "item-2")
+
+	// Only item-1 is named; item-2 is left out exactly as a real adapter would
+	// leave out an item nothing happened to.
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 6}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reportedItem := getItem(t, queries, "item-1")
+	if reportedItem.VaultState != "Stored" || reportedItem.Quantity != 6 {
+		t.Errorf("expected the reported item Stored qty=6, got state=%q qty=%d", reportedItem.VaultState, reportedItem.Quantity)
+	}
+
+	// The unreported item comes back Stored with the quantity already on the
+	// row — never Consumed, since the mod never said it was used up.
+	unreported := getItem(t, queries, "item-2")
+	if unreported.VaultState != "Stored" {
+		t.Errorf("expected the unreported session item to come home Stored, got %q", unreported.VaultState)
+	}
+	if unreported.Quantity != 20 {
+		t.Errorf("expected the unreported item to keep its last-known quantity 20, got %d", unreported.Quantity)
+	}
+	if unreported.CheckedOutToGameID.Valid || unreported.CheckedOutToSessionID.Valid {
+		t.Errorf("expected the unreported item's checked-out pointers cleared, got game=%v session=%v",
+			unreported.CheckedOutToGameID, unreported.CheckedOutToSessionID)
+	}
+
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.Status != "Reconciled" {
+		t.Errorf("expected session status Reconciled, got %q", session.Status)
+	}
+}
+
 // TestReconcileRejectsItemFromAnotherSession is the sharper half of the
 // membership guard: item-2 is the caller's own item, checked out in the
 // caller's own second session. So neither an ownership check nor the
