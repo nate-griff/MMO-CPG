@@ -1,0 +1,136 @@
+package dev.nategriff.mmocpg.gui;
+
+import dev.nategriff.mmocpg.LinkManager;
+import dev.nategriff.mmocpg.VaultApiClient;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.events.GuiEventListener;
+import net.minecraft.client.gui.narration.NarratableEntry;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
+
+/**
+ * The tabbed container every later vault screen task adds a tab to.
+ *
+ * <p>MC 26.2's screen API differs substantially from the pre-1.21 shape this
+ * plan was written against, so a few notes for the tabs that follow:
+ * <ul>
+ *   <li>There is no {@code render(DrawContext, ...)} to override. {@code Screen}
+ *       exposes {@link #extractRenderState} instead, whose base implementation
+ *       walks the screen's renderables — so widgets added via
+ *       {@code addRenderableWidget} draw themselves with no override at all,
+ *       and an override only needs {@code super.extractRenderState(...)} first
+ *       plus whatever it draws by hand.</li>
+ *   <li>Backgrounds are a separate {@code extractBackground} hook whose default
+ *       already does the right thing (transparent over the world, blurred
+ *       panorama/menu background otherwise). Nothing here overrides it, and
+ *       there is no manual {@code renderBackground(...)} call to make.</li>
+ *   <li>Colors passed to {@code GuiGraphicsExtractor} are ARGB, so opaque white
+ *       is {@code 0xFFFFFFFF} — a bare {@code 0xFFFFFF} is fully transparent.</li>
+ * </ul>
+ */
+public class VaultScreen extends Screen {
+    private static final int TAB_BUTTON_WIDTH = 56;
+    private static final int TAB_BUTTON_SPACING = 60;
+    private static final int TAB_BUTTON_HEIGHT = 20;
+    private static final int TAB_BUTTON_Y = 20;
+    private static final int TITLE_Y = 8;
+    private static final int OPAQUE_WHITE = 0xFFFFFFFF;
+
+    private final LinkManager linkManager;
+    private final List<VaultTab> tabs;
+    private VaultTab activeTab;
+
+    public VaultScreen(LinkManager linkManager) {
+        super(Component.literal("MMO CPG Vault"));
+        this.linkManager = linkManager;
+        boolean linked = linkManager.getState() == LinkManager.State.LINKED;
+        this.tabs = linked
+            ? List.of(new WalletTab(), /* Task 19 */ /* Task 20 */ new LinkTab())
+            : List.of(new LinkTab());
+        this.activeTab = tabs.get(0);
+    }
+
+    public LinkManager linkManager() {
+        return linkManager;
+    }
+
+    public VaultApiClient client() {
+        return linkManager.buildClient();
+    }
+
+    /**
+     * {@code Screen.font} is {@code protected} and {@code Screen} lives in a
+     * different package, so a {@link VaultTab} cannot read it off this screen
+     * directly no matter what package the tab is in — protected access reaches
+     * an inherited member only from inside a subclass, on itself. Hence the
+     * getter (and the widened {@link #addRenderableWidget} below).
+     */
+    public Font font() {
+        return this.font;
+    }
+
+    /**
+     * Widened to {@code public} so {@link VaultTab} implementations can add
+     * their widgets. {@code Screen.addRenderableWidget} is {@code protected},
+     * and protected access reaches a subclass member only from inside that
+     * subclass — being in the same package as {@code VaultScreen} is not
+     * enough, because {@code Screen} itself lives in a different package. An
+     * override that only widens access is legal and keeps the call site
+     * spelled exactly as it is on any other {@code Screen}.
+     */
+    @Override
+    public <T extends GuiEventListener & Renderable & NarratableEntry> T addRenderableWidget(T widget) {
+        return super.addRenderableWidget(widget);
+    }
+
+    @Override
+    protected void init() {
+        int tabX = this.width / 2 - (tabs.size() * TAB_BUTTON_SPACING) / 2;
+        for (VaultTab tab : tabs) {
+            Button tabButton = Button.builder(Component.literal(tab.label()), b -> switchTo(tab))
+                .bounds(tabX, TAB_BUTTON_Y, TAB_BUTTON_WIDTH, TAB_BUTTON_HEIGHT)
+                .build();
+            this.addRenderableWidget(tabButton);
+            tabX += TAB_BUTTON_SPACING;
+        }
+        activeTab.build(this);
+    }
+
+    private void switchTo(VaultTab tab) {
+        this.activeTab = tab;
+        // rebuildWidgets() is the framework's own re-layout entry point:
+        // clearWidgets() + clearFocus() + init() + setInitialFocus(). The
+        // plan's original clearWidgets() + init() skips the focus half.
+        //
+        // Running it from inside a tab button's own onPress is safe, but not
+        // because the focus reset covers everything:
+        // ContainerEventHandler.mouseClicked resolves the clicked child up
+        // front via getChildAt() and only then dispatches, so clearing
+        // `children` inside the handler cannot provoke a
+        // ConcurrentModificationException. It does still call
+        // setFocused(clickedWidget) after this returns, which re-points
+        // `focused` at the tab button that was just discarded. That leftover
+        // is inert: the widget is no longer in `renderables` so nothing draws
+        // it, Tab navigation falls back to the first child because
+        // indexOf(focused) returns -1, and re-activating it with Enter just
+        // calls switchTo() for the already-active tab, which is idempotent.
+        this.rebuildWidgets();
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractRenderState(graphics, mouseX, mouseY, delta);
+        graphics.centeredText(this.font, this.getTitle(), this.width / 2, TITLE_Y, OPAQUE_WHITE);
+        activeTab.renderExtra(graphics, mouseX, mouseY, delta);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+}
