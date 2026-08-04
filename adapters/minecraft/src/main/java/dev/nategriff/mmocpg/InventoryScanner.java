@@ -1,0 +1,83 @@
+package dev.nategriff.mmocpg;
+
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Reads a player's live inventory into ImportItem candidates the vault's
+ * catalog can look up. Scanning is driven by {@link Inventory#getContainerSize()},
+ * which in 26.2 is the 36 main slots plus every mapped equipment slot
+ * (armor 36-39, offhand 40, body armor 41, saddle 42) — no ender chest,
+ * per the spec's stated Phase 1 scope. Unmapped indices in that range come
+ * back as {@code ItemStack.EMPTY} and are skipped, so the loop is safe for
+ * the whole range.
+ *
+ * <p>Note on naming: Minecraft 26.2 ships unobfuscated using Mojang's own
+ * package/class names, so this reads {@code net.minecraft.world.entity.player.Player}
+ * / {@code Inventory} / {@code net.minecraft.world.item.ItemStack}, not the
+ * Yarn-community names ({@code PlayerEntity}, {@code PlayerInventory},
+ * {@code net.minecraft.item.ItemStack}) older Fabric docs use.
+ */
+public class InventoryScanner {
+    private InventoryScanner() {}
+
+    public static List<VaultApiClient.ImportItem> scanForImport(Player player) {
+        List<VaultApiClient.ImportItem> results = new ArrayList<>();
+        Inventory inventory = player.getInventory();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack stack = inventory.getItem(i);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            results.add(toImportItem(stack));
+        }
+        return results;
+    }
+
+    private static VaultApiClient.ImportItem toImportItem(ItemStack stack) {
+        String nativeItemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+
+        Long currentDurability = null;
+        Long maxDurability = null;
+        if (stack.isDamageableItem()) {
+            maxDurability = (long) stack.getMaxDamage();
+            currentDurability = maxDurability - stack.getDamageValue();
+        }
+
+        List<VaultApiClient.EnchantmentReport> enchantments = new ArrayList<>();
+        ItemEnchantments itemEnchantments = EnchantmentHelper.getEnchantmentsForCrafting(stack);
+        for (var entry : itemEnchantments.entrySet()) {
+            Holder<Enchantment> holder = entry.getKey();
+            int level = entry.getIntValue();
+            // .getPath() (not .toString()) — the vault stores/parses tags as
+            // "enchant:<id>:<level>" (see the spec's tag format and Task 7's
+            // fmt.Sprintf), a bare path like "sharpness" with no "minecraft:"
+            // namespace prefix, or a real enchantment's tag would parse back
+            // into 4 colon-separated parts instead of 3 in Task 20's claim
+            // logic. Identifier.of("sharpness") defaults to the "minecraft"
+            // namespace on the way back in, so round-tripping the bare path
+            // loses nothing for vanilla enchantments.
+            ResourceKey<Enchantment> key = holder.unwrapKey().orElseThrow();
+            Identifier identifier = key.identifier();
+            enchantments.add(new VaultApiClient.EnchantmentReport(identifier.getPath(), level));
+        }
+
+        return new VaultApiClient.ImportItem(nativeItemId, stack.getCount(), currentDurability, maxDurability, enchantments);
+    }
+
+    /** Called once per successfully-imported stack, right after the vault confirms the mint. */
+    public static void removeImportedStack(Player player, int slotIndex) {
+        player.getInventory().getItem(slotIndex).setCount(0);
+    }
+}
