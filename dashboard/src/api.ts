@@ -91,3 +91,29 @@ export async function linkDevice(code: string): Promise<void> {
     throw new Error(message || `POST link-device failed: ${res.status}`);
   }
 }
+
+export interface EligibilityResult {
+  itemId: string;
+  eligible: boolean;
+  reason?: string;
+}
+
+export async function getEligibility(gameId: string): Promise<EligibilityResult[]> {
+  const res = await fetch(`/api/games/${gameId}/eligibility`, { method: "POST", credentials: "include" });
+  if (!res.ok) throw new Error(`POST eligibility failed: ${res.status}`);
+  return res.json();
+}
+
+export async function createSession(gameId: string, itemIds: string[]): Promise<{ id: string }> {
+  const res = await fetch("/api/sessions", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ gameId, itemIds }),
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST sessions failed: ${res.status}`);
+  }
+  return res.json();
+}

@@ -12,6 +12,7 @@ import {
 } from "./api";
 import ItemsView from "./views/ItemsView";
 import LinkView from "./views/LinkView";
+import CheckoutView from "./views/CheckoutView";
 
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
@@ -104,6 +105,8 @@ export default function App() {
       )}
 
       {view === "link" && <LinkView />}
+
+      {view === "checkout" && <CheckoutView />}
     </main>
   );
 }
