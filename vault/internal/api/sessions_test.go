@@ -284,6 +284,42 @@ func TestCreateSessionRejectsDuplicateItemIDs(t *testing.T) {
 	}
 }
 
+// TestCreateSessionRejectsIneligibleItem pins the write-path half of the
+// spec's "no import_rules row means denied" decision: /eligibility is only
+// advisory, so Create must independently re-run evaluateEligibility inside
+// its transaction rather than trusting whatever the client already saw. This
+// guards against that re-check being silently deleted from Create — every
+// other TestCreateSession* case here uses items that pass eligibility, so
+// none of them would fail if the eligibility branch vanished.
+func TestCreateSessionRejectsIneligibleItem(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	const insertTrinket = `INSERT INTO canonical_items
+		(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES (?, ?, 'Trinket', 'Amulet', 1, '{}', 'other', 'other:amulet', '[]', 'Stored')`
+	if _, err := sqlDB.Exec(insertTrinket, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-1"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an item with no matching import rule, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item, err := queries.GetCanonicalItemByID(t.Context(), "item-1")
+	if err != nil {
+		t.Fatalf("GetCanonicalItemByID: %v", err)
+	}
+	if item.VaultState != "Stored" {
+		t.Errorf("expected item to stay Stored after a rejected checkout, got %q", item.VaultState)
+	}
+}
+
 // TestGetSessionRejectsAnotherPlayersSession — sessions carry no per-session
 // token (see the spec's deviation note), so the owner check on every session
 // route is the only thing standing between a guessed id and someone else's
