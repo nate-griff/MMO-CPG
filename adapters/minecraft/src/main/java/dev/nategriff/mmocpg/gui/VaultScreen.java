@@ -40,6 +40,9 @@ public class VaultScreen extends Screen {
     private static final int TAB_BUTTON_Y = 20;
     private static final int TITLE_Y = 8;
     private static final int OPAQUE_WHITE = 0xFFFFFFFF;
+    private static final int CLOSE_BUTTON_WIDTH = 120;
+    private static final int CLOSE_BUTTON_HEIGHT = 20;
+    private static final int CLOSE_BUTTON_BOTTOM_MARGIN = 26;
 
     private final LinkManager linkManager;
     private final List<VaultTab> tabs;
@@ -99,6 +102,14 @@ public class VaultScreen extends Screen {
             tabX += TAB_BUTTON_SPACING;
         }
         activeTab.build(this);
+
+        // ESC already closes this screen via Screen's default onClose() ->
+        // shouldCloseOnEsc() (true by default) -> minecraft.gui.setScreen(null).
+        // This button is the same call, just discoverable without knowing that.
+        this.addRenderableWidget(Button.builder(Component.literal("Back to Game"), b -> this.onClose())
+            .bounds(this.width / 2 - CLOSE_BUTTON_WIDTH / 2, this.height - CLOSE_BUTTON_BOTTOM_MARGIN,
+                CLOSE_BUTTON_WIDTH, CLOSE_BUTTON_HEIGHT)
+            .build());
     }
 
     private void switchTo(VaultTab tab) {
