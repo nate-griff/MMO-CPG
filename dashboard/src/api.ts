@@ -117,3 +117,37 @@ export async function createSession(gameId: string, itemIds: string[]): Promise<
   }
   return res.json();
 }
+
+export interface ShopListing {
+  category: string;
+  subcategory: string;
+  sellPrice: number;
+  buyPrice: number;
+}
+
+export async function getShopListing(gameId: string): Promise<ShopListing[]> {
+  const res = await fetch(`/api/shop/${gameId}`, { credentials: "include" });
+  if (!res.ok) throw new Error(`GET shop failed: ${res.status}`);
+  return res.json();
+}
+
+async function shopTransact(path: string, subcategory: string, quantity: number): Promise<void> {
+  const res = await fetch(path, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subcategory, quantity }),
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST ${path} failed: ${res.status}`);
+  }
+}
+
+export function buyShopItem(gameId: string, subcategory: string, quantity: number): Promise<void> {
+  return shopTransact(`/api/shop/${gameId}/buy`, subcategory, quantity);
+}
+
+export function sellShopItem(gameId: string, subcategory: string, quantity: number): Promise<void> {
+  return shopTransact(`/api/shop/${gameId}/sell`, subcategory, quantity);
+}
