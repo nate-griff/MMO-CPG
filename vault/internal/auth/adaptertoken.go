@@ -65,6 +65,15 @@ func RequireAdapterTokenOrSession(sessions *scs.SessionManager, queries *db.Quer
 			if err := queries.TouchAdapterToken(r.Context(), token.TokenHash); err != nil {
 				log.Printf("touch adapter token %s: %v", token.TokenHash, err)
 			}
+			// Renew the session token before elevating this session to an
+			// authenticated identity, mirroring the OAuth callback
+			// (discord.go) — this guards against session fixation by
+			// ensuring a pre-existing session ID never carries over into a
+			// newly-authenticated session.
+			if err := sessions.RenewToken(r.Context()); err != nil {
+				http.Error(w, "failed to renew session token", http.StatusInternalServerError)
+				return
+			}
 			sessions.Put(r.Context(), SessionKeyPlayerID, token.PlayerID)
 			next.ServeHTTP(w, r)
 		})
