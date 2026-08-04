@@ -1,0 +1,136 @@
+package dev.nategriff.mmocpg;
+
+import com.google.gson.Gson;
+import com.google.gson.annotations.SerializedName;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Thin HTTP wrapper around the vault's player-facing /api surface. Every
+ * method is a direct 1:1 mapping to one of this plan's Go handlers (Tasks
+ * 4, 7-9, 11) — see each method's matching route for the exact request/
+ * response JSON shape.
+ */
+public class VaultApiClient {
+    private final String baseUrl;
+    private final String bearerToken; // null before linking completes
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private final Gson gson = new Gson();
+
+    public VaultApiClient(String baseUrl, String bearerToken) {
+        this.baseUrl = baseUrl;
+        this.bearerToken = bearerToken;
+    }
+
+    public record LinkStartResponse(String code, @SerializedName("expiresAt") String expiresAt) {}
+    public record LinkPollResponse(String status, String token, @SerializedName("playerId") String playerId) {}
+    public record EnchantmentReport(String id, long level) {}
+    public record ImportItem(
+        @SerializedName("nativeItemId") String nativeItemId, long quantity,
+        @SerializedName("currentDurability") Long currentDurability,
+        @SerializedName("maxDurability") Long maxDurability,
+        List<EnchantmentReport> enchantments
+    ) {}
+    public record CanonicalItem(
+        String id, String category, String subcategory, long tier,
+        String material, List<String> tags, long quantity, @SerializedName("vaultState") String vaultState
+    ) {}
+    public record WalletResponse(long balance) {}
+    public record ImportRejection(@SerializedName("nativeItemId") String nativeItemId, String reason) {}
+    public record ImportResult(List<CanonicalItem> imported, List<ImportRejection> rejected) {}
+    public record LiveItemState(@SerializedName("itemId") String itemId, Double durability, Long quantity) {}
+    public record SessionItem(CanonicalItem item, @SerializedName("nativeItemId") String nativeItemId, @SerializedName("durabilityFraction") Double durabilityFraction) {}
+    public record SessionResponse(String id, @SerializedName("gameId") String gameId, String status, List<SessionItem> items) {}
+    public record ShopListing(String category, String subcategory, @SerializedName("sellPrice") long sellPrice, @SerializedName("buyPrice") long buyPrice) {}
+
+    private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+            .header("Content-Type", "application/json")
+            .timeout(Duration.ofSeconds(15));
+        if (bearerToken != null) {
+            builder.header("Authorization", "Bearer " + bearerToken);
+        }
+        HttpRequest.BodyPublisher publisher = body == null
+            ? HttpRequest.BodyPublishers.noBody()
+            : HttpRequest.BodyPublishers.ofString(gson.toJson(body));
+        builder.method(method, publisher);
+
+        HttpResponse<String> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() >= 400) {
+            throw new VaultApiException(resp.statusCode(), resp.body());
+        }
+        if (responseType == Void.class) {
+            return null;
+        }
+        return gson.fromJson(resp.body(), responseType);
+    }
+
+    public static class VaultApiException extends IOException {
+        public final int statusCode;
+        public VaultApiException(int statusCode, String body) {
+            super("vault API error " + statusCode + ": " + body);
+            this.statusCode = statusCode;
+        }
+    }
+
+    public LinkStartResponse linkStart() throws IOException, InterruptedException {
+        return request("POST", "/api/adapter/link/start", null, LinkStartResponse.class);
+    }
+
+    public LinkPollResponse linkPoll(String code) throws IOException, InterruptedException {
+        return request("GET", "/api/adapter/link/poll?code=" + code, null, LinkPollResponse.class);
+    }
+
+    public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
+        return request("POST", "/api/players/me/items/import", Map.of("gameId", "minecraft", "items", items), ImportResult.class);
+    }
+
+    public SessionResponse createSession(String gameId, List<String> itemIds) throws IOException, InterruptedException {
+        return request("POST", "/api/sessions", Map.of("gameId", gameId, "itemIds", itemIds), SessionResponse.class);
+    }
+
+    public SessionResponse getSession(String sessionId) throws IOException, InterruptedException {
+        return request("GET", "/api/sessions/" + sessionId, null, SessionResponse.class);
+    }
+
+    public SessionResponse getActiveSession(String gameId) throws IOException, InterruptedException {
+        return request("GET", "/api/players/me/sessions/active?gameId=" + gameId, null, SessionResponse.class);
+    }
+
+    public void heartbeat(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states), Void.class);
+    }
+
+    public void reconcile(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/reconcile", Map.of("items", states), Void.class);
+    }
+
+    public List<ShopListing> getShopListing(String gameId) throws IOException, InterruptedException {
+        ShopListing[] result = request("GET", "/api/shop/" + gameId, null, ShopListing[].class);
+        return List.of(result);
+    }
+
+    public WalletResponse getWallet() throws IOException, InterruptedException {
+        return request("GET", "/api/players/me/wallet", null, WalletResponse.class);
+    }
+
+    public List<CanonicalItem> getMyItems() throws IOException, InterruptedException {
+        CanonicalItem[] result = request("GET", "/api/players/me/items", null, CanonicalItem[].class);
+        return List.of(result);
+    }
+
+    public void buyShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
+        request("POST", "/api/shop/" + gameId + "/buy", Map.of("subcategory", subcategory, "quantity", quantity), Void.class);
+    }
+
+    public void sellShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
+        request("POST", "/api/shop/" + gameId + "/sell", Map.of("subcategory", subcategory, "quantity", quantity), Void.class);
+    }
+}

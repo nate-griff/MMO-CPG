@@ -28,6 +28,19 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// Minecraft already bundles Gson at runtime; this just makes it visible at compile time too.
+	compileOnly "com.google.code.gson:gson:2.11.0"
+
+	// JUnit 5 for plain-Java unit tests (e.g. VaultApiClientTest) that have no
+	// Minecraft API dependency and don't need the game environment to run.
+	testImplementation "com.google.code.gson:gson:2.11.0"
+	testImplementation "org.junit.jupiter:junit-jupiter:5.11.0"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+test {
+	useJUnitPlatform()
 }
 
 processResources {
