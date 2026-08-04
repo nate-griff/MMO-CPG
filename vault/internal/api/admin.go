@@ -73,12 +73,15 @@ func (h *AdminHandler) PutEconomyConfig(w http.ResponseWriter, r *http.Request) 
 func NewAdminRouter(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
 	adminHandler := &AdminHandler{Queries: deps.Queries}
+	adminCatalogHandler := &AdminCatalogHandler{Queries: deps.Queries, DB: deps.DB}
 
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireSession(deps.Sessions))
 		r.Use(auth.RequireAdmin(deps.Sessions, deps.Queries, deps.AdminAllowlist))
 		r.Get("/admin/economy-config", adminHandler.GetEconomyConfig)
 		r.Put("/admin/economy-config", adminHandler.PutEconomyConfig)
+		r.Get("/admin/game-item-mappings/{gameId}", adminCatalogHandler.List)
+		r.Put("/admin/game-item-mappings/{gameId}", adminCatalogHandler.Replace)
 	})
 
 	return deps.Sessions.LoadAndSave(r)
