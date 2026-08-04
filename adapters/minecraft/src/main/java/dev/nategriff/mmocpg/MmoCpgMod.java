@@ -39,18 +39,18 @@ public class MmoCpgMod implements ClientModInitializer {
                     context.getSource().sendError(Component.literal("[mmocpg debug] no client player"));
                     return 0;
                 }
-                List<VaultApiClient.ImportItem> items = InventoryScanner.scanForImport(player);
+                List<InventoryScanner.ScannedStack> items = InventoryScanner.scanForImport(player);
                 LOGGER.info("[mmocpg debug] scanForImport found {} non-empty stack(s)", items.size());
-                for (int i = 0; i < items.size(); i++) {
-                    VaultApiClient.ImportItem item = items.get(i);
+                for (InventoryScanner.ScannedStack scanned : items) {
+                    VaultApiClient.ImportItem item = scanned.item();
                     String enchants = item.enchantments().isEmpty()
                         ? "(none)"
                         : item.enchantments().stream()
                             .map(e -> e.id() + "=" + e.level())
                             .collect(Collectors.joining(", "));
                     LOGGER.info(
-                        "[mmocpg debug]   #{} nativeItemId={} quantity={} durability={}/{} enchantments=[{}]",
-                        i, item.nativeItemId(), item.quantity(),
+                        "[mmocpg debug]   slot={} nativeItemId={} quantity={} durability={}/{} enchantments=[{}]",
+                        scanned.slotIndex(), item.nativeItemId(), item.quantity(),
                         item.currentDurability(), item.maxDurability(), enchants);
                 }
                 context.getSource().sendFeedback(Component.literal(
