@@ -57,6 +57,8 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Post("/games/{gameId}/eligibility", sessionsHandler.Eligibility)
 		r.Post("/sessions", sessionsHandler.Create)
 		r.Get("/sessions/{id}", sessionsHandler.Get)
+		r.Post("/sessions/{id}/heartbeat", sessionsHandler.Heartbeat)
+		r.Post("/sessions/{id}/reconcile", sessionsHandler.Reconcile)
 	})
 
 	if deps.StaticHandler != nil {

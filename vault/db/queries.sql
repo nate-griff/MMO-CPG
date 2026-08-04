@@ -154,3 +154,37 @@ UPDATE canonical_items
 SET vault_state = 'CheckedOut', checked_out_to_game_id = sqlc.arg(game_id), checked_out_to_session_id = sqlc.arg(session_id)
 WHERE id = sqlc.arg(id) AND vault_state = 'Stored'
 RETURNING *;
+
+-- NOTE (applies to this whole file): keep comments ASCII-only. A non-ASCII
+-- byte in a comment attached to a query shifts the byte offsets sqlc uses to
+-- rewrite sqlc.arg(), silently corrupting the generated SQL (an em dash here
+-- produced `SET stats_json ?1`, dropping the `=`).
+
+-- UpdateCanonicalItemLiveState writes an in-game item's reported live state
+-- back onto its vault row mid-session. Like UpdateCanonicalItemCheckedOut it
+-- is a compare-and-swap, here on `vault_state = 'CheckedOut'`: the handler has
+-- already proved the item id belongs to the caller's active session, and this
+-- makes the write itself structurally unable to touch a row that is not live
+-- in a game, yielding sql.ErrNoRows instead of silently overwriting a Stored,
+-- Consumed or Locked item.
+-- name: UpdateCanonicalItemLiveState :one
+UPDATE canonical_items
+SET stats_json = sqlc.arg(stats_json), quantity = sqlc.arg(quantity)
+WHERE id = sqlc.arg(id) AND vault_state = 'CheckedOut'
+RETURNING *;
+
+-- UpdateCanonicalItemReconciled returns an item to the vault at the end of a
+-- session (vault_state 'Stored', or 'Consumed' when the game reported it used
+-- up) and clears the checked-out pointers. Same CheckedOut compare-and-swap as
+-- above, so a row that some other path already moved cannot be quietly freed.
+-- name: UpdateCanonicalItemReconciled :one
+UPDATE canonical_items
+SET vault_state = sqlc.arg(vault_state), checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = sqlc.arg(id) AND vault_state = 'CheckedOut'
+RETURNING *;
+
+-- name: UpdateCheckoutSessionHeartbeat :exec
+UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
+
+-- name: UpdateCheckoutSessionReconciled :exec
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?;

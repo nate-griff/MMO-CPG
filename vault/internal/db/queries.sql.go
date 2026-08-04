@@ -945,6 +945,113 @@ func (q *Queries) UpdateCanonicalItemCheckedOut(ctx context.Context, arg UpdateC
 	return i, err
 }
 
+const updateCanonicalItemLiveState = `-- name: UpdateCanonicalItemLiveState :one
+
+UPDATE canonical_items
+SET stats_json = ?1, quantity = ?2
+WHERE id = ?3 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemLiveStateParams struct {
+	StatsJson string `json:"stats_json"`
+	Quantity  int64  `json:"quantity"`
+	ID        string `json:"id"`
+}
+
+// NOTE (applies to this whole file): keep comments ASCII-only. A non-ASCII
+// byte in a comment attached to a query shifts the byte offsets sqlc uses to
+// rewrite sqlc.arg(), silently corrupting the generated SQL (an em dash here
+// produced `SET stats_json ?1`, dropping the `=`).
+// UpdateCanonicalItemLiveState writes an in-game item's reported live state
+// back onto its vault row mid-session. Like UpdateCanonicalItemCheckedOut it
+// is a compare-and-swap, here on `vault_state = 'CheckedOut'`: the handler has
+// already proved the item id belongs to the caller's active session, and this
+// makes the write itself structurally unable to touch a row that is not live
+// in a game, yielding sql.ErrNoRows instead of silently overwriting a Stored,
+// Consumed or Locked item.
+func (q *Queries) UpdateCanonicalItemLiveState(ctx context.Context, arg UpdateCanonicalItemLiveStateParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemLiveState, arg.StatsJson, arg.Quantity, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCanonicalItemReconciled = `-- name: UpdateCanonicalItemReconciled :one
+UPDATE canonical_items
+SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = ?2 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemReconciledParams struct {
+	VaultState string `json:"vault_state"`
+	ID         string `json:"id"`
+}
+
+// UpdateCanonicalItemReconciled returns an item to the vault at the end of a
+// session (vault_state 'Stored', or 'Consumed' when the game reported it used
+// up) and clears the checked-out pointers. Same CheckedOut compare-and-swap as
+// above, so a row that some other path already moved cannot be quietly freed.
+func (q *Queries) UpdateCanonicalItemReconciled(ctx context.Context, arg UpdateCanonicalItemReconciledParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemReconciled, arg.VaultState, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCheckoutSessionHeartbeat = `-- name: UpdateCheckoutSessionHeartbeat :exec
+UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, updateCheckoutSessionHeartbeat, id)
+	return err
+}
+
+const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :exec
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, updateCheckoutSessionReconciled, id)
+	return err
+}
+
 const updateEconomyConfig = `-- name: UpdateEconomyConfig :one
 UPDATE economy_config
 SET starting_slots = ?1,

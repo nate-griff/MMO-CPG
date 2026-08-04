@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -234,6 +235,266 @@ func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"id": session.ID, "gameId": session.GameID, "status": session.Status, "items": items})
+}
+
+// liveItemState is one item's state as observed in-game, reported
+// periodically by the adapter (heartbeat) and finally at logout (reconcile).
+// Durability and Quantity are pointers so an omitted field means "unchanged"
+// rather than zero — a heartbeat that forgot to send quantity must not empty
+// the stack.
+type liveItemState struct {
+	ItemID     string   `json:"itemId"`
+	Durability *float64 `json:"durability,omitempty"`
+	Quantity   *int64   `json:"quantity,omitempty"`
+}
+
+// errItemNotInSession and errDuplicateSessionItem are client errors (400).
+// Any other error out of validateSessionItemStates is us failing to parse our
+// own item_ids_json column, which is a 500.
+var (
+	errItemNotInSession     = errors.New("one or more items are not part of this session")
+	errDuplicateSessionItem = errors.New("duplicate item ids in request")
+)
+
+// validateSessionItemStates is the authorization gate on heartbeat/reconcile
+// request bodies. Owning an Active session says nothing about *which* item
+// rows the caller may write through it, and the item ids arrive from the
+// client, so each one is checked against item_ids_json — the exact set the
+// vault itself recorded at checkout time, after Create had already verified
+// every one of them was Stored and owned by this player. Without this, any
+// authenticated player holding any active session could name another player's
+// item id and have the vault overwrite its stats/quantity (heartbeat) or free
+// it out of CheckedOut (reconcile).
+//
+// Validation is all-or-nothing and deliberately runs to completion before any
+// write, matching Create's "one or more items are not eligible" behaviour: a
+// body with one bad id must change nothing at all, rather than applying the
+// prefix of the list that happened to be valid.
+//
+// A subset of the session's items is fine — the adapter only needs to report
+// items whose state changed — so this checks membership, never coverage.
+func validateSessionItemStates(session db.CheckoutSession, states []liveItemState) error {
+	var sessionItemIDs []string
+	if err := json.Unmarshal([]byte(session.ItemIdsJson), &sessionItemIDs); err != nil {
+		return fmt.Errorf("parsing item_ids_json for session %s: %w", session.ID, err)
+	}
+	checkedOut := make(map[string]struct{}, len(sessionItemIDs))
+	for _, itemID := range sessionItemIDs {
+		checkedOut[itemID] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(states))
+	for _, state := range states {
+		if _, ok := checkedOut[state.ItemID]; !ok {
+			return errItemNotInSession
+		}
+		// One id twice means two conflicting final states for one row (and on
+		// reconcile the second flip would hit the CheckedOut compare-and-swap
+		// on a row the first already freed) — reject, as Create does.
+		if _, dup := seen[state.ItemID]; dup {
+			return errDuplicateSessionItem
+		}
+		seen[state.ItemID] = struct{}{}
+	}
+	return nil
+}
+
+// applyLiveState writes the reported per-item state onto the canonical rows.
+// q must be the caller's transaction-scoped *db.Queries: the read-modify-write
+// of stats_json has to see, and hold, a consistent view. Only items present in
+// states are touched.
+//
+// Callers must have run validateSessionItemStates first — this trusts its ids.
+func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) error {
+	for _, state := range states {
+		row, err := q.GetCanonicalItemByID(ctx, state.ItemID)
+		if err != nil {
+			return err
+		}
+		item, err := models.CanonicalItemFromDB(row)
+		if err != nil {
+			return err
+		}
+		if state.Durability != nil {
+			item.Stats.Durability = state.Durability
+		}
+		quantity := item.Quantity
+		if state.Quantity != nil {
+			quantity = *state.Quantity
+		}
+		statsJSON, err := json.Marshal(item.Stats)
+		if err != nil {
+			return err
+		}
+		// UpdateCanonicalItemLiveState is a compare-and-swap on
+		// vault_state = 'CheckedOut'; sql.ErrNoRows means the row stopped
+		// being live in a game underneath us.
+		if _, err := q.UpdateCanonicalItemLiveState(ctx, db.UpdateCanonicalItemLiveStateParams{
+			ID: state.ItemID, StatsJson: string(statsJSON), Quantity: quantity,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireOwnedActiveSession resolves the {id} URL param to a session the
+// authenticated caller owns and that is still Active. q lets the caller run
+// this inside its own transaction, so the status check and the writes it
+// gates can't be split by a concurrent abandon sweep.
+func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queries) (db.CheckoutSession, error) {
+	sessionID := chi.URLParam(r, "id")
+	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	session, err := q.GetCheckoutSessionByID(r.Context(), sessionID)
+	if err != nil {
+		return db.CheckoutSession{}, err
+	}
+	if session.PlayerID != playerID || session.Status != "Active" {
+		return db.CheckoutSession{}, errors.New("not an active session owned by this player")
+	}
+	return session, nil
+}
+
+// decodeLiveItemStates reads the {"items": [...]} body shared by both
+// endpoints.
+func decodeLiveItemStates(r *http.Request) ([]liveItemState, error) {
+	var req struct {
+		Items []liveItemState `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return nil, err
+	}
+	return req.Items, nil
+}
+
+// writeSessionStateError maps the shared failure modes of Heartbeat/Reconcile
+// onto status codes.
+func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "one or more items are no longer checked out", http.StatusConflict)
+		return
+	}
+	http.Error(w, msg, http.StatusInternalServerError)
+}
+
+// Heartbeat records the adapter's periodic liveness ping together with the
+// current state of the items it holds, so a crash loses at most one interval
+// of progress instead of the whole session.
+//
+// Both writes — the canonical_items rows and checkout_sessions.last_heartbeat_at
+// — run inside one transaction (Global Constraint #3). Task 10's abandon sweep
+// decides whether a session died from last_heartbeat_at, so a heartbeat that
+// updated items but not the timestamp would leave a live session looking
+// abandoned (items force-Locked), and the reverse would keep a dead session
+// looking healthy forever.
+func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	states, err := decodeLiveItemStates(r)
+	if err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	session, err := h.requireOwnedActiveSession(r, txQueries)
+	if err != nil {
+		http.Error(w, "session not found or not active", http.StatusNotFound)
+		return
+	}
+	if err := validateSessionItemStates(session, states); err != nil {
+		if errors.Is(err, errItemNotInSession) || errors.Is(err, errDuplicateSessionItem) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "failed to read session items", http.StatusInternalServerError)
+		return
+	}
+	if err := applyLiveState(ctx, txQueries, states); err != nil {
+		writeSessionStateError(w, err, "failed to apply item state")
+		return
+	}
+	if err := txQueries.UpdateCheckoutSessionHeartbeat(ctx, session.ID); err != nil {
+		http.Error(w, "failed to record heartbeat", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to commit heartbeat", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// Reconcile closes a session on clean logout: it applies the final reported
+// state, returns those items to the vault as Stored (or Consumed when the game
+// used them up), and marks the session Reconciled.
+//
+// Every write — one canonical_items row per reported item, plus the session
+// row — runs inside one transaction (Global Constraint #3). A partial failure
+// here is exactly the dupe/loss hazard this endpoint exists to prevent: items
+// freed back to Stored while the session stayed Active would leave them
+// simultaneously spendable from the vault and still live in the game, and
+// items left CheckedOut under a Reconciled session would be stranded (Task
+// 10's sweep only looks at Active sessions).
+func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	states, err := decodeLiveItemStates(r)
+	if err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	session, err := h.requireOwnedActiveSession(r, txQueries)
+	if err != nil {
+		http.Error(w, "session not found or not active", http.StatusNotFound)
+		return
+	}
+	if err := validateSessionItemStates(session, states); err != nil {
+		if errors.Is(err, errItemNotInSession) || errors.Is(err, errDuplicateSessionItem) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "failed to read session items", http.StatusInternalServerError)
+		return
+	}
+	if err := applyLiveState(ctx, txQueries, states); err != nil {
+		writeSessionStateError(w, err, "failed to apply item state")
+		return
+	}
+	for _, state := range states {
+		vaultState := "Stored"
+		if state.Quantity != nil && *state.Quantity <= 0 {
+			vaultState = "Consumed"
+		}
+		if _, err := txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
+			ID: state.ItemID, VaultState: vaultState,
+		}); err != nil {
+			writeSessionStateError(w, err, "failed to reconcile item")
+			return
+		}
+	}
+	if err := txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID); err != nil {
+		http.Error(w, "failed to close session", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to commit reconcile", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 func (h *SessionsHandler) Active(w http.ResponseWriter, r *http.Request) {

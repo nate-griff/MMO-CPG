@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -23,6 +24,79 @@ import (
 const insertStoredDiamondSword = `INSERT INTO canonical_items
 	(id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state)
 	VALUES (?, ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'Stored')`
+
+// insertStoredDiamondSwordWithStats is insertStoredDiamondSword with
+// stats_json supplied by the caller, so a heartbeat test can prove durability
+// was overwritten rather than merely written into an empty object.
+const insertStoredDiamondSwordWithStats = `INSERT INTO canonical_items
+	(id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+	VALUES (?, ?, 'Weapon', 'Sword', 7, 'Diamond', ?, 'minecraft', 'minecraft:diamond_sword', '[]', 'Stored')`
+
+// insertStoredCoalStack seeds a stackable Material with an explicit quantity —
+// the reconcile paths are about quantity, not durability. Material is an
+// allowed minecraft import category at tier 2, so it clears Create's
+// eligibility re-check. No material column: Coal's catalog row has none
+// either, so this matches what a real import mints.
+const insertStoredCoalStack = `INSERT INTO canonical_items
+	(id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
+	VALUES (?, ?, 'Material', 'Coal', 2, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored')`
+
+// createSessionForItems drives the real POST /api/sessions so the
+// heartbeat/reconcile tests start from a genuine checkout — items actually
+// flipped to CheckedOut and item_ids_json actually written by the vault —
+// rather than a hand-built fixture that could disagree with what Create
+// produces.
+func createSessionForItems(t *testing.T, router http.Handler, cookie *http.Cookie, itemIDs ...string) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": itemIDs})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("creating session: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decoding created session %q: %v", rec.Body.String(), err)
+	}
+	return created.ID
+}
+
+func postSessionJSON(t *testing.T, router http.Handler, cookie *http.Cookie, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshalling request body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// getItem re-reads an item straight from the DB, bypassing the API, so state
+// assertions can't be fooled by a handler that reports success it didn't write.
+func getItem(t *testing.T, queries *db.Queries, itemID string) db.CanonicalItem {
+	t.Helper()
+	item, err := queries.GetCanonicalItemByID(t.Context(), itemID)
+	if err != nil {
+		t.Fatalf("GetCanonicalItemByID(%s): %v", itemID, err)
+	}
+	return item
+}
+
+func getCheckoutSession(t *testing.T, queries *db.Queries, sessionID string) db.CheckoutSession {
+	t.Helper()
+	session, err := queries.GetCheckoutSessionByID(t.Context(), sessionID)
+	if err != nil {
+		t.Fatalf("GetCheckoutSessionByID(%s): %v", sessionID, err)
+	}
+	return session
+}
 
 func TestEligibilityMarksSeededMinecraftItemEligible(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
@@ -353,6 +427,393 @@ func TestGetSessionRejectsAnotherPlayersSession(t *testing.T) {
 	router.ServeHTTP(getRec, getReq)
 	if getRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 reading another player's session, got %d: %s", getRec.Code, getRec.Body.String())
+	}
+}
+
+func TestHeartbeatUpdatesItemDurabilityAndSessionTimestamp(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": 0.5, "quantity": 1}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item := getItem(t, queries, "item-1")
+	if item.StatsJson != `{"durability":0.5}` {
+		t.Errorf("expected updated durability in stats_json, got %q", item.StatsJson)
+	}
+	if item.VaultState != "CheckedOut" {
+		t.Errorf("expected item to remain CheckedOut after heartbeat, got %q", item.VaultState)
+	}
+	// last_heartbeat_at is the whole point of the second write: Task 10's
+	// abandon sweep decides a session crashed from this column, so a heartbeat
+	// that updated items but not the timestamp would hide a dead session.
+	session := getCheckoutSession(t, queries, sessionID)
+	if !session.LastHeartbeatAt.Valid {
+		t.Errorf("expected last_heartbeat_at to be set after a heartbeat, got NULL")
+	}
+	if session.Status != "Active" {
+		t.Errorf("expected session to stay Active after a heartbeat, got %q", session.Status)
+	}
+}
+
+// TestHeartbeatAppliesPartialItemReport pins that reporting a subset is legal:
+// the adapter only needs to send items whose state actually changed, so a body
+// naming one of a session's two items must update exactly that one instead of
+// being rejected (or silently zeroing the item it didn't mention).
+func TestHeartbeatAppliesPartialItemReport(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item 1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 10); err != nil {
+		t.Fatalf("seeding item 2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1", "item-2")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": 0.25}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a partial item report, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reported := getItem(t, queries, "item-1")
+	if reported.StatsJson != `{"durability":0.25}` {
+		t.Errorf("expected the reported item's durability to be applied, got %q", reported.StatsJson)
+	}
+	unreported := getItem(t, queries, "item-2")
+	if unreported.StatsJson != `{}` || unreported.Quantity != 10 {
+		t.Errorf("expected the unreported item to be untouched, got stats=%q qty=%d", unreported.StatsJson, unreported.Quantity)
+	}
+	if unreported.VaultState != "CheckedOut" {
+		t.Errorf("expected the unreported item to stay CheckedOut, got %q", unreported.VaultState)
+	}
+}
+
+// TestHeartbeatRejectsAnotherPlayersCheckedOutItem is the authorization guard
+// on the request body. Owning an Active session says nothing about *which*
+// item rows the caller may write through it: the itemIds are client-supplied,
+// so each is checked against the session's own item_ids_json.
+//
+// The victim's item is deliberately CheckedOut in the victim's own live
+// session, not merely Stored. That's what makes this test prove the membership
+// check rather than the CheckedOut compare-and-swap in the SQL: the CAS
+// happily passes on a genuinely checked-out row, so without the membership
+// check the attacker's heartbeat really would overwrite another player's live
+// item state. The valid id is listed first on purpose — the rejection must
+// happen before the update loop runs, so neither item moves.
+func TestHeartbeatRejectsAnotherPlayersCheckedOutItem(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	victim, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-2", DiscordID: "d-2", Username: "victim"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding own item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-2", victim.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding victim item: %v", err)
+	}
+	victimCookie := seedSession(t, sessions, victim.ID)
+	createSessionForItems(t, router, victimCookie, "item-2")
+
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{
+			{"itemId": "item-1", "durability": 0.5},
+			{"itemId": "item-2", "durability": 0.01, "quantity": 99},
+		},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an item id outside the session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "not part of this session") {
+		t.Errorf("expected the session-membership rejection, got %q", rec.Body.String())
+	}
+
+	foreign := getItem(t, queries, "item-2")
+	if foreign.StatsJson != `{"durability":1}` || foreign.Quantity != 1 {
+		t.Errorf("expected another player's item to be untouched, got stats=%q qty=%d", foreign.StatsJson, foreign.Quantity)
+	}
+	if foreign.VaultState != "CheckedOut" || foreign.OwnerID != victim.ID {
+		t.Errorf("expected another player's item to stay CheckedOut and owned, got state=%q owner=%q", foreign.VaultState, foreign.OwnerID)
+	}
+	// All-or-nothing: the caller's own item must not have been written either.
+	own := getItem(t, queries, "item-1")
+	if own.StatsJson != `{"durability":1}` {
+		t.Errorf("expected a rejected heartbeat to write nothing at all, got stats=%q for the valid item", own.StatsJson)
+	}
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.LastHeartbeatAt.Valid {
+		t.Errorf("expected a rejected heartbeat to leave last_heartbeat_at NULL")
+	}
+}
+
+// TestHeartbeatRollsBackWhenAnItemIsNoLongerCheckedOut proves Heartbeat's two
+// writes — the item rows and checkout_sessions.last_heartbeat_at — are one
+// transaction. item-2 is forced back to Stored behind the handler's back, so
+// its compare-and-swap misses after item-1 has already been written. Both must
+// roll back: Task 10's abandon sweep reads last_heartbeat_at to decide a
+// session died, so a half-applied heartbeat is exactly the state that would
+// make a live session look abandoned or a dead one look healthy.
+func TestHeartbeatRollsBackWhenAnItemIsNoLongerCheckedOut(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item 1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 20); err != nil {
+		t.Fatalf("seeding item 2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1", "item-2")
+	if _, err := sqlDB.Exec(`UPDATE canonical_items SET vault_state = 'Stored' WHERE id = 'item-2'`); err != nil {
+		t.Fatalf("forcing item 2 out of CheckedOut: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{
+			{"itemId": "item-1", "durability": 0.5},
+			{"itemId": "item-2", "quantity": 5},
+		},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when an item is no longer checked out, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rolledBack := getItem(t, queries, "item-1")
+	if rolledBack.StatsJson != `{"durability":1}` {
+		t.Errorf("expected item-1's live-state write to roll back, got stats=%q", rolledBack.StatsJson)
+	}
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.LastHeartbeatAt.Valid {
+		t.Errorf("expected last_heartbeat_at to stay NULL when the heartbeat failed")
+	}
+}
+
+// TestHeartbeatRejectsAnotherPlayersSession covers the other half of the
+// guard: sessions carry no per-session token, so the player_id check on the
+// session row is all that stops a guessed session id from being driven by
+// someone else.
+func TestHeartbeatRejectsAnotherPlayersSession(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	owner, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "owner"})
+	intruder, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-2", DiscordID: "d-2", Username: "intruder"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", owner.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	ownerCookie := seedSession(t, sessions, owner.ID)
+	sessionID := createSessionForItems(t, router, ownerCookie, "item-1")
+
+	intruderCookie := seedSession(t, sessions, intruder.ID)
+	rec := postSessionJSON(t, router, intruderCookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": 0.01}},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 driving another player's session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	item := getItem(t, queries, "item-1")
+	if item.StatsJson != `{"durability":1}` {
+		t.Errorf("expected the owner's item to be untouched, got %q", item.StatsJson)
+	}
+}
+
+func TestReconcileReturnsItemsToStored(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 6}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item := getItem(t, queries, "item-1")
+	if item.VaultState != "Stored" || item.Quantity != 6 {
+		t.Errorf("expected Stored qty=6, got state=%q qty=%d", item.VaultState, item.Quantity)
+	}
+	// The checked-out pointers must be cleared too, or the item stays
+	// attributed to a session that no longer exists.
+	if item.CheckedOutToGameID.Valid || item.CheckedOutToSessionID.Valid {
+		t.Errorf("expected checked-out pointers cleared, got game=%v session=%v", item.CheckedOutToGameID, item.CheckedOutToSessionID)
+	}
+
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.Status != "Reconciled" {
+		t.Errorf("expected session status Reconciled, got %q", session.Status)
+	}
+	if !session.EndedAt.Valid {
+		t.Errorf("expected ended_at to be set on a reconciled session")
+	}
+
+	// Reconcile must not be replayable: the session is no longer Active, so a
+	// second call can't re-run the item flips.
+	replay := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 99}},
+	})
+	if replay.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 reconciling an already-reconciled session, got %d: %s", replay.Code, replay.Body.String())
+	}
+	if again := getItem(t, queries, "item-1"); again.Quantity != 6 {
+		t.Errorf("expected a replayed reconcile to change nothing, got qty=%d", again.Quantity)
+	}
+}
+
+func TestReconcileMarksZeroQuantityConsumed(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 1); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 0}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item := getItem(t, queries, "item-1")
+	if item.VaultState != "Consumed" {
+		t.Errorf("expected Consumed for quantity 0, got %q", item.VaultState)
+	}
+}
+
+// TestReconcileRejectsItemFromAnotherSession is the sharper half of the
+// membership guard: item-2 is the caller's own item, checked out in the
+// caller's own second session. So neither an ownership check nor the
+// CheckedOut compare-and-swap would stop it — only membership in *this*
+// session's item_ids_json does. Left unguarded, reconciling session A while
+// naming session B's item would flip an item that is still live in-game to
+// Consumed, destroying it while a copy is still spawned.
+func TestReconcileRejectsItemFromAnotherSession(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding session A item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 64); err != nil {
+		t.Fatalf("seeding session B item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionA := createSessionForItems(t, router, cookie, "item-1")
+	createSessionForItems(t, router, cookie, "item-2")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionA+"/reconcile", map[string]any{
+		"items": []map[string]any{
+			{"itemId": "item-1", "quantity": 6},
+			{"itemId": "item-2", "quantity": 0},
+		},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an item id outside the session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "not part of this session") {
+		t.Errorf("expected the session-membership rejection, got %q", rec.Body.String())
+	}
+
+	outside := getItem(t, queries, "item-2")
+	if outside.VaultState != "CheckedOut" || outside.Quantity != 64 {
+		t.Errorf("expected the other session's item untouched, got state=%q qty=%d", outside.VaultState, outside.Quantity)
+	}
+	// All-or-nothing again: this session's own item must still be live in the
+	// game, and the session still open.
+	inSession := getItem(t, queries, "item-1")
+	if inSession.VaultState != "CheckedOut" || inSession.Quantity != 10 {
+		t.Errorf("expected a rejected reconcile to write nothing, got state=%q qty=%d", inSession.VaultState, inSession.Quantity)
+	}
+	session := getCheckoutSession(t, queries, sessionA)
+	if session.Status != "Active" || session.EndedAt.Valid {
+		t.Errorf("expected a rejected reconcile to leave the session Active, got status=%q endedAt=%v", session.Status, session.EndedAt)
+	}
+}
+
+// TestReconcileRollsBackWhenAnItemIsNoLongerCheckedOut proves the handler's
+// writes are one transaction rather than a sequence of independent updates.
+// item-2 is forced back to Stored behind the handler's back (what a concurrent
+// abandon sweep or a second reconcile would do), so its compare-and-swap
+// misses partway through a two-item reconcile. Everything already written for
+// item-1 must roll back with it: a reconcile that freed half a session's items
+// and left the session Active would put those items simultaneously spendable
+// in the vault and live in the game.
+func TestReconcileRollsBackWhenAnItemIsNoLongerCheckedOut(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item 1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 20); err != nil {
+		t.Fatalf("seeding item 2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1", "item-2")
+	if _, err := sqlDB.Exec(`UPDATE canonical_items SET vault_state = 'Stored' WHERE id = 'item-2'`); err != nil {
+		t.Fatalf("forcing item 2 out of CheckedOut: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{
+			{"itemId": "item-1", "quantity": 5},
+			{"itemId": "item-2", "quantity": 5},
+		},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 when an item is no longer checked out, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rolledBack := getItem(t, queries, "item-1")
+	if rolledBack.VaultState != "CheckedOut" || rolledBack.Quantity != 10 {
+		t.Errorf("expected item-1's writes to roll back, got state=%q qty=%d", rolledBack.VaultState, rolledBack.Quantity)
+	}
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.Status != "Active" || session.EndedAt.Valid {
+		t.Errorf("expected the session to stay Active, got status=%q endedAt=%v", session.Status, session.EndedAt)
+	}
+}
+
+// TestReconcileRejectsDuplicateItemIDs mirrors Create's duplicate guard: one
+// id twice means two conflicting final states for one row, and the second flip
+// would hit the CheckedOut compare-and-swap on a row the first already freed.
+func TestReconcileRejectsDuplicateItemIDs(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{
+			{"itemId": "item-1", "quantity": 6},
+			{"itemId": "item-1", "quantity": 0},
+		},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for duplicate item ids, got %d: %s", rec.Code, rec.Body.String())
+	}
+	item := getItem(t, queries, "item-1")
+	if item.VaultState != "CheckedOut" || item.Quantity != 10 {
+		t.Errorf("expected a rejected reconcile to write nothing, got state=%q qty=%d", item.VaultState, item.Quantity)
 	}
 }
 
