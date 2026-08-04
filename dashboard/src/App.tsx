@@ -11,6 +11,7 @@ import {
   type VaultCapacity,
 } from "./api";
 import ItemsView from "./views/ItemsView";
+import LinkView from "./views/LinkView";
 
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
@@ -101,6 +102,8 @@ export default function App() {
           <ItemsView items={items} />
         </>
       )}
+
+      {view === "link" && <LinkView />}
     </main>
   );
 }

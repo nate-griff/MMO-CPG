@@ -78,3 +78,16 @@ export async function purchaseSlots(): Promise<{
   }
   return res.json();
 }
+
+export async function linkDevice(code: string): Promise<void> {
+  const res = await fetch("/api/players/me/link-device", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST link-device failed: ${res.status}`);
+  }
+}
