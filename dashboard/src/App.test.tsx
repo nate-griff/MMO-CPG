@@ -100,7 +100,9 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
-    expect(screen.getByText("Sword")).toBeInTheDocument();
+    expect(screen.getByText("Items")).toBeInTheDocument();
+    expect(screen.getByText("Your items")).toBeInTheDocument();
+    expect(screen.getByRole("listitem")).toBeInTheDocument();
   });
 
   it("shows an error message when fetch fails with a server error", async () => {

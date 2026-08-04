@@ -10,6 +10,7 @@ import {
   type Wallet,
   type VaultCapacity,
 } from "./api";
+import ItemsView from "./views/ItemsView";
 
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
@@ -20,6 +21,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
   const [purchasing, setPurchasing] = useState(false);
+  const [view, setView] = useState<"items" | "link" | "checkout" | "shop">("items");
 
   useEffect(() => {
     getMe()
@@ -86,15 +88,18 @@ export default function App() {
       {capacity?.atMax && <p>Vault capacity is at maximum.</p>}
       {purchaseError && <p>{purchaseError}</p>}
 
-      <h2>Your items</h2>
-      {items.length === 0 ? (
-        <p>No items yet.</p>
-      ) : (
-        <ul>
-          {items.map((item) => (
-            <li key={item.id}>{item.subcategory}</li>
-          ))}
-        </ul>
+      <nav>
+        <button onClick={() => setView("items")}>Items</button>
+        <button onClick={() => setView("link")}>Link Device</button>
+        <button onClick={() => setView("checkout")}>Checkout</button>
+        <button onClick={() => setView("shop")}>Shop</button>
+      </nav>
+
+      {view === "items" && (
+        <>
+          <h2>Your items</h2>
+          <ItemsView items={items} />
+        </>
       )}
     </main>
   );
