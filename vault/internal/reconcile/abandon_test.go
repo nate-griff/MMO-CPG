@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -66,6 +67,47 @@ func seedStaleSession(t *testing.T, q *db.Queries, sqlDB *sql.DB, staleFor time.
 	}
 }
 
+// seedStaleSessionSQLiteTimestampFormat creates the same fixture as
+// seedStaleSession - one player, one Active checkout session, one CheckedOut
+// item - except started_at/last_heartbeat_at are computed and formatted
+// entirely by SQLite's own datetime() function, which renders as
+// "YYYY-MM-DD HH:MM:SS": the exact text CURRENT_TIMESTAMP writes, and
+// therefore the exact text the real Create/Heartbeat handlers in
+// api/sessions.go write in production. seedStaleSession's timestamps, by
+// contrast, come from a bound Go time.Time, whose driver-formatted text looks
+// like "2026-08-04 05:27:53.4853223 +0000 UTC" - fractional seconds and a
+// "+0000 UTC" suffix that CURRENT_TIMESTAMP never produces.
+//
+// Every other positive-sweep test in this file (asserting the sweep actually
+// fires) seeds with the bound-time.Time format, so they only prove the
+// cutoff comparison works against its own format. This helper backs the one
+// test that proves it also works cross-format, against what production
+// actually writes.
+func seedStaleSessionSQLiteTimestampFormat(t *testing.T, q *db.Queries, sqlDB *sql.DB, staleFor time.Duration) {
+	t.Helper()
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, err := json.Marshal([]string{"item-1"})
+	if err != nil {
+		t.Fatalf("marshalling item ids: %v", err)
+	}
+	offset := fmt.Sprintf("-%d seconds", int(staleFor.Seconds()))
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, status) VALUES (?, ?, 'minecraft', ?, datetime('now', ?), datetime('now', ?), 'Active')`,
+		"session-1", player.ID, string(itemIDs), offset, offset,
+	); err != nil {
+		t.Fatalf("seeding stale session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id) VALUES ('item-1', ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'CheckedOut', 'minecraft', 'session-1')`,
+		player.ID,
+	); err != nil {
+		t.Fatalf("seeding checked-out item: %v", err)
+	}
+}
+
 func assertSessionStatus(t *testing.T, q *db.Queries, sessionID, want string) {
 	t.Helper()
 	session, err := q.GetCheckoutSessionByID(t.Context(), sessionID)
@@ -91,6 +133,32 @@ func assertItemVaultState(t *testing.T, q *db.Queries, itemID, want string) {
 func TestSweepFlipsStaleSessionAndLocksItems(t *testing.T) {
 	q, sqlDB := newTestQueries(t)
 	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 session swept, got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Locked")
+}
+
+// TestSweepFlipsStaleSessionSeededInSQLiteTimestampFormat is the cross-format
+// counterpart to TestSweepFlipsStaleSessionAndLocksItems above. The sweep's
+// cutoff (time.Now().UTC().Add(-timeout), a bound Go time.Time) is compared
+// as SQLite text against started_at/last_heartbeat_at values that SQLite
+// itself formatted via datetime('now', ...) - the same "YYYY-MM-DD HH:MM:SS"
+// shape CURRENT_TIMESTAMP produces in production. If cross-format text
+// comparison ever silently evaluated false (e.g. a future
+// _time_integer_format DSN change), every other positive-sweep test in this
+// file would keep passing because they seed and compare within the same
+// bound-time.Time format; only this test would catch the sweeper going
+// silent.
+func TestSweepFlipsStaleSessionSeededInSQLiteTimestampFormat(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSessionSQLiteTimestampFormat(t, q, sqlDB, 10*time.Minute)
 
 	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
 	if err != nil {
