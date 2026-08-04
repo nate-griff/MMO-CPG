@@ -15,3 +15,9 @@ Thumbs.db
 dashboard/node_modules/
 dashboard/dist/
 vault/vault.db
+
+# Gradle / Fabric mod build artifacts
+adapters/minecraft/build/
+adapters/minecraft/.gradle/
+adapters/minecraft/run/
+adapters/minecraft/remappedSrc/
