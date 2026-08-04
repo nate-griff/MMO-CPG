@@ -241,3 +241,17 @@ RETURNING *;
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = sqlc.arg(id) AND vault_state = 'CheckedOut'
 RETURNING *;
+
+-- name: GetStoredItemByOwnerAndSubcategory :one
+SELECT * FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1;
+
+-- name: UpdateCanonicalItemQuantity :one
+UPDATE canonical_items SET quantity = sqlc.arg(quantity) WHERE id = sqlc.arg(id) RETURNING *;
+
+-- name: DeleteCanonicalItem :exec
+DELETE FROM canonical_items WHERE id = ?;
+
+-- name: CreditWallet :one
+UPDATE wallets SET balance = balance + sqlc.arg(amount), updated_at = CURRENT_TIMESTAMP WHERE player_id = sqlc.arg(player_id) RETURNING *;

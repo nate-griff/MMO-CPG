@@ -371,6 +371,22 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 	return i, err
 }
 
+const creditWallet = `-- name: CreditWallet :one
+UPDATE wallets SET balance = balance + ?1, updated_at = CURRENT_TIMESTAMP WHERE player_id = ?2 RETURNING player_id, balance, updated_at
+`
+
+type CreditWalletParams struct {
+	Amount   int64  `json:"amount"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) CreditWallet(ctx context.Context, arg CreditWalletParams) (Wallet, error) {
+	row := q.db.QueryRowContext(ctx, creditWallet, arg.Amount, arg.PlayerID)
+	var i Wallet
+	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
+	return i, err
+}
+
 const debitWallet = `-- name: DebitWallet :one
 UPDATE wallets
 SET balance = balance - ?1, updated_at = CURRENT_TIMESTAMP
@@ -388,6 +404,15 @@ func (q *Queries) DebitWallet(ctx context.Context, arg DebitWalletParams) (Walle
 	var i Wallet
 	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
 	return i, err
+}
+
+const deleteCanonicalItem = `-- name: DeleteCanonicalItem :exec
+DELETE FROM canonical_items WHERE id = ?
+`
+
+func (q *Queries) DeleteCanonicalItem(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteCanonicalItem, id)
+	return err
 }
 
 const deleteGameItemMappings = `-- name: DeleteGameItemMappings :exec
@@ -648,6 +673,41 @@ func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopLi
 		&i.Subcategory,
 		&i.SellPrice,
 		&i.BuyPrice,
+	)
+	return i, err
+}
+
+const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1
+`
+
+type GetStoredItemByOwnerAndSubcategoryParams struct {
+	OwnerID     string `json:"owner_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+func (q *Queries) GetStoredItemByOwnerAndSubcategory(ctx context.Context, arg GetStoredItemByOwnerAndSubcategoryParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1105,6 +1165,39 @@ type UpdateCanonicalItemLiveStateParams struct {
 // Consumed or Locked item.
 func (q *Queries) UpdateCanonicalItemLiveState(ctx context.Context, arg UpdateCanonicalItemLiveStateParams) (CanonicalItem, error) {
 	row := q.db.QueryRowContext(ctx, updateCanonicalItemLiveState, arg.StatsJson, arg.Quantity, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCanonicalItemQuantity = `-- name: UpdateCanonicalItemQuantity :one
+UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemQuantityParams struct {
+	Quantity int64  `json:"quantity"`
+	ID       string `json:"id"`
+}
+
+func (q *Queries) UpdateCanonicalItemQuantity(ctx context.Context, arg UpdateCanonicalItemQuantityParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemQuantity, arg.Quantity, arg.ID)
 	var i CanonicalItem
 	err := row.Scan(
 		&i.ID,

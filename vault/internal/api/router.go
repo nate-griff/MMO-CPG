@@ -37,12 +37,19 @@ func NewRouter(deps Dependencies) http.Handler {
 	adapterLinkHandler := &AdapterLinkHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	itemsImportHandler := &ItemsImportHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	sessionsHandler := &SessionsHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
+	shopHandler := &ShopHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 
 	// link/start and link/poll are unauthenticated: the Minecraft mod has no
 	// adapter token or session yet at this point in the device-code flow, so
 	// these must sit outside the RequireAdapterTokenOrSession-guarded group.
 	r.Post("/api/adapter/link/start", adapterLinkHandler.Start)
 	r.Get("/api/adapter/link/poll", adapterLinkHandler.Poll)
+
+	// Shop listing is public price data, not tied to any player, so it sits
+	// outside the guarded group too — unlike Buy/Sell, which debit/credit a
+	// specific player's wallet and so need the identity RequireAdapterTokenOrSession
+	// resolves.
+	r.Get("/api/shop/{gameId}", shopHandler.List)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
@@ -59,6 +66,8 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Get("/sessions/{id}", sessionsHandler.Get)
 		r.Post("/sessions/{id}/heartbeat", sessionsHandler.Heartbeat)
 		r.Post("/sessions/{id}/reconcile", sessionsHandler.Reconcile)
+		r.Post("/shop/{gameId}/buy", shopHandler.Buy)
+		r.Post("/shop/{gameId}/sell", shopHandler.Sell)
 	})
 
 	if deps.StaticHandler != nil {
