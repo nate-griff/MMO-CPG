@@ -1,0 +1,297 @@
+package reconcile
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/nate-griff/MMO-CPG/vault/internal/db"
+	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
+)
+
+// newTestQueries mirrors main.go's connection setup, including
+// SetMaxOpenConns(1). That limit is not incidental: with a single connection,
+// any code path that used the non-transactional *db.Queries while a sweep
+// transaction was open would deadlock rather than quietly work, so these tests
+// exercise the same concurrency envelope the server actually runs in.
+func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
+	t.Helper()
+	sqlDB, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("opening db: %v", err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	sqlDB.SetMaxOpenConns(1)
+	if err := migrations.Run(sqlDB); err != nil {
+		t.Fatalf("running migrations: %v", err)
+	}
+	return db.New(sqlDB), sqlDB
+}
+
+// seedStaleSession creates one player, one Active checkout session last seen
+// staleFor ago, and one CheckedOut item belonging to it.
+//
+// Timestamps are written in UTC because SQLite compares them as text against
+// CURRENT_TIMESTAMP, which is always UTC (the same trap adapterlink.go
+// documents for device_links.expires_at): a local-time seed would make these
+// tests pass or fail depending on the host's timezone offset.
+func seedStaleSession(t *testing.T, q *db.Queries, sqlDB *sql.DB, staleFor time.Duration) {
+	t.Helper()
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, err := json.Marshal([]string{"item-1"})
+	if err != nil {
+		t.Fatalf("marshalling item ids: %v", err)
+	}
+	staleTime := time.Now().UTC().Add(-staleFor)
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, status) VALUES (?, ?, 'minecraft', ?, ?, ?, 'Active')`,
+		"session-1", player.ID, string(itemIDs), staleTime, staleTime,
+	); err != nil {
+		t.Fatalf("seeding stale session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id) VALUES ('item-1', ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'CheckedOut', 'minecraft', 'session-1')`,
+		player.ID,
+	); err != nil {
+		t.Fatalf("seeding checked-out item: %v", err)
+	}
+}
+
+func assertSessionStatus(t *testing.T, q *db.Queries, sessionID, want string) {
+	t.Helper()
+	session, err := q.GetCheckoutSessionByID(t.Context(), sessionID)
+	if err != nil {
+		t.Fatalf("GetCheckoutSessionByID: %v", err)
+	}
+	if session.Status != want {
+		t.Errorf("session %s: expected status %q, got %q", sessionID, want, session.Status)
+	}
+}
+
+func assertItemVaultState(t *testing.T, q *db.Queries, itemID, want string) {
+	t.Helper()
+	item, err := q.GetCanonicalItemByID(t.Context(), itemID)
+	if err != nil {
+		t.Fatalf("GetCanonicalItemByID: %v", err)
+	}
+	if item.VaultState != want {
+		t.Errorf("item %s: expected vault_state %q, got %q", itemID, want, item.VaultState)
+	}
+}
+
+func TestSweepFlipsStaleSessionAndLocksItems(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 session swept, got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Locked")
+}
+
+func TestSweepIgnoresRecentSessionWithNoHeartbeatYet(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, _ := json.Marshal([]string{"item-1"})
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, status) VALUES (?, ?, 'minecraft', ?, 'Active')`,
+		"session-1", player.ID, string(itemIDs),
+	); err != nil {
+		t.Fatalf("seeding fresh session: %v", err)
+	}
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 sessions swept (too recent), got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Active")
+}
+
+// TestSweepIgnoresAlreadyReconciledSession covers the outer filter: a session
+// the mod closed cleanly is not a candidate at all, however long ago it ran.
+func TestSweepIgnoresAlreadyReconciledSession(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+	if _, err := sqlDB.Exec(
+		`UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = 'session-1'`,
+	); err != nil {
+		t.Fatalf("closing session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`UPDATE canonical_items SET vault_state = 'Stored', checked_out_to_game_id = NULL, checked_out_to_session_id = NULL WHERE id = 'item-1'`,
+	); err != nil {
+		t.Fatalf("returning item: %v", err)
+	}
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 sessions swept, got %d", count)
+	}
+	assertItemVaultState(t, q, "item-1", "Stored")
+}
+
+// TestSweepSessionAbortsWhenReconciledAfterCandidateRead is the race-condition
+// regression test.
+//
+// SweepAbandonedSessions reads its candidate list outside any transaction, so
+// in the running server a legitimate late Reconcile from the mod can land
+// between that read and the sweep's writes. This test reproduces exactly that
+// interleaving deterministically: it performs the candidate read itself,
+// proves the session was selected, then applies the state a concurrent
+// Reconcile would have applied, and only then runs the write half of the sweep
+// (sweepSession) carrying the now-stale decision from the earlier read.
+//
+// Without the compare-and-swap in MarkCheckoutSessionAbandoned /
+// MarkCanonicalItemLocked, the sweep would drag the freshly-Stored item back to
+// Locked and the freshly-Reconciled session back to Abandoned - stranding an
+// item the player legitimately owns, with no admin unlock tooling in Phase 1.
+func TestSweepSessionAbortsWhenReconciledAfterCandidateRead(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+
+	cutoff := time.Now().UTC().Add(-5 * time.Minute)
+	candidates, err := q.ListStaleActiveSessions(t.Context(), cutoff)
+	if err != nil {
+		t.Fatalf("ListStaleActiveSessions: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("expected the stale session to be a sweep candidate, got %d candidates", len(candidates))
+	}
+
+	// The interleaved Reconcile: item comes home Stored, session closes.
+	if _, err := sqlDB.Exec(
+		`UPDATE canonical_items SET vault_state = 'Stored', checked_out_to_game_id = NULL, checked_out_to_session_id = NULL WHERE id = 'item-1'`,
+	); err != nil {
+		t.Fatalf("simulating concurrent reconcile (item): %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = 'session-1'`,
+	); err != nil {
+		t.Fatalf("simulating concurrent reconcile (session): %v", err)
+	}
+
+	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", cutoff)
+	if err != nil {
+		t.Fatalf("sweepSession must abort cleanly on a lost race, got error: %v", err)
+	}
+	if flipped {
+		t.Error("expected the sweep to skip a session reconciled after the candidate read")
+	}
+	assertSessionStatus(t, q, "session-1", "Reconciled")
+	assertItemVaultState(t, q, "item-1", "Stored")
+}
+
+// TestSweepSessionAbortsWhenHeartbeatArrivesAfterCandidateRead is the other
+// half of the race, and the one a status-only compare-and-swap would miss: a
+// late heartbeat leaves the session 'Active', so only re-checking the
+// staleness predicate itself can tell that the mod is demonstrably alive and
+// this session must not be abandoned out from under a live game.
+func TestSweepSessionAbortsWhenHeartbeatArrivesAfterCandidateRead(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+
+	cutoff := time.Now().UTC().Add(-5 * time.Minute)
+	candidates, err := q.ListStaleActiveSessions(t.Context(), cutoff)
+	if err != nil {
+		t.Fatalf("ListStaleActiveSessions: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("expected the stale session to be a sweep candidate, got %d candidates", len(candidates))
+	}
+
+	// The interleaved Heartbeat, written exactly as
+	// UpdateCheckoutSessionHeartbeat writes it.
+	if err := q.UpdateCheckoutSessionHeartbeat(t.Context(), "session-1"); err != nil {
+		t.Fatalf("simulating concurrent heartbeat: %v", err)
+	}
+
+	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", cutoff)
+	if err != nil {
+		t.Fatalf("sweepSession must abort cleanly on a lost race, got error: %v", err)
+	}
+	if flipped {
+		t.Error("expected the sweep to skip a session that heartbeat after the candidate read")
+	}
+	assertSessionStatus(t, q, "session-1", "Active")
+	assertItemVaultState(t, q, "item-1", "CheckedOut")
+}
+
+// TestStartAbandonSweeperRunsOnIntervalAndStopsOnCancel exercises the sweeper
+// as main.go actually runs it: a real background goroutine, ticking against
+// the same single-connection database another goroutine (here, the test) is
+// reading from. It also pins the shutdown contract - the loop must return when
+// its context is cancelled rather than outliving the process's shutdown.
+func TestStartAbandonSweeperRunsOnIntervalAndStopsOnCancel(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		StartAbandonSweeper(ctx, sqlDB, q, 10*time.Millisecond, 5*time.Minute)
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		session, err := q.GetCheckoutSessionByID(ctx, "session-1")
+		if err != nil {
+			t.Fatalf("GetCheckoutSessionByID: %v", err)
+		}
+		if session.Status == "Abandoned" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sweeper never abandoned the stale session (status %q)", session.Status)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	assertItemVaultState(t, q, "item-1", "Locked")
+
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sweeper did not return after its context was cancelled")
+	}
+}
+
+// TestMarkCanonicalItemLockedRequiresCheckedOut pins the item-level guard on
+// its own, at the query level: even handed an id, the write cannot pull a row
+// that is not currently live in a game into Locked.
+func TestMarkCanonicalItemLockedRequiresCheckedOut(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedStaleSession(t, q, sqlDB, 10*time.Minute)
+	if _, err := sqlDB.Exec(`UPDATE canonical_items SET vault_state = 'Stored' WHERE id = 'item-1'`); err != nil {
+		t.Fatalf("returning item: %v", err)
+	}
+
+	if _, err := q.MarkCanonicalItemLocked(t.Context(), "item-1"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected sql.ErrNoRows for an item that is not CheckedOut, got %v", err)
+	}
+	assertItemVaultState(t, q, "item-1", "Stored")
+}

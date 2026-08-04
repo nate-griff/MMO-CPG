@@ -893,6 +893,139 @@ func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopLi
 	return items, nil
 }
 
+const listStaleActiveSessions = `-- name: ListStaleActiveSessions :many
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions
+WHERE status = 'Active' AND ended_at IS NULL
+  AND started_at < ?1
+  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?1)
+`
+
+// ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
+// sessions still Active whose adapter stopped heartbeating. The
+// `started_at < cutoff` clause matters independently of the heartbeat clause:
+// a session created seconds ago has no last_heartbeat_at yet, and must not be
+// swept merely for lacking one.
+//
+// This is only a candidate list. It is read outside any transaction, so a
+// concurrent heartbeat or reconcile can change any of these rows before the
+// sweep gets round to writing; MarkCheckoutSessionAbandoned below re-evaluates
+// this exact predicate as a compare-and-swap before anything is written.
+// (started_at is compared before last_heartbeat_at so sqlc infers the cutoff
+// parameter from the NOT NULL column and types it time.Time; leading with the
+// nullable last_heartbeat_at gets it typed sql.NullTime, where an accidental
+// zero value would silently match nothing.)
+func (q *Queries) ListStaleActiveSessions(ctx context.Context, cutoff time.Time) ([]CheckoutSession, error) {
+	rows, err := q.db.QueryContext(ctx, listStaleActiveSessions, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckoutSession
+	for rows.Next() {
+		var i CheckoutSession
+		if err := rows.Scan(
+			&i.ID,
+			&i.PlayerID,
+			&i.GameID,
+			&i.ItemIdsJson,
+			&i.StartedAt,
+			&i.LastHeartbeatAt,
+			&i.EndedAt,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
+UPDATE canonical_items SET vault_state = 'Locked'
+WHERE id = ?1 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+// MarkCanonicalItemLocked strands an item whose session was abandoned: it was
+// live in a game the vault lost contact with, so its true state is unknown and
+// it must not be spendable from the vault until a human resolves it (Phase 1
+// ships no admin unlock tooling - see the spec's scope cut). Same CheckedOut
+// compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
+// structurally unable to drag an item that some other path already returned to
+// the vault back out of Stored.
+func (q *Queries) MarkCanonicalItemLocked(ctx context.Context, id string) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, markCanonicalItemLocked, id)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const markCheckoutSessionAbandoned = `-- name: MarkCheckoutSessionAbandoned :one
+UPDATE checkout_sessions SET status = 'Abandoned'
+WHERE id = ?1
+  AND status = 'Active' AND ended_at IS NULL
+  AND started_at < ?2
+  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?2)
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+`
+
+type MarkCheckoutSessionAbandonedParams struct {
+	ID     string    `json:"id"`
+	Cutoff time.Time `json:"cutoff"`
+}
+
+// MarkCheckoutSessionAbandoned is the sweep's decision point, and is a
+// compare-and-swap in the same style as UpdateCanonicalItemCheckedOut /
+// UpdateCanonicalItemReconciled: RETURNING + :one turns a row that no longer
+// matches into sql.ErrNoRows instead of a silent blind write.
+//
+// The WHERE clause deliberately repeats ListStaleActiveSessions' *whole*
+// staleness predicate, not just `status = 'Active'`. Between the candidate
+// read and this write, the mod can legitimately either reconcile the session
+// (status stops being 'Active' - caught by the status/ended_at clauses) or
+// simply send a late heartbeat that proves it is alive (status stays 'Active'
+// - caught only by the heartbeat clause). Re-checking staleness here is what
+// makes "this session is dead" a single atomic decision rather than a stale
+// one carried over from the earlier read.
+func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkCheckoutSessionAbandonedParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, markCheckoutSessionAbandoned, arg.ID, arg.Cutoff)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+	)
+	return i, err
+}
+
 const touchAdapterToken = `-- name: TouchAdapterToken :exec
 UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
 `

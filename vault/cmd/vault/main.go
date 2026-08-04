@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/config"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
+	"github.com/nate-griff/MMO-CPG/vault/internal/reconcile"
 	"github.com/nate-griff/MMO-CPG/vault/web"
 )
 
@@ -71,6 +73,14 @@ func main() {
 		DB:             sqlDB,
 		AdminAllowlist: cfg.AdminDiscordIDs,
 	})
+
+	// The abandon sweeper shares sqlDB with both routers, so every sweep
+	// transaction contends for the same single connection (SetMaxOpenConns(1))
+	// the request handlers use - which is exactly what makes each sweep atomic
+	// with respect to a concurrent heartbeat or reconcile.
+	sweepCtx, cancelSweep := context.WithCancel(context.Background())
+	defer cancelSweep()
+	go reconcile.StartAbandonSweeper(sweepCtx, sqlDB, queries, 60*time.Second, 5*time.Minute)
 
 	errCh := make(chan error, 2)
 	go func() {

@@ -188,3 +188,56 @@ UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
 
 -- name: UpdateCheckoutSessionReconciled :exec
 UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?;
+
+-- ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
+-- sessions still Active whose adapter stopped heartbeating. The
+-- `started_at < cutoff` clause matters independently of the heartbeat clause:
+-- a session created seconds ago has no last_heartbeat_at yet, and must not be
+-- swept merely for lacking one.
+--
+-- This is only a candidate list. It is read outside any transaction, so a
+-- concurrent heartbeat or reconcile can change any of these rows before the
+-- sweep gets round to writing; MarkCheckoutSessionAbandoned below re-evaluates
+-- this exact predicate as a compare-and-swap before anything is written.
+-- (started_at is compared before last_heartbeat_at so sqlc infers the cutoff
+-- parameter from the NOT NULL column and types it time.Time; leading with the
+-- nullable last_heartbeat_at gets it typed sql.NullTime, where an accidental
+-- zero value would silently match nothing.)
+-- name: ListStaleActiveSessions :many
+SELECT * FROM checkout_sessions
+WHERE status = 'Active' AND ended_at IS NULL
+  AND started_at < sqlc.arg(cutoff)
+  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < sqlc.arg(cutoff));
+
+-- MarkCheckoutSessionAbandoned is the sweep's decision point, and is a
+-- compare-and-swap in the same style as UpdateCanonicalItemCheckedOut /
+-- UpdateCanonicalItemReconciled: RETURNING + :one turns a row that no longer
+-- matches into sql.ErrNoRows instead of a silent blind write.
+--
+-- The WHERE clause deliberately repeats ListStaleActiveSessions' *whole*
+-- staleness predicate, not just `status = 'Active'`. Between the candidate
+-- read and this write, the mod can legitimately either reconcile the session
+-- (status stops being 'Active' - caught by the status/ended_at clauses) or
+-- simply send a late heartbeat that proves it is alive (status stays 'Active'
+-- - caught only by the heartbeat clause). Re-checking staleness here is what
+-- makes "this session is dead" a single atomic decision rather than a stale
+-- one carried over from the earlier read.
+-- name: MarkCheckoutSessionAbandoned :one
+UPDATE checkout_sessions SET status = 'Abandoned'
+WHERE id = sqlc.arg(id)
+  AND status = 'Active' AND ended_at IS NULL
+  AND started_at < sqlc.arg(cutoff)
+  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < sqlc.arg(cutoff))
+RETURNING *;
+
+-- MarkCanonicalItemLocked strands an item whose session was abandoned: it was
+-- live in a game the vault lost contact with, so its true state is unknown and
+-- it must not be spendable from the vault until a human resolves it (Phase 1
+-- ships no admin unlock tooling - see the spec's scope cut). Same CheckedOut
+-- compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
+-- structurally unable to drag an item that some other path already returned to
+-- the vault back out of Stored.
+-- name: MarkCanonicalItemLocked :one
+UPDATE canonical_items SET vault_state = 'Locked'
+WHERE id = sqlc.arg(id) AND vault_state = 'CheckedOut'
+RETURNING *;
