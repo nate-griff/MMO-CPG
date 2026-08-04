@@ -16,7 +16,7 @@ describe("ShopView", () => {
 
     render(<ShopView />);
 
-    expect(await screen.findByText(/Coal/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /sell 1 coal/i })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: /sell 1 coal/i }));
 
     expect(await screen.findByText(/sold/i)).toBeInTheDocument();

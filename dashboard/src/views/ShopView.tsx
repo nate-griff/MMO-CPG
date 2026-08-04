@@ -42,8 +42,8 @@ export default function ShopView() {
         {listings.map((l) => (
           <li key={l.subcategory}>
             {l.subcategory} — sell {l.sellPrice} / buy {l.buyPrice}{" "}
-            <button onClick={() => handleSell(l.subcategory)} aria-label={`Sell 1 ${l.subcategory}`}>Sell 1</button>{" "}
-            <button onClick={() => handleBuy(l.subcategory)} aria-label={`Buy 1 ${l.subcategory}`}>Buy 1</button>
+            <button onClick={() => handleSell(l.subcategory)}>Sell 1 {l.subcategory}</button>{" "}
+            <button onClick={() => handleBuy(l.subcategory)}>Buy 1 {l.subcategory}</button>
           </li>
         ))}
       </ul>
