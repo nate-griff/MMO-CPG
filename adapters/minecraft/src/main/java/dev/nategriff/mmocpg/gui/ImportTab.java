@@ -107,11 +107,20 @@ public class ImportTab implements VaultTab {
 
     /**
      * Scans, then imports and removes one stack at a time. Re-scanning here
-     * rather than reusing {@link #build}'s snapshot is what makes a second
-     * click safe: after a successful run the imported slots are already empty,
-     * so a fresh scan simply finds nothing left to send, whereas the stale
-     * snapshot would re-send every stack and mint a second copy of each in the
-     * vault.
+     * rather than reusing {@link #build}'s snapshot avoids acting on a count
+     * that may already be stale by the time the player clicks.
+     *
+     * <p>{@link InventoryScanner#removeImportedStack} removes a stack by
+     * sending a server-authoritative {@code item replace} command, and that
+     * send is fire-and-forget: it enqueues the packet and returns
+     * immediately, without waiting for the server to process the removal
+     * and sync the result back to the client. So a second click right after
+     * a successful run can't safely rely on a fresh scan the way a
+     * synchronous removal would let it — the just-"removed" stacks may
+     * still be sitting in the client's inventory view, and re-scanning
+     * would find and re-send them, minting a duplicate copy of each in the
+     * vault. Double-click safety therefore comes from disabling the button
+     * below whenever this run removed anything, not from re-scanning.
      */
     private void runImport(Button button) {
         VaultScreen currentScreen = this.screen;
@@ -179,9 +188,26 @@ public class ImportTab implements VaultTab {
         }
         statusMessage = status.toString();
 
-        // Re-scan for the label so it reflects what is actually left after the
-        // removals, rather than the count build() captured before the run.
-        button.setMessage(buttonLabel(InventoryScanner.scanForImport(player).size()));
+        if (importedCount > 0) {
+            // At least one removal command went out this run, and — per the
+            // class javadoc above — that command is fire-and-forget: there is
+            // no reliable way to know from here whether the server has
+            // processed it yet, so a re-scan right now could still see the
+            // pre-removal stacks and report a stale, misleadingly-too-high
+            // count. Disable the button instead of guessing; this also
+            // closes the double-click race, since a second click before the
+            // server catches up would otherwise re-send the not-yet-removed
+            // stacks and mint a duplicate in the vault. Switching tabs away
+            // and back calls build() again, which hands back a fresh,
+            // re-enabled button.
+            button.active = false;
+            button.setMessage(Component.literal("Import complete — reopen this tab to import more"));
+        } else {
+            // Nothing was removed, so the inventory is exactly what it was
+            // when this click started and a fresh scan is trustworthy —
+            // let the player retry immediately without leaving the tab.
+            button.setMessage(buttonLabel(InventoryScanner.scanForImport(player).size()));
+        }
     }
 
     private static Component buttonLabel(int candidateCount) {
