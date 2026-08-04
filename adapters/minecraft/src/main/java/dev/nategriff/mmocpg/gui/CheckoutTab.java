@@ -7,11 +7,14 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Holder;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantment;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -118,7 +121,12 @@ public class CheckoutTab implements VaultTab {
      */
     private String statusMessage = "";
 
-    private VaultApiClient.SessionResponse activeSession;
+    /**
+     * The <em>detail</em> response from {@code GET /api/sessions/{id}}, never the one
+     * from the active-session lookup — see {@link #build} for why only the former
+     * carries items.
+     */
+    private VaultApiClient.SessionResponse sessionDetail;
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
@@ -128,13 +136,31 @@ public class CheckoutTab implements VaultTab {
         return "Checkout";
     }
 
+    /**
+     * Two calls, not one, because no single vault route answers both questions.
+     *
+     * <p>{@code GET /api/players/me/sessions/active} (the vault's {@code Active}
+     * handler) writes only {@code {"id", "gameId", "status"}} — it has no
+     * {@code items} key at all, so Gson leaves {@link VaultApiClient.SessionResponse#items()}
+     * null and every downstream read sees an empty session. The item list lives
+     * behind {@code GET /api/sessions/{id}} (the {@code Get} handler), which runs
+     * {@code loadSessionItems} to resolve each checked-out row back to a native
+     * item id. The vault's own end-to-end contract test claims in exactly this
+     * order for exactly this reason.
+     *
+     * <p>The second call needs no extra auth or ownership handling: both routes sit
+     * in the same {@code RequireAdapterTokenOrSession} group, so the one bearer
+     * token covers both, and {@code Get} already 403s a session the caller does not
+     * own before it returns anything.
+     */
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;
+        VaultApiClient.SessionResponse active;
         try {
-            activeSession = screen.client().getActiveSession("minecraft");
+            active = screen.client().getActiveSession("minecraft");
         } catch (VaultApiClient.VaultApiException e) {
-            activeSession = null;
+            sessionDetail = null;
             statusMessage = e.statusCode == 404
                 ? "No active checkout — start one on the dashboard."
                 : "Failed to check for a session: " + e.getMessage();
@@ -143,12 +169,38 @@ public class CheckoutTab implements VaultTab {
             // Re-assert rather than swallow, matching WalletTab/MyVaultTab —
             // whatever owns this thread's interruption policy still needs it.
             Thread.currentThread().interrupt();
-            activeSession = null;
+            sessionDetail = null;
             statusMessage = "Failed to check for a session (interrupted).";
             return;
         } catch (Exception e) {
-            activeSession = null;
+            sessionDetail = null;
             statusMessage = "Failed to check for a session: " + e.getMessage();
+            return;
+        }
+
+        // A 2xx with an unusable body still has to be caught here: Gson hands back
+        // null for an empty body and leaves any absent field null, so neither the
+        // envelope nor its id is assumed present just because the call did not throw.
+        if (active == null || active.id() == null || active.id().isEmpty()) {
+            sessionDetail = null;
+            statusMessage = "Active session lookup returned no session id.";
+            return;
+        }
+
+        try {
+            sessionDetail = screen.client().getSession(active.id());
+        } catch (VaultApiClient.VaultApiException e) {
+            sessionDetail = null;
+            statusMessage = "Failed to load session details: " + e.getMessage();
+            return;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            sessionDetail = null;
+            statusMessage = "Failed to load session details (interrupted).";
+            return;
+        } catch (Exception e) {
+            sessionDetail = null;
+            statusMessage = "Failed to load session details: " + e.getMessage();
             return;
         }
 
@@ -196,9 +248,16 @@ public class CheckoutTab implements VaultTab {
             return;
         }
 
+        // Enchantments are a *dynamic* registry — its contents come from the server's
+        // datapacks over the network, not from a static class like BuiltInRegistries —
+        // so the only honest source is the connected player's own RegistryAccess.
+        // Resolved once here rather than per item: it is the same registry for every
+        // command in this batch.
+        Registry<Enchantment> enchantmentRegistry = player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+
         int sent = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
-            String command = buildGiveCommand(sessionItem);
+            String command = buildGiveCommand(sessionItem, enchantmentRegistry);
             if (command != null) {
                 player.connection.sendCommand(command);
                 sent++;
@@ -233,8 +292,17 @@ public class CheckoutTab implements VaultTab {
      * never inserted, dropped, or sent anywhere — it exists purely to read a static
      * per-item-type property, so it does not reintroduce the client-only-mutation
      * bug this class's javadoc describes.
+     *
+     * @param enchantmentRegistry threaded in from {@link #claim} rather than read
+     *                            from a static, because enchantments live in a
+     *                            dynamic registry the client only learns from the
+     *                            server it is connected to — see
+     *                            {@link #enchantmentsOverride}
      */
-    private static String buildGiveCommand(VaultApiClient.SessionItem sessionItem) {
+    private static String buildGiveCommand(
+        VaultApiClient.SessionItem sessionItem,
+        Registry<Enchantment> enchantmentRegistry
+    ) {
         if (sessionItem == null || sessionItem.nativeItemId() == null) {
             return null;
         }
@@ -257,7 +325,7 @@ public class CheckoutTab implements VaultTab {
         if (damage != null) {
             overrides.add(damage);
         }
-        String enchantments = enchantmentsOverride(sessionItem.item());
+        String enchantments = enchantmentsOverride(sessionItem.item(), enchantmentRegistry);
         if (enchantments != null) {
             overrides.add(enchantments);
         }
@@ -291,11 +359,21 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * Renders the item's {@code enchant:<id>:<level>} tags as the component's bare
-     * id-to-level map. Malformed tags are skipped individually rather than aborting
-     * the item: one unparseable level would otherwise cost the player the whole
-     * stack, and an item minus one enchantment beats no item at all.
+     * id-to-level map. Malformed <em>and</em> unresolvable tags are skipped
+     * individually rather than aborting the item: one bad level or one enchantment
+     * this game does not have would otherwise cost the player the whole stack, and
+     * an item minus one enchantment beats no item at all.
+     *
+     * @param enchantmentRegistry the connected player's dynamic enchantment
+     *                            registry, from {@code registryAccess()} — not a
+     *                            {@code BuiltInRegistries} constant, because
+     *                            enchantments are datapack-driven and so are only
+     *                            knowable from the server the player is on
      */
-    private static String enchantmentsOverride(VaultApiClient.CanonicalItem item) {
+    private static String enchantmentsOverride(
+        VaultApiClient.CanonicalItem item,
+        Registry<Enchantment> enchantmentRegistry
+    ) {
         if (item == null || item.tags() == null) {
             return null;
         }
@@ -319,17 +397,33 @@ public class CheckoutTab implements VaultTab {
             if (level < MIN_ENCHANT_LEVEL || level > MAX_ENCHANT_LEVEL) {
                 continue;
             }
-            // Validate the id here rather than letting the server reject it: an
-            // unresolvable id fails the component codec, which fails the whole
-            // command. The explicit emptiness check is not redundant —
-            // Identifier.isValidPath("") is vacuously true, so tryParse would
-            // happily hand back a real Identifier with an empty path for a tag
-            // like "enchant::5", and only the server would notice.
+            // Two separate gates, because parsing an id and having that id are
+            // different questions and only the second one is what the codec asks.
+            //
+            // First, syntax: the explicit emptiness check is not redundant with
+            // tryParse — Identifier.isValidPath("") is vacuously true, so tryParse
+            // would happily hand back a real Identifier with an empty path for a
+            // tag like "enchant::5".
             if (parts[1].isEmpty()) {
                 continue;
             }
             Identifier enchantmentId = Identifier.tryParse("minecraft:" + parts[1]);
             if (enchantmentId == null) {
+                continue;
+            }
+            // Second, existence: a well-formed id for an enchantment this game does
+            // not have (a typo, or one removed in a later version than the vault's
+            // row was written on) still fails Enchantment.CODEC's registry lookup,
+            // and because that codec is nested inside the enchantments component's
+            // map codec, that one bad key fails the entire component and with it the
+            // entire give — the player gets nothing. Dropping the tag instead costs
+            // one enchantment, mirroring how the nativeItemId path above skips an
+            // item id this game cannot honour rather than sending it and hoping.
+            //
+            // Registry.get(Identifier) is the right lookup here for the same reason
+            // it is on the item side: it returns a genuine Optional.empty() for an
+            // absent id rather than substituting a default.
+            if (enchantmentRegistry.get(enchantmentId).isEmpty()) {
                 continue;
             }
             // Quoted because SNBT bare compound keys cannot contain ':'.
@@ -361,10 +455,10 @@ public class CheckoutTab implements VaultTab {
 
     /** Gson leaves an omitted array null, so neither the session nor its list is trusted. */
     private List<VaultApiClient.SessionItem> sessionItems() {
-        if (activeSession == null || activeSession.items() == null) {
+        if (sessionDetail == null || sessionDetail.items() == null) {
             return List.of();
         }
-        return activeSession.items();
+        return sessionDetail.items();
     }
 
     @Override
