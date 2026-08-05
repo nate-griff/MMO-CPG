@@ -1,0 +1,303 @@
+package dev.nategriff.mmocpg;
+
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Keeps an open checkout session alive while the player still has one, and
+ * closes it out cleanly if they leave the world without claiming it.
+ *
+ * <h2>What this is protecting against</h2>
+ *
+ * <p>The vault runs an abandon sweeper ({@code reconcile.SweepAbandonedSessions},
+ * started from {@code cmd/vault/main.go} on a 60s tick with a 5 minute timeout).
+ * Any session that has neither heartbeated nor reconciled inside that window is
+ * flipped to {@code Abandoned} and every item it holds is put into {@code Locked}
+ * — a state Phase 1 ships no recovery tooling for.
+ *
+ * <p>{@code CheckoutTab.claim} already reconciles on a successful claim, so the
+ * sweeper cannot bite a session that was claimed. This class covers the two
+ * windows that claim path does not:
+ *
+ * <ul>
+ *   <li><b>Before the claim.</b> A session created on the dashboard and left open
+ *       while the player walks to a safe spot, finishes a fight, or just reads
+ *       the tab is a perfectly ordinary thing to do — and after five minutes of
+ *       it the sweeper Locks the items. The periodic heartbeat is what makes
+ *       "open but unclaimed" a legal, indefinite state rather than a five-minute
+ *       fuse.</li>
+ *   <li><b>Instead of the claim.</b> A player who quits to the title screen or
+ *       closes the game with a session still open gets the same Lock five
+ *       minutes later, except nobody is around to see it happen. Reconciling on
+ *       disconnect turns that into the correct outcome — the vault's
+ *       {@code Reconcile} handler returns every item the session holds to
+ *       {@code Stored} — while the player is still there for it to happen.</li>
+ * </ul>
+ *
+ * <h2>Why both calls report an empty item list</h2>
+ *
+ * <p>{@code heartbeat} and {@code reconcile} both take a list of <em>live</em>
+ * item states, which is how {@code CheckoutTab} tells the vault what a claim
+ * actually handed over. Neither path here has any such state to report: nothing
+ * has been given to the player yet, so there is nothing in the world whose
+ * durability or quantity could have diverged from what the vault already
+ * believes. The empty list is not a shortcut, it is the accurate report, and the
+ * Go handlers read it as exactly that:
+ *
+ * <ul>
+ *   <li>{@code Heartbeat} with {@code {"items": []}} — {@code validateSessionItemStates}
+ *       passes trivially, {@code applyLiveState} is a no-op loop, and
+ *       {@code UpdateCheckoutSessionHeartbeat} still bumps {@code last_heartbeat_at}.
+ *       A content-free "still alive" ping, which is all this needs.</li>
+ *   <li>{@code Reconcile} with {@code {"items": []}} — every item the session
+ *       holds falls into the handler's "everything else" branch and is returned
+ *       to {@code Stored}, and the session is marked {@code Reconciled}. That is
+ *       the right answer for "the player quit, give back whatever was still
+ *       checked out": the items never reached them, so they belong back in the
+ *       vault, not consumed. It is the same call {@code CheckoutTab.claim} makes
+ *       when every item was skipped, for the same reason.</li>
+ * </ul>
+ *
+ * <h2>Threading</h2>
+ *
+ * <p>The heartbeat follows {@link LinkManager}'s precedent: a single-threaded,
+ * daemon {@code ScheduledExecutorService} running entirely off the render
+ * thread. That is appropriate here for the same reason it is there — these are
+ * pure HTTP calls with no game-state interaction at all: no player inventory, no
+ * rendering, no widgets, so there is nothing that has to be marshalled back.
+ *
+ * <p>Unlike {@code LinkManager}, there is deliberately <b>no generation epoch</b>
+ * here. That guard exists there because a link attempt can be superseded — by
+ * {@code unlink()} or a re-entrant {@code startLinking()} — and a stale poll task
+ * holding a response could otherwise clobber the newer flow's state. This class
+ * has no equivalent concept: it is started exactly once at mod init and runs for
+ * the life of the process, it never restarts, and it writes no shared state for a
+ * stale task to overwrite. Adding a generation counter would be machinery
+ * guarding against a situation that cannot arise.
+ */
+public class CheckoutSessionKeeper {
+    /** The only game this adapter speaks for; matches {@code CheckoutTab}/{@code ShopTab}. */
+    private static final String GAME_ID = "minecraft";
+
+    /**
+     * Matches the vault's own sweep-check interval. There is no reason to ping
+     * faster than the sweeper looks, and at 60s against a 5 minute abandon
+     * threshold a missed tick — or three — still leaves the session comfortably
+     * alive, which is what makes {@link #heartbeatTick}'s swallow-and-continue
+     * failure handling a sound trade rather than a shrug.
+     */
+    private static final long HEARTBEAT_INTERVAL_SECONDS = 60;
+
+    /**
+     * Ceiling on how long a disconnect will wait for the vault before giving up
+     * — see {@link #onDisconnect} for why the wait exists at all and why this
+     * number rather than {@code VaultApiClient}'s own timeouts.
+     */
+    private static final long DISCONNECT_BUDGET_SECONDS = 5;
+
+    /**
+     * "No active session." The vault's {@code Active} handler 404s when the
+     * player has nothing checked out, which is the ordinary case on nearly every
+     * heartbeat tick and most disconnects — not an error, and specifically not
+     * something to log about. Same status code {@code CheckoutTab.build} singles
+     * out for the same reason.
+     */
+    private static final int HTTP_NOT_FOUND = 404;
+
+    private final LinkManager linkManager;
+
+    public CheckoutSessionKeeper(LinkManager linkManager) {
+        this.linkManager = linkManager;
+    }
+
+    /**
+     * Starts the heartbeat loop and registers the disconnect hook. Called once,
+     * from {@code MmoCpgMod.onInitializeClient}.
+     *
+     * <p>The executor is created here rather than in the constructor so that
+     * simply constructing a keeper — which is what the tests do — spawns no
+     * thread and registers no Fabric event.
+     *
+     * <p>Daemon thread, so it cannot hold the JVM open after the player quits;
+     * and there is no shutdown path because there is nothing to shut down for.
+     * Unlike {@code LinkManager}'s per-attempt poll loop this is a start-once,
+     * run-forever service, and the process ending is its only terminal event.
+     */
+    public void start() {
+        ScheduledExecutorService heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "mmocpg-session-heartbeat");
+            t.setDaemon(true);
+            return t;
+        });
+        heartbeatExecutor.scheduleAtFixedRate(
+            this::heartbeatTick,
+            HEARTBEAT_INTERVAL_SECONDS,
+            HEARTBEAT_INTERVAL_SECONDS,
+            TimeUnit.SECONDS);
+
+        // Fires on leaving any world or server, the integrated singleplayer one
+        // included — which is exactly the "player quit without claiming" case,
+        // since in singleplayer the client still tears down a real connection.
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> onDisconnect());
+    }
+
+    /**
+     * One heartbeat: pings the vault if — and only if — there is a session open
+     * to ping about.
+     *
+     * <p><b>This method must not throw.</b> {@code scheduleAtFixedRate} cancels
+     * all future executions of a task that throws, and does so silently: a single
+     * transient failure would otherwise stop the heartbeat for the rest of the
+     * session, which is precisely the outcome this class exists to prevent. Hence
+     * the catch-all, and hence failures are logged at {@code debug} rather than
+     * surfaced — a vault that is down produces one of these every 60 seconds, and
+     * at any louder level that is log spam about a condition the player already
+     * knows about from every other tab.
+     *
+     * <p>Package-private so {@code CheckoutSessionKeeperTest} can drive a tick
+     * directly instead of waiting a real minute on a real scheduler. Same
+     * testability concession {@code ShopTab}'s executor-injection constructor and
+     * {@code CheckoutTab.buildGiveCommand}'s widened visibility take.
+     */
+    void heartbeatTick() {
+        if (linkManager.getState() != LinkManager.State.LINKED) {
+            // Not linked yet (or unlinked since): there is no token to
+            // authenticate with, so there is nothing this could ask about.
+            return;
+        }
+        // Built fresh per tick rather than cached, because the token can change
+        // underneath us — an unlink/relink between ticks would leave a cached
+        // client authenticating as nobody. Once a minute this costs nothing.
+        VaultApiClient client = linkManager.buildClient();
+        try {
+            VaultApiClient.SessionResponse session = client.getActiveSession(GAME_ID);
+            if (!hasId(session)) {
+                // A 2xx with an unusable body: Gson hands back null for an empty
+                // body and leaves an absent field null, so the id is not assumed
+                // present just because the call did not throw. Same guard
+                // CheckoutTab.build applies to the same response.
+                return;
+            }
+            client.heartbeat(session.id(), List.of());
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode != HTTP_NOT_FOUND) {
+                MmoCpgMod.LOGGER.debug("checkout session heartbeat failed", e);
+            }
+        } catch (InterruptedException e) {
+            // Re-assert rather than swallow, matching the rest of this package —
+            // whatever owns this thread's interruption policy still needs it.
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            MmoCpgMod.LOGGER.debug("checkout session heartbeat failed", e);
+        }
+    }
+
+    /**
+     * Returns an unclaimed session's items to the vault as the player leaves.
+     *
+     * <p>This deliberately does a <em>fresh</em> active-session lookup rather
+     * than reusing anything {@link #heartbeatTick} saw. The two paths share no
+     * mutable state on purpose: a cached session id could be up to a minute stale
+     * (already claimed through {@code CheckoutTab}, and so already
+     * {@code Reconciled}), and coupling them would mean a bug in one could only
+     * be reasoned about by reasoning about the other. One extra GET on an event
+     * that happens a handful of times per play session is a cheap price for two
+     * independently-correct code paths.
+     *
+     * <h2>Why this blocks the caller, and why only for so long</h2>
+     *
+     * <p>{@code DISCONNECT} fires on the render thread, and the obvious
+     * alternative — dispatch the reconcile to a background thread and return
+     * immediately — is wrong for the case that matters most. Leaving a world
+     * usually returns the player to the title screen, where a background thread
+     * would have all the time it needs; but closing the game window from in-game
+     * disconnects and then tears the JVM down directly behind it, and a daemon
+     * thread mid-request there is simply killed. Fire-and-forget would therefore
+     * miss exactly the players least likely to come back and fix it by hand.
+     *
+     * <p>So the work is waited on — but through a {@code Future} with an explicit
+     * budget rather than inline, because the wait has to be bounded. The failure
+     * mode that motivates this is a vault that has accepted the TCP connection
+     * and then gone silent: {@code VaultApiClient}'s 3s connect timeout does not
+     * apply to it (the connect succeeded), so the 15s per-request timeout is what
+     * would end it, twice over if the lookup is what hangs and again if the
+     * reconcile does. Half a minute of frozen client on the way out of a world is
+     * indistinguishable from a crash. {@value #DISCONNECT_BUDGET_SECONDS} seconds
+     * is three orders of magnitude above a healthy localhost round trip and still
+     * above the connect timeout, so it never cuts short a call that was going to
+     * succeed; when it does fire, the abandon sweeper remains the fallback, which
+     * is the same safety net that covers an outright unreachable vault.
+     *
+     * <p>The one-shot executor is created per disconnect rather than shared with
+     * the heartbeat's, so a heartbeat tick already blocked on that same silent
+     * vault cannot make the reconcile queue behind it and burn its whole budget
+     * without ever being issued.
+     *
+     * <p>Package-private for the same reason as {@link #heartbeatTick}: so a test
+     * can drive the disconnect path without a running game to fire the event.
+     */
+    void onDisconnect() {
+        if (linkManager.getState() != LinkManager.State.LINKED) {
+            return;
+        }
+        ExecutorService oneShot = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "mmocpg-session-disconnect");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            Future<?> pending = oneShot.submit(this::reconcileActiveSession);
+            pending.get(DISCONNECT_BUDGET_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
+            MmoCpgMod.LOGGER.debug("gave up waiting on the disconnect reconcile; the vault did not answer in time", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);
+        } finally {
+            // Interrupts the task if the budget ran out. java.net.http's blocking
+            // send() honours interruption promptly, so this actually releases the
+            // thread rather than leaving it parked on a dead socket.
+            oneShot.shutdownNow();
+        }
+    }
+
+    /**
+     * The disconnect path's actual work, run on the one-shot executor. Swallows
+     * everything for the same reason {@code CheckoutTab.closeSession} does:
+     * best-effort is all that is available here. If the vault is unreachable at
+     * the moment the player quits there is nothing more this could do, and the
+     * abandon sweeper still catches the session either way — five minutes later
+     * and with a worse outcome, but caught.
+     */
+    private void reconcileActiveSession() {
+        VaultApiClient client = linkManager.buildClient();
+        try {
+            VaultApiClient.SessionResponse session = client.getActiveSession(GAME_ID);
+            if (!hasId(session)) {
+                return;
+            }
+            client.reconcile(session.id(), List.of());
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode != HTTP_NOT_FOUND) {
+                MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);
+        }
+    }
+
+    /** Gson leaves an omitted field null, so neither the envelope nor its id is trusted. */
+    private static boolean hasId(VaultApiClient.SessionResponse session) {
+        return session != null && session.id() != null && !session.id().isEmpty();
+    }
+}

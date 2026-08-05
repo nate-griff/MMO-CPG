@@ -1,0 +1,304 @@
+package dev.nategriff.mmocpg;
+
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Covers the two halves of {@link CheckoutSessionKeeper}: the periodic
+ * heartbeat that stops the vault's abandon sweeper from Locking a session the
+ * player is still deciding about, and the disconnect reconcile that hands an
+ * unclaimed session's items back when they quit instead.
+ *
+ * <p>Nothing here is mocked. The keeper talks to a real {@link HttpServer}
+ * standing in for the vault, the same fake-server pattern {@code LinkManagerTest}
+ * uses — which matters more than usual for this class, because the properties
+ * under test are about what actually goes on the wire (an <em>empty</em> items
+ * list, to the right route, exactly once) and about behaviour under a vault that
+ * misbehaves at the transport level, neither of which a mocked client can
+ * demonstrate.
+ *
+ * <p>The scheduler itself is not exercised. {@code start()} would spawn a real
+ * 60s-interval executor and register a Fabric event that needs a running game, so
+ * the tests drive {@code heartbeatTick()} and {@code onDisconnect()} through the
+ * package-private seam instead — the same accommodation {@code ShopTab} makes for
+ * its executors.
+ */
+class CheckoutSessionKeeperTest {
+    private static final String ACTIVE_PATH = "/api/players/me/sessions/active";
+    private static final String SESSION_ID = "sess-abc123";
+    private static final String ACTIVE_BODY =
+        "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}";
+
+    private HttpServer server;
+
+    @BeforeEach
+    void setUp() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.setExecutor(null);
+        server.start();
+    }
+
+    @AfterEach
+    void tearDown() {
+        server.stop(0);
+    }
+
+    private String baseUrl() {
+        return "http://localhost:" + server.getAddress().getPort();
+    }
+
+    /** A keeper wired to the fake vault, already linked (so it has a token to use). */
+    private CheckoutSessionKeeper linkedKeeper(Path configDir, String baseUrl) throws IOException {
+        LinkManager linkManager = new LinkManager(configDir, baseUrl);
+        linkManager.saveToken("test-adapter-token");
+        assertEquals(LinkManager.State.LINKED, linkManager.getState());
+        return new CheckoutSessionKeeper(linkManager);
+    }
+
+    private void respond(String path, int status, String json) {
+        server.createContext(path, exchange -> {
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+    }
+
+    /** Records every request body sent to {@code path} and how many arrived. */
+    private AtomicInteger recordAt(String path, AtomicReference<String> lastBody) {
+        AtomicInteger hits = new AtomicInteger();
+        server.createContext(path, exchange -> {
+            hits.incrementAndGet();
+            try (InputStream in = exchange.getRequestBody()) {
+                lastBody.set(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        return hits;
+    }
+
+    private AtomicInteger countAt(String path, int status, String json) {
+        AtomicInteger hits = new AtomicInteger();
+        server.createContext(path, exchange -> {
+            hits.incrementAndGet();
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        return hits;
+    }
+
+    // --- heartbeat ------------------------------------------------------------
+
+    /**
+     * The core of the fix. An empty items list is the accurate report — nothing
+     * has been handed to the player, so no live state has diverged — and the
+     * vault's {@code Heartbeat} handler reads it as a content-free "still alive"
+     * ping that bumps {@code last_heartbeat_at}, which is the whole point.
+     */
+    @Test
+    void heartbeatTickPingsAnActiveSessionWithAnEmptyItemList(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> heartbeatBody = new AtomicReference<>();
+        AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
+
+        linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+        assertEquals(1, heartbeats.get(), "an active session must be heartbeated exactly once per tick");
+        assertEquals("{\"items\":[]}", heartbeatBody.get());
+    }
+
+    /**
+     * The common case: the player has nothing checked out, the vault's
+     * {@code Active} handler 404s, and that is not an error. A tick that treated
+     * it as one would throw out of the scheduled task and — since
+     * {@code scheduleAtFixedRate} silently cancels a task that throws — stop the
+     * heartbeat for the rest of the session.
+     */
+    @Test
+    void heartbeatTickIsANoOpWhenThereIsNoActiveSession(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicReference<String> heartbeatBody = new AtomicReference<>();
+        AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
+
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        assertDoesNotThrow(keeper::heartbeatTick);
+
+        assertEquals(0, heartbeats.get());
+    }
+
+    /** Before linking there is no token to authenticate with, so nothing should be asked. */
+    @Test
+    void heartbeatTickDoesNotCallTheVaultBeforeLinking(@TempDir Path configDir) {
+        AtomicInteger activeLookups = countAt(ACTIVE_PATH, 200, ACTIVE_BODY);
+        LinkManager notLinked = new LinkManager(configDir, baseUrl());
+        assertEquals(LinkManager.State.NOT_LINKED, notLinked.getState());
+
+        assertDoesNotThrow(new CheckoutSessionKeeper(notLinked)::heartbeatTick);
+
+        assertEquals(0, activeLookups.get(), "an unlinked keeper must not call the vault at all");
+    }
+
+    /**
+     * A 5xx must be swallowed, not thrown: the scheduler cancels a task that
+     * throws, so one transient vault blip would otherwise silently disable the
+     * heartbeat permanently — the exact failure this class exists to prevent,
+     * reintroduced by its own error handling.
+     */
+    @Test
+    void heartbeatTickSwallowsAVaultErrorRatherThanKillingTheScheduledTask(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 500, "boom");
+
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        assertDoesNotThrow(keeper::heartbeatTick);
+        // ...and the next tick still runs, which is the property that matters.
+        assertDoesNotThrow(keeper::heartbeatTick);
+    }
+
+    /** Same requirement for a vault that is not there at all. */
+    @Test
+    void heartbeatTickSwallowsAnUnreachableVault(@TempDir Path configDir) throws Exception {
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, "http://localhost:" + deadPort());
+        assertDoesNotThrow(keeper::heartbeatTick);
+    }
+
+    // --- disconnect -----------------------------------------------------------
+
+    /**
+     * An empty items list here means "return everything this session holds to
+     * {@code Stored}" — the correct outcome for a player who quit without ever
+     * receiving the items, and the difference between their gear coming back and
+     * it being Locked five minutes later with no Phase 1 recovery path.
+     */
+    @Test
+    void disconnectReconcilesAnActiveSessionWithAnEmptyItemList(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        linkedKeeper(configDir, baseUrl()).onDisconnect();
+
+        assertEquals(1, reconciles.get(), "an unclaimed session must be reconciled on the way out");
+        assertEquals("{\"items\":[]}", reconcileBody.get());
+    }
+
+    /**
+     * The overwhelmingly common disconnect: nothing was checked out, so there is
+     * nothing to close. Note this also covers the just-claimed case —
+     * {@code CheckoutTab.claim} already reconciled, so the vault's {@code Active}
+     * lookup 404s and this correctly declines to reconcile a second time.
+     */
+    @Test
+    void disconnectIsANoOpWhenThereIsNoActiveSession(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        assertDoesNotThrow(keeper::onDisconnect);
+
+        assertEquals(0, reconciles.get());
+    }
+
+    @Test
+    void disconnectDoesNotCallTheVaultBeforeLinking(@TempDir Path configDir) {
+        AtomicInteger activeLookups = countAt(ACTIVE_PATH, 200, ACTIVE_BODY);
+        LinkManager notLinked = new LinkManager(configDir, baseUrl());
+
+        assertDoesNotThrow(new CheckoutSessionKeeper(notLinked)::onDisconnect);
+
+        assertEquals(0, activeLookups.get());
+    }
+
+    /**
+     * Disconnect runs on the render thread, so an unreachable vault must not
+     * become a hang on the way out of a world. A refused connection is the fast
+     * failure — this is the floor, and the test below is the ceiling.
+     */
+    @Test
+    void disconnectSurvivesAnUnreachableVault(@TempDir Path configDir) throws Exception {
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, "http://localhost:" + deadPort());
+        assertDoesNotThrow(keeper::onDisconnect);
+    }
+
+    /**
+     * The case the disconnect budget exists for, and the one
+     * {@code VaultApiClient}'s connect timeout does <em>not</em> cover: a vault
+     * that accepts the TCP connection and then goes silent. The connect
+     * succeeded, so the 3s connect timeout never fires and the 15s per-request
+     * timeout is what would end it — long enough that leaving a world would look
+     * to the player like the game had frozen.
+     *
+     * <p>The assertion is deliberately about the <em>ceiling</em> rather than an
+     * exact duration: what must hold is that this returns on the keeper's own
+     * budget and not on the HTTP request timeout, so the bound is set between the
+     * two with room for a slow CI machine on either side.
+     */
+    @Test
+    void disconnectGivesUpOnItsOwnBudgetRatherThanTheHttpRequestTimeout(@TempDir Path configDir) throws Exception {
+        // Held open until the assertions are done, then released so the handler
+        // thread unwinds promptly instead of outliving the test.
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext(ACTIVE_PATH, exchange -> {
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        try {
+            long startedAt = System.nanoTime();
+            assertDoesNotThrow(keeper::onDisconnect);
+            long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000;
+
+            assertTrue(elapsedMillis < 12_000,
+                "disconnect must give up on its own 5s budget, not wait out the 15s request timeout (took "
+                    + elapsedMillis + "ms)");
+        } finally {
+            // In a finally so a failed assertion above cannot leave the handler
+            // parked on the latch, holding the server's dispatcher thread (and
+            // with it tearDown) for the full await.
+            release.countDown();
+        }
+    }
+
+    /**
+     * A port bound only long enough to learn it is free, then released — so the
+     * client gets a genuine connection failure rather than the test server's 404
+     * for an unmapped path. Same trick {@code ShopTabTest} uses.
+     */
+    private static int deadPort() throws IOException {
+        try (ServerSocket probe = new ServerSocket(0)) {
+            return probe.getLocalPort();
+        }
+    }
+}

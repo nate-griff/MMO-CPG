@@ -19,5 +19,9 @@ public class MmoCpgMod implements ClientModInitializer {
         linkManager.loadSavedToken();
         ModKeybindings.register(linkManager);
         VaultCommand.register(linkManager);
+        // Started once, for the life of the process: keeps an open checkout
+        // session from being swept into Locked while the player is still
+        // deciding, and hands its items back if they quit without claiming.
+        new CheckoutSessionKeeper(linkManager).start();
     }
 }
