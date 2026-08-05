@@ -367,7 +367,16 @@ public class CheckoutTab implements VaultTab {
      * window down to is "however long {@code save-all flush} takes to
      * complete for one small singleplayer world" — typically well under a
      * second — instead of "up to a full autosave interval," which is the
-     * concrete improvement this issue asked for.
+     * concrete improvement this issue asked for. Note this synchronously
+     * stalls the integrated server's own thread (not the render thread — no
+     * repeat of issue #27) for that duration, so a brief tick hitch right
+     * after Claim is expected and is this fix working, not a regression.
+     *
+     * <p>This specifically works because {@code /give} writes to the
+     * player's own data file ({@code playerdata/<uuid>.dat}), and {@code
+     * MinecraftServer.saveEverything} saves player data before it saves
+     * chunks — confirmed via decompiled source. A command that only forced a
+     * chunk save would not have covered what this fix exists to protect.
      *
      * <p>{@code save-all} requires permission level 4 ({@code
      * Commands.LEVEL_OWNERS}, confirmed via decompiled {@code
