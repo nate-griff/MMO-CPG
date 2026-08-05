@@ -16,7 +16,12 @@ WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: ListItemsByOwner :many
-SELECT * FROM canonical_items WHERE owner_id = ? ORDER BY created_at;
+-- Excludes Consumed: a claimed-and-given item is permanently gone from the
+-- vault (see Reconcile), and "my items" should reflect what the player
+-- currently has in the vault, not its full history. Locked items still
+-- surface here on purpose, since they are inaccessible, not gone, and
+-- hiding them would make a stuck item invisible instead of just unusable.
+SELECT * FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at;
 
 -- name: CountStoredItemsByOwner :one
 SELECT COUNT(*) FROM canonical_items WHERE owner_id = ? AND vault_state IN ('Stored', 'CheckedOut');

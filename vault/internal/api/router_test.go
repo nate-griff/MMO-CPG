@@ -201,6 +201,68 @@ func TestMyItemsReturnsSeededItems(t *testing.T) {
 	}
 }
 
+// TestMyItemsExcludesConsumedItems guards ListItemsByOwner's vault_state
+// filter: a claimed item is marked Consumed by Reconcile and is permanently
+// gone from the vault, so it must not resurface in "my items" (dashboard
+// ItemsView and every in-game vault tab all read this same endpoint).
+// Locked deliberately still surfaces (a stuck item is inaccessible, not
+// gone), so this also checks that a non-Consumed non-Stored state isn't
+// swept up by an over-broad filter.
+func TestMyItemsExcludesConsumedItems(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
+		ID:        "player-1",
+		DiscordID: "discord-1",
+		Username:  "tester",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+
+	const insertItem = `
+		INSERT INTO canonical_items
+			(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES (?, ?, ?, ?, ?, '{}', ?, ?, '[]', ?)`
+	if _, err := sqlDB.Exec(insertItem, "item-stored", player.ID, "Weapon", "Sword", 1, "minecraft", "sword-1", "Stored"); err != nil {
+		t.Fatalf("seeding stored item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertItem, "item-consumed", player.ID, "Weapon", "Bow", 1, "minecraft", "bow-1", "Consumed"); err != nil {
+		t.Fatalf("seeding consumed item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertItem, "item-locked", player.ID, "Weapon", "Axe", 1, "minecraft", "axe-1", "Locked"); err != nil {
+		t.Fatalf("seeding locked item: %v", err)
+	}
+
+	cookie := seedSession(t, sessions, player.ID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/players/me/items", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var got []struct {
+		Subcategory string `json:"subcategory"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshalling response %q: %v", rec.Body.String(), err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 items (Stored + Locked, Consumed excluded), got %d: %s", len(got), rec.Body.String())
+	}
+	gotSubcategories := map[string]bool{got[0].Subcategory: true, got[1].Subcategory: true}
+	if !gotSubcategories["Sword"] || !gotSubcategories["Axe"] {
+		t.Fatalf("expected subcategories {Sword, Axe}, got %v", gotSubcategories)
+	}
+	if gotSubcategories["Bow"] {
+		t.Fatalf("Consumed item leaked into response: %s", rec.Body.String())
+	}
+}
+
 func TestStaticFallbackServesIndexHTML(t *testing.T) {
 	router, _, _, _ := newTestRouter(t)
 	req := httptest.NewRequest(http.MethodGet, "/some/spa/route", nil)
