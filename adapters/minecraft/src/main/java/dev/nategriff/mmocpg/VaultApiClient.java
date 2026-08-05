@@ -19,9 +19,33 @@ import java.util.Map;
  * response JSON shape.
  */
 public class VaultApiClient {
+    /**
+     * Deliberately short. The vault is a localhost process, so a TCP connect
+     * that has not completed in this long is not "slow", it is stuck — and the
+     * old 10s budget was long enough that a stuck connect looked to a player
+     * like the game had hung rather than like a request had failed. Callers on
+     * the render thread must still not block on this (see {@code ShopTab}), but
+     * failing fast keeps any future recurrence visible instead of silent.
+     */
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
+
     private final String baseUrl;
     private final String bearerToken; // null before linking completes
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    /**
+     * Pinned to HTTP/1.1. The JDK client defaults to {@code Version.HTTP_2},
+     * which over a plain {@code http://} origin means it opens the connection
+     * and attempts an h2c upgrade (an {@code Upgrade: h2c} request, or prior
+     * knowledge) before falling back. The vault is a stock Go {@code net/http}
+     * server, which serves HTTP/1.1 only over cleartext — Go's HTTP/2 support
+     * is TLS/ALPN-gated unless h2c is wired up explicitly, and
+     * {@code cmd/vault/main.go} does not. So that negotiation can only ever
+     * fail, and pinning removes it from the connection setup path entirely
+     * rather than leaving it as one more thing that can stall a first request.
+     */
+    private final HttpClient http = HttpClient.newBuilder()
+        .version(HttpClient.Version.HTTP_1_1)
+        .connectTimeout(CONNECT_TIMEOUT)
+        .build();
     private final Gson gson = new Gson();
 
     public VaultApiClient(String baseUrl, String bearerToken) {

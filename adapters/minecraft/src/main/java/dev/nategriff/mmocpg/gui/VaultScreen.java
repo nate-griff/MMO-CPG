@@ -48,6 +48,29 @@ public class VaultScreen extends Screen {
     private final List<VaultTab> tabs;
     private VaultTab activeTab;
 
+    /**
+     * Built at most once per screen, by {@link #client()}. Every
+     * {@link VaultApiClient} owns its own {@link java.net.http.HttpClient} and
+     * therefore its own (initially empty) connection pool, so the old
+     * build-a-new-one-per-call shape meant every tab load and every Shop trade
+     * paid full TCP connection setup with nothing ever reused. One instance per
+     * screen lets the keep-alive connection from the tab's first request serve
+     * every later one.
+     *
+     * <p>Caching is safe because the bearer token cannot change underneath a
+     * screen that is using it. {@link LinkManager#buildClient} reads
+     * {@code currentToken}, which only changes in {@code saveToken} (the link
+     * flow completing) or {@code unlink} — and nothing in the mod calls
+     * {@code unlink}. As for the link flow: the tab list above is fixed at
+     * construction time, so a screen built while {@code LINKED} has a token
+     * already, and a screen built while not linked gets only {@link LinkTab},
+     * which never calls this method. {@code LinkTab} tells the player to reopen
+     * the screen after linking precisely because its own screen instance has no
+     * vault tabs to serve — and the reopened screen is a new {@code
+     * VaultScreen}, hence a new client built against the new token.
+     */
+    private VaultApiClient client;
+
     public VaultScreen(LinkManager linkManager) {
         super(Component.literal("MMO CPG Vault"));
         this.linkManager = linkManager;
@@ -62,8 +85,20 @@ public class VaultScreen extends Screen {
         return linkManager;
     }
 
+    /**
+     * The vault client for this screen's lifetime.
+     *
+     * <p>Not synchronized and not {@code volatile}: this is only ever called
+     * from the render thread. {@code ShopTab} is the one tab that makes a vault
+     * call off-thread, and it resolves the client here, on the render thread,
+     * before handing the work to its background executor — see
+     * {@code ShopTab.dispatchTrade}.
+     */
     public VaultApiClient client() {
-        return linkManager.buildClient();
+        if (client == null) {
+            client = linkManager.buildClient();
+        }
+        return client;
     }
 
     /**

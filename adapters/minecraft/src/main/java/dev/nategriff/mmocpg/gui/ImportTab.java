@@ -170,8 +170,9 @@ public class ImportTab implements VaultTab {
                 // A thrown exception is transport- or server-level (per-item
                 // refusals come back inside a 200 body), so the rest of the
                 // batch would almost certainly fail the same way. Stopping here
-                // keeps an unreachable vault to one 10s connect timeout instead
-                // of one per inventory slot.
+                // keeps an unreachable vault to one connect timeout
+                // (VaultApiClient.CONNECT_TIMEOUT) instead of one per inventory
+                // slot.
                 abortReason = String.valueOf(e.getMessage());
                 break;
             }
