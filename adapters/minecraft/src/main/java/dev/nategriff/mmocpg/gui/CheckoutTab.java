@@ -316,6 +316,13 @@ public class CheckoutTab implements VaultTab {
                 .append(" skipped (unknown item id — this game may not have that item).");
         }
 
+        // Forces the world to disk before the vault is told these items are
+        // Consumed — see requestWorldSave's javadoc for why this specific
+        // ordering, and for the honest limits of what it does and doesn't fix.
+        if (sent > 0) {
+            requestWorldSave(player);
+        }
+
         // Always attempt to close the session, even when sent == 0 (every item was
         // skipped): an all-skipped claim still leaves the session Active with the
         // same sweeper-Locks-everything exposure as a normal claim would, and an
@@ -327,6 +334,53 @@ public class CheckoutTab implements VaultTab {
         button.active = false;
         button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
         statusMessage = status.toString();
+    }
+
+    /**
+     * Forces an immediate, flushed world save via {@code /save-all flush}, sent
+     * before {@link #closeSession} rather than after.
+     *
+     * <p>This exists for a specific, reported failure: {@code give}'s effect on
+     * the world only survives a crash if it has already been written to disk.
+     * Minecraft otherwise autosaves on its own schedule (minutes apart by
+     * default), and {@link #closeSession} marks the claimed items {@code
+     * Consumed} — permanently gone from the vault — as soon as the reconcile
+     * call returns. A crash landing between an unset claim and the next
+     * autosave used to mean the item was gone from the world save (never
+     * persisted) <em>and</em> already {@code Consumed} server-side: a genuine
+     * double loss, not just a duplication risk. Sending this first, before the
+     * vault is told anything is Consumed, means that if a crash does land in
+     * that window, the world has already been asked to save the given items
+     * before the vault gives up its copy.
+     *
+     * <p>This is a mitigation, not a guarantee, and is deliberately scoped as
+     * one — see GitHub issue #20 for the fuller design discussion this was
+     * intentionally kept out of. {@code sendCommand} is fire-and-forget, the
+     * same as every other command this class sends, so there is still no
+     * confirmation the save actually finished before {@link #closeSession}
+     * runs right after it; closing that gap for real would mean either
+     * blocking on a save-complete signal (this mod has no reliable one — the
+     * chat feedback {@code save-all} sends back is exactly the kind of
+     * string-matching this codebase avoids everywhere else) or building actual
+     * two-phase-commit semantics between the vault and the world save, which
+     * is out of scope for a Phase 1 stability pass. What this narrows the risk
+     * window down to is "however long {@code save-all flush} takes to
+     * complete for one small singleplayer world" — typically well under a
+     * second — instead of "up to a full autosave interval," which is the
+     * concrete improvement this issue asked for.
+     *
+     * <p>{@code save-all} requires permission level 4 ({@code
+     * Commands.LEVEL_OWNERS}, confirmed via decompiled {@code
+     * SaveAllCommand.java}) rather than {@code give}/{@code item}'s level 2 —
+     * a stricter gate than the rest of this mod relies on. A singleplayer
+     * world with cheats enabled grants the local player every permission
+     * level, the same gate that already makes {@code give} work, so this does
+     * not add a new permission requirement in practice; on a dedicated server
+     * it would need a level-4 op specifically, one tier above what claiming
+     * already needs.
+     */
+    private static void requestWorldSave(LocalPlayer player) {
+        player.connection.sendCommand("save-all flush");
     }
 
     /**
