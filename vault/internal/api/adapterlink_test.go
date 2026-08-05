@@ -114,3 +114,34 @@ func TestLinkPollReturnsGoneForExpiredUnconfirmedCode(t *testing.T) {
 		t.Fatalf("expected 410 for expired unconfirmed code, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// TestLinkPollReturnsGoneForExpiredConfirmedCode covers the hardening gap a
+// review pass found: ConfirmDeviceLink only enforces expires_at at the
+// moment of confirmation, so nothing previously stopped a Confirmed code
+// from being claimed via Poll indefinitely afterward -- a code the real mod
+// confirmed but never actually claimed (or one an attacker observed and sat
+// on) stayed a live, unauthenticated, full-adapter-token bearer credential
+// forever. Seeded directly via raw SQL rather than through Confirm, since
+// ConfirmDeviceLink's own expiry check makes it impossible to reach this
+// state (an already-expired code) through the real confirm flow -- this
+// reproduces "confirmed while valid, then the window elapsed before Poll
+// ever ran" without needing to wait out a real 10-minute TTL in a test.
+func TestLinkPollReturnsGoneForExpiredConfirmedCode(t *testing.T) {
+	router, _, queries, sqlDB := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO device_links (code, player_id, status, expires_at) VALUES (?, ?, 'Confirmed', ?)`,
+		"confirmed1", player.ID, time.Now().UTC().Add(-1*time.Minute),
+	); err != nil {
+		t.Fatalf("seeding expired-confirmed link: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code=confirmed1", nil))
+	if rec.Code != http.StatusGone {
+		t.Fatalf("expected 410 for expired confirmed code, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/scs/v2"
@@ -26,9 +27,21 @@ type AdapterLinkHandler struct {
 }
 
 func generateLinkCode() string {
-	// 8 hex chars from a UUID's first bytes — enough entropy for a
-	// 10-minute-TTL, single-use, self-hosted-scale code.
-	return uuid.NewString()[:8]
+	// 16 hex chars (64 bits) of a v4 UUID's ~122 random bits, dashes
+	// stripped so the position of the cut doesn't depend on where the
+	// UUID's fixed version/variant nibbles happen to land. This code is
+	// both the string a human types into the dashboard and the bearer
+	// value Poll accepts unauthenticated, so it carries more weight than
+	// an ordinary display id: the original 8 hex chars (32 bits) made a
+	// determined brute-force attempt merely impractical rather than
+	// infeasible. Still short enough to read off a screen and type by
+	// hand -- this intentionally widens the single-code design (see
+	// Poll's Confirmed branch for the other half of this hardening pass)
+	// rather than splitting into a separate short user code and long
+	// device secret, which would need coordinated changes across the
+	// mod, the dashboard, and this handler for a tool that is
+	// localhost-only in Phase 1.
+	return strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 }
 
 func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +101,22 @@ func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{"status": "pending"})
+	// Same expiry re-check as the Pending case above, and load-bearing for
+	// the same reason: ConfirmDeviceLink only enforces expires_at at the
+	// moment of confirmation, not afterward, and this handler is the only
+	// other place that ever reads it. Without this, a Confirmed code stays
+	// a live, unauthenticated, indefinitely-claimable bearer credential for
+	// a full adapter token forever -- the real mod's poll loop claims it
+	// within 3 seconds of confirmation in the normal flow, so this only
+	// matters for a code confirmed but never actually claimed by its own
+	// mod (an unusual but real path -- e.g. the player closed the game
+	// between confirming on the dashboard and the mod's poll landing), or
+	// one an attacker is holding onto rather than racing to claim
+	// immediately. link.ExpiresAt is the same 10-minute window set at
+	// Start and never extended, so this closes the code's whole lifetime,
+	// not just the Pending half of it.
+	case link.Status == "Confirmed" && time.Now().UTC().After(link.ExpiresAt):
+		http.Error(w, "code already used or expired", http.StatusGone)
 	case link.Status == "Confirmed":
 		raw, hash, err := auth.GenerateAdapterToken()
 		if err != nil {
