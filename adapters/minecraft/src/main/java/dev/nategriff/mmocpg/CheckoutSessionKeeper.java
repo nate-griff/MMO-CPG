@@ -213,14 +213,21 @@ public class CheckoutSessionKeeper {
      *
      * <h2>Why this blocks the caller, and why only for so long</h2>
      *
-     * <p>{@code DISCONNECT} fires on the render thread, and the obvious
-     * alternative — dispatch the reconcile to a background thread and return
-     * immediately — is wrong for the case that matters most. Leaving a world
-     * usually returns the player to the title screen, where a background thread
-     * would have all the time it needs; but closing the game window from in-game
-     * disconnects and then tears the JVM down directly behind it, and a daemon
-     * thread mid-request there is simply killed. Fire-and-forget would therefore
-     * miss exactly the players least likely to come back and fix it by hand.
+     * <p>{@code DISCONNECT} fires on whichever thread wins Fabric's
+     * {@code AbstractNetworkAddon} CAS gate — either a Netty event-loop thread
+     * (the common case for a normal quit, since {@code Connection.disconnect}
+     * closes the channel synchronously before the render-thread copy of the
+     * hook would run) or the render thread itself, never both. Neither is a
+     * thread this mod can afford to leave hanging: both are daemon threads
+     * Minecraft itself depends on to keep tearing the connection down, and the
+     * obvious alternative — dispatch the reconcile to a background thread and
+     * return immediately — is wrong for the case that matters most regardless
+     * of which one fires. Leaving a world usually returns the player to the
+     * title screen, where a background thread would have all the time it
+     * needs; but closing the game window from in-game disconnects and then
+     * tears the JVM down directly behind it, and a daemon thread mid-request
+     * there is simply killed. Fire-and-forget would therefore miss exactly the
+     * players least likely to come back and fix it by hand.
      *
      * <p>So the work is waited on — but through a {@code Future} with an explicit
      * budget rather than inline, because the wait has to be bounded. The failure
