@@ -57,6 +57,15 @@ class ShopTabTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        // ShopTab's in-flight tracking and status line are process-wide static
+        // state now (see the class javadoc's third stale-widget case: a fresh
+        // ShopTab must still see a request dispatched by an earlier, since-
+        // discarded instance). Without this reset, a test that dispatches a
+        // trade and never drains it — sellDisablesTheRowAndReturnsBeforeTheVaultIsCalled,
+        // by design — would leave "sell:Coal" permanently in-flight for every
+        // later test in this class, since JUnit gives each test method its own
+        // ShopTabTest instance but not its own JVM-wide statics.
+        ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();
@@ -243,6 +252,39 @@ class ShopTabTest {
         // ...and the row is armed again once the first one has landed.
         tab.buy(client, COAL, button);
         assertEquals(1, background.pendingCount());
+    }
+
+    /**
+     * The bug a first version of this fix had: {@code VaultScreen} builds a
+     * fresh tab list — a fresh {@code ShopTab} among them — every time the
+     * vault screen opens, so closing the screen mid-trade and reopening used
+     * to hand the player a {@code ShopTab} with an empty, per-instance
+     * {@code inFlight} set that knew nothing about the request the old
+     * instance had already dispatched. A click there would fire a second,
+     * fully independent request for a trade the vault has no idempotency key
+     * to deduplicate. This asserts the fix: a brand-new instance, standing in
+     * for "the screen was closed and reopened," must still see the first
+     * instance's outstanding request and refuse to dispatch a duplicate.
+     */
+    @Test
+    void secondInstanceSeesAnInFlightTradeStartedByAnEarlierInstance() {
+        AtomicInteger hits = acceptAt("/api/shop/minecraft/buy");
+        Button firstButton = tradeButton();
+        Button secondButton = tradeButton();
+
+        tab.buy(client, COAL, firstButton);
+
+        ShopTab reopened = new ShopTab(background, renderThread);
+        reopened.buy(client, COAL, secondButton);
+
+        assertEquals(1, background.pendingCount(),
+            "a fresh ShopTab must not dispatch a second request for a key already in flight");
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(1, hits.get(), "only one buy should ever have reached the vault");
+        assertTrue(firstButton.active, "the original request's button must still be re-enabled on completion");
     }
 
     /**

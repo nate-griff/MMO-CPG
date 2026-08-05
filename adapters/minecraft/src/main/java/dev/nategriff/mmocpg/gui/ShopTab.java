@@ -105,6 +105,28 @@ import java.util.concurrent.Executors;
  *       later re-enables through the refreshed map, or the callback already ran
  *       and the rebuild sees a clean set.</li>
  * </ul>
+ *
+ * <p>There is a third case the original version of this fix missed: the
+ * {@code ShopTab} instance itself does not survive a screen close and
+ * reopen. {@code VaultScreen}'s constructor builds a fresh tab list every
+ * time the vault screen opens (keybind or {@code /vault}), so pressing
+ * Escape mid-trade and reopening hands the player a brand-new
+ * {@code ShopTab} whose row for that key would otherwise be freshly built
+ * and enabled — a click there would dispatch a second, fully independent
+ * request for a trade the vault has no idempotency key to deduplicate, i.e.
+ * a real double-buy or double-sell. An instance field cannot prevent this,
+ * because the request that is still running belongs to an instance that no
+ * longer exists as far as the new screen is concerned. {@link #inFlight},
+ * {@link #tradeButtons}, {@link #statusMessage} and {@link #statusIsError}
+ * are therefore all {@code static} rather than per-instance: since only one
+ * {@code VaultScreen} is ever open at a time, "the current row state for
+ * this trade key" and "the current status line" are process-wide concepts,
+ * not per-{@code ShopTab} ones, and staying static is what lets a request
+ * dispatched by one instance still be found and reconciled by whichever
+ * instance is live when it completes. This does not change which thread
+ * touches them — every read and write is still render-thread-only, exactly
+ * as before; only the object that owns the fields changed, not the
+ * threading discipline around them.
  */
 public class ShopTab implements VaultTab {
     private static final int ROW_START_Y = 50;
@@ -164,23 +186,34 @@ public class ShopTab implements VaultTab {
     }
 
     private List<VaultApiClient.ShopListing> listings = List.of();
-    private String statusMessage = "";
-    private boolean statusIsError;
+
+    /**
+     * Shared process-wide, not per-instance — see the class javadoc's third
+     * stale-widget case (screen close + reopen) for why. Both fields are
+     * touched only from the render thread, same as every other field this
+     * class exposes, so staticness does not introduce a cross-thread
+     * concern; it only changes which object owns them.
+     */
+    private static String statusMessage = "";
+    private static boolean statusIsError;
 
     /**
      * Keys ({@code sell:<subcategory>} / {@code buy:<subcategory>}) whose vault
-     * call has been dispatched and not yet come back. Survives {@link #build} on
-     * purpose — see the class javadoc's second stale-widget case.
+     * call has been dispatched and not yet come back. Survives {@link #build}
+     * <em>and</em> a screen close/reopen on purpose — see the class javadoc's
+     * stale-widget cases, in particular the third one.
      */
-    private final Set<String> inFlight = new HashSet<>();
+    private static final Set<String> inFlight = new HashSet<>();
 
     /**
      * The <em>current</em> button for each key, replaced wholesale by every
-     * {@link #build}. A completion callback re-enables through this rather than
-     * through the button it captured, so that a rebuild mid-flight does not
-     * leave the row's visible button disabled forever.
+     * {@link #build} — including a fresh {@code ShopTab}'s first {@code build()}
+     * after a screen reopen. A completion callback re-enables through this
+     * rather than through the button it captured, so that a rebuild (or a
+     * reopen) mid-flight does not leave a row's visible button disabled
+     * forever.
      */
-    private final Map<String, Button> tradeButtons = new HashMap<>();
+    private static final Map<String, Button> tradeButtons = new HashMap<>();
 
     private final Executor tradeExecutor;
     private final Executor renderThreadExecutor;
@@ -389,9 +422,24 @@ public class ShopTab implements VaultTab {
         setStatus(message, isError);
     }
 
-    private void setStatus(String message, boolean isError) {
-        this.statusMessage = message;
-        this.statusIsError = isError;
+    private static void setStatus(String message, boolean isError) {
+        statusMessage = message;
+        statusIsError = isError;
+    }
+
+    /**
+     * Test-only reset of the shared static state described in the class
+     * javadoc's third stale-widget case. Production code never needs this —
+     * the process only ever runs one {@code ShopTab} lineage — but a test
+     * suite that constructs a fresh {@code ShopTab} per method would otherwise
+     * see state leak across tests, since the fields it would naturally expect
+     * to be reinitialised now belong to the class, not the instance.
+     */
+    static void resetSharedStateForTests() {
+        inFlight.clear();
+        tradeButtons.clear();
+        statusMessage = "";
+        statusIsError = false;
     }
 
     /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
