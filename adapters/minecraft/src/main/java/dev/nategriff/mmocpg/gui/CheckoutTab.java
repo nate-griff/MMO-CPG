@@ -256,14 +256,17 @@ public class CheckoutTab implements VaultTab {
      * {@link #build} and lands on "No active checkout" instead of a fresh Claim
      * button.
      *
-     * <p>The button is still disabled afterwards, because the reconcile is the
-     * <em>last</em> thing to happen and can itself fail over the network. The
-     * {@code give} packets cannot be un-sent — {@code sendCommand} enqueues and
-     * returns without waiting for the server to execute — so a second click after
-     * a failed reconcile would duplicate items against a session that is still
-     * open. Disabling on {@code sent > 0} regardless of the reconcile's outcome is
-     * the only option that never re-sends; the failure is surfaced in the status
-     * line instead.
+     * <p>The button is always disabled afterwards, whether or not anything was
+     * actually sent and regardless of the reconcile's outcome. A close is
+     * attempted unconditionally, including when every item was skipped (an empty
+     * report still closes the session and frees its items back to {@code Stored}
+     * — see {@link #closeSession}), and the reconcile is the <em>last</em> thing
+     * to happen and can itself fail over the network. The {@code give} packets
+     * cannot be un-sent — {@code sendCommand} enqueues and returns without
+     * waiting for the server to execute — so a second click after a failed
+     * reconcile would duplicate items against a session that is still open.
+     * Disabling unconditionally is the only option that never re-sends; the
+     * failure is surfaced in the status line instead.
      */
     private void claim(Button button) {
         LocalPlayer player = Minecraft.getInstance().player;
@@ -313,17 +316,26 @@ public class CheckoutTab implements VaultTab {
                 .append(" skipped (unknown item id — this game may not have that item).");
         }
 
-        if (sent > 0) {
-            boolean closed = closeSession(claimedStates, status);
-            button.active = false;
-            button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
-        }
+        // Always attempt to close the session, even when sent == 0 (every item was
+        // skipped): an all-skipped claim still leaves the session Active with the
+        // same sweeper-Locks-everything exposure as a normal claim would, and an
+        // empty claimedStates list is not a no-op here — the vault's Reconcile
+        // handler treats "reported nothing" as "return everything in the session
+        // to Stored, then close it," which is exactly the right outcome when
+        // nothing was actually given to the player.
+        boolean closed = closeSession(claimedStates, status);
+        button.active = false;
+        button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
         statusMessage = status.toString();
     }
 
     /**
      * Reports every claimed item as consumed and closes the session, appending a
-     * warning to {@code status} if that fails.
+     * warning to {@code status} if that fails. {@code claimedStates} may
+     * legitimately be empty (nothing in the session resolved to a real item) —
+     * this still calls {@code reconcile} with an empty list rather than skipping
+     * the call, since an empty report is how the vault is told "close this
+     * session, return everything in it to Stored."
      *
      * <p>Nothing here rethrows. By the time this runs the {@code give} packets are
      * already on the wire and cannot be recalled, so a thrown exception would
@@ -336,7 +348,7 @@ public class CheckoutTab implements VaultTab {
      * @return whether the session was successfully closed out
      */
     private boolean closeSession(List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status) {
-        if (claimedStates.isEmpty() || sessionDetail == null || sessionDetail.id() == null) {
+        if (sessionDetail == null || sessionDetail.id() == null) {
             return false;
         }
         try {
