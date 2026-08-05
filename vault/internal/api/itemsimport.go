@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -65,7 +66,13 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 
 		canonicalItem, rejection, err := h.importOne(ctx, playerID, req.GameID, item, mapping)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			// Global Constraint #4: fixed client-facing message, real error
+			// logged server-side only -- importOne's errors wrap internal
+			// detail (mint failures, driver errors) that shouldn't reach the
+			// client, matching every other handler's error-handling
+			// convention in this package.
+			log.Printf("import item for player %s: %v", playerID, err)
+			http.Error(w, "failed to import item", http.StatusInternalServerError)
 			return
 		}
 		if rejection != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -190,6 +191,18 @@ type sessionItemResponse struct {
 // loadSessionItems resolves each checked-out item back to the native item the
 // adapter should spawn, via the reverse lookup on
 // (game, category, subcategory, material).
+//
+// A ReverseLookup miss is skipped rather than failing the whole call: the
+// catalog mapping for one item's shape can go missing after the item was
+// checked out (an admin edits game_item_mappings via AdminCatalogHandler's
+// Replace, which deletes and re-inserts every mapping for a game), and there
+// is no reason one unmapped item should make an otherwise-claimable session
+// unreachable through the API. GetCanonicalItemByID and CanonicalItemFromDB
+// failures still abort the whole call -- those mean the item row itself is
+// missing or its stored JSON is malformed, which is a real integrity problem
+// rather than an ordinary "this game's catalog doesn't cover this item"
+// mismatch, and papering over it here would hide a bug instead of a known
+// operational gap.
 func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.CheckoutSession) ([]sessionItemResponse, error) {
 	itemIDs, err := parseSessionItemIDs(session)
 	if err != nil {
@@ -207,7 +220,9 @@ func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.Check
 		}
 		mapping, err := catalog.ReverseLookup(ctx, h.Queries, session.GameID, item.Category, item.Subcategory, item.Material)
 		if err != nil {
-			return nil, err
+			log.Printf("session %s: no catalog mapping for item %s (%s/%s/%s), omitting from response: %v",
+				session.ID, item.ID, item.Category, item.Subcategory, item.Material, err)
+			continue
 		}
 		results = append(results, sessionItemResponse{Item: item, NativeItemID: mapping.NativeItemID, DurabilityFraction: item.Stats.Durability})
 	}

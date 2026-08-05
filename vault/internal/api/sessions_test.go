@@ -271,6 +271,56 @@ func TestCreateSessionChecksOutItems(t *testing.T) {
 	}
 }
 
+// insertStoredUnmappedSword is insertStoredDiamondSword's mirror with a
+// material ("Unobtainium") that does not appear in any of the seeded Sword
+// catalog mappings. Eligibility only checks category and tier (see
+// evaluateEligibility), so this item checks out into a session exactly like
+// a real one; it is the later reverse lookup on (game, category,
+// subcategory, material) in loadSessionItems that has nothing to match,
+// simulating an admin having edited game_item_mappings out from under an
+// already-checked-out item.
+const insertStoredUnmappedSword = `INSERT INTO canonical_items
+	(id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+	VALUES (?, ?, 'Weapon', 'Sword', 7, 'Unobtainium', '{}', 'minecraft', 'minecraft:unobtainium_sword', '[]', 'Stored')`
+
+// TestGetSessionOmitsUnmappedItemButReturnsTheRest guards loadSessionItems'
+// per-item degrade-gracefully behavior: one item with no catalog mapping
+// used to fail the whole GET with a 500, making an otherwise-claimable
+// session unreachable through the API for every item in it, not just the
+// unresolvable one.
+func TestGetSessionOmitsUnmappedItemButReturnsTheRest(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-mapped", player.ID); err != nil {
+		t.Fatalf("seeding mapped item: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredUnmappedSword, "item-unmapped", player.ID); err != nil {
+		t.Fatalf("seeding unmapped item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-mapped", "item-unmapped")
+
+	getReq := httptest.NewRequest(http.MethodGet, "/api/sessions/"+sessionID, nil)
+	getReq.AddCookie(cookie)
+	getRec := httptest.NewRecorder()
+	router.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 despite one unmapped item, got %d: %s", getRec.Code, getRec.Body.String())
+	}
+
+	var session struct {
+		Items []struct {
+			NativeItemID string `json:"nativeItemId"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &session); err != nil {
+		t.Fatalf("decoding session %q: %v", getRec.Body.String(), err)
+	}
+	if len(session.Items) != 1 || session.Items[0].NativeItemID != "minecraft:diamond_sword" {
+		t.Fatalf("expected exactly the mapped item, got %+v", session.Items)
+	}
+}
+
 // TestCreateSessionRejectsItemsNotOwnedByCaller is the core anti-dupe guard:
 // itemIds arrive from the client, so ownership is re-checked server-side and a
 // foreign item must neither be checked out nor leak into a session.
