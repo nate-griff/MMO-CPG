@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -76,6 +77,131 @@ class VaultApiClientTest {
         assertEquals(1, result.imported().size());
         assertEquals("Sword", result.imported().get(0).subcategory());
         assertTrue(result.rejected().isEmpty());
+    }
+
+    /**
+     * The literal body the Go {@code SessionsHandler.Get} writes, not a
+     * convenient approximation of it.
+     *
+     * <p>This shape has already produced one Critical bug: the tab originally read
+     * items off {@code GET /api/players/me/sessions/active}, whose handler writes
+     * only {@code {id, gameId, status}}, so Gson left {@code items()} null and the
+     * whole claim path was unreachable. The two structural traps are that
+     * {@code nativeItemId} and {@code durabilityFraction} sit on the *entry*
+     * (Go's {@code sessionItemResponse}) while everything else sits one level down
+     * under {@code item} (Go's {@code models.CanonicalItem}), and that
+     * {@code durabilityFraction}/{@code material} are {@code omitempty} — a
+     * shop-bought item genuinely arrives without them.
+     */
+    @Test
+    void getSessionParsesNestedItemEnvelope() throws IOException, InterruptedException {
+        respondJson("/api/sessions/session-1", """
+            {
+              "id": "session-1",
+              "gameId": "minecraft",
+              "status": "Active",
+              "items": [
+                {
+                  "item": {
+                    "id": "item-1",
+                    "ownerId": "player-1",
+                    "category": "Weapon",
+                    "subcategory": "Sword",
+                    "tier": 10,
+                    "material": "Diamond",
+                    "stats": {"power": 7, "durability": 0.5},
+                    "quantity": 1,
+                    "originGame": "minecraft",
+                    "originItemId": "minecraft:diamond_sword",
+                    "tags": ["enchant:sharpness:5", "enchant:unbreaking:3"],
+                    "vaultState": "CheckedOut"
+                  },
+                  "nativeItemId": "minecraft:diamond_sword",
+                  "durabilityFraction": 0.5
+                },
+                {
+                  "item": {
+                    "id": "item-2",
+                    "ownerId": "player-1",
+                    "category": "Resource",
+                    "subcategory": "Coal",
+                    "tier": 1,
+                    "stats": {},
+                    "quantity": 32,
+                    "originGame": "shop",
+                    "originItemId": "shop:Coal",
+                    "tags": [],
+                    "vaultState": "CheckedOut"
+                  },
+                  "nativeItemId": "minecraft:coal"
+                }
+              ]
+            }
+            """);
+
+        VaultApiClient.SessionResponse resp = client.getSession("session-1");
+
+        assertEquals("session-1", resp.id());
+        assertEquals("minecraft", resp.gameId());
+        assertEquals("Active", resp.status());
+        assertEquals(2, resp.items().size());
+
+        VaultApiClient.SessionItem sword = resp.items().get(0);
+        assertEquals("minecraft:diamond_sword", sword.nativeItemId());
+        assertEquals(0.5, sword.durabilityFraction());
+        assertEquals(List.of("enchant:sharpness:5", "enchant:unbreaking:3"), sword.item().tags());
+        assertEquals("item-1", sword.item().id());
+        assertEquals("Sword", sword.item().subcategory());
+        assertEquals("Diamond", sword.item().material());
+        assertEquals(1, sword.item().quantity());
+        assertEquals("CheckedOut", sword.item().vaultState());
+
+        // The shop-bought stack: `material` and `durabilityFraction` are both
+        // omitempty on the Go side, so both must survive as null rather than
+        // throwing or defaulting to something buildGiveCommand would act on.
+        VaultApiClient.SessionItem coal = resp.items().get(1);
+        assertEquals("minecraft:coal", coal.nativeItemId());
+        assertNull(coal.durabilityFraction());
+        assertNull(coal.item().material());
+        assertEquals(32, coal.item().quantity());
+        assertTrue(coal.item().tags().isEmpty());
+    }
+
+    /**
+     * The counterpart trap: the active-session lookup deliberately carries no
+     * items, so anything reading {@code items()} off it sees null. That is why
+     * {@code CheckoutTab.build} makes two calls.
+     */
+    @Test
+    void getActiveSessionParsesIdWithoutItems() throws IOException, InterruptedException {
+        respondJson("/api/players/me/sessions/active",
+            "{\"id\":\"session-1\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+
+        VaultApiClient.SessionResponse resp = client.getActiveSession("minecraft");
+
+        assertEquals("session-1", resp.id());
+        assertEquals("minecraft", resp.gameId());
+        assertEquals("Active", resp.status());
+        assertNull(resp.items());
+    }
+
+    @Test
+    void reconcileSendsItemStatesWithZeroQuantity() throws IOException, InterruptedException {
+        StringBuilder captured = new StringBuilder();
+        server.createContext("/api/sessions/session-1/reconcile", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            assertEquals("Bearer test-token", exchange.getRequestHeaders().getFirst("Authorization"));
+            captured.append(new String(exchange.getRequestBody().readAllBytes()));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+
+        client.reconcile("session-1", List.of(new VaultApiClient.LiveItemState("item-1", null, 0L)));
+
+        assertTrue(captured.toString().contains("\"itemId\":\"item-1\""));
+        // 0, not omitted: the vault reads `quantity <= 0` as Consumed, and an
+        // omitted quantity means "unchanged" instead.
+        assertTrue(captured.toString().contains("\"quantity\":0"));
     }
 
     @Test

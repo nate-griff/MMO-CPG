@@ -91,6 +91,28 @@ import java.util.Optional;
  * accepts the assembled string end to end; every individual piece of the grammar
  * above is read from 26.2's own parser, but the concatenation is not exercised until
  * the manual checkpoint.
+ *
+ * <h2>Why the claim closes the vault session out</h2>
+ *
+ * <p>{@link #claim} finishes by calling {@code POST /api/sessions/{id}/reconcile}
+ * with {@code quantity: 0} for every item it actually sent a {@code give} for.
+ * That is not bookkeeping politeness — without it the round trip does not close:
+ * the vault's abandon sweeper ({@code reconcile.SweepAbandonedSessions}, started
+ * from {@code cmd/vault/main.go} on a 60s tick with a 5 minute timeout) flips any
+ * session that has neither heartbeated nor reconciled to {@code Abandoned} and
+ * puts every item it holds into {@code Locked}, a state Phase 1 ships no recovery
+ * tooling for. A claim that never reconciled would therefore leave the player's
+ * items looking fine in-game and permanently bricked in the vault about five
+ * minutes later.
+ *
+ * <p>{@code quantity: 0} is read by the vault's {@code Reconcile} handler as
+ * {@code Consumed} — the item leaves the vault for good — and that is the honest
+ * model for Phase 1: this mod does not track a claimed item afterwards, so a claim
+ * <em>is</em> the item permanently leaving the vault, and it comes back only through
+ * a fresh Import. Items deliberately skipped (an id this game cannot honour) are
+ * left out of the reported list on purpose: {@code Reconcile} returns every session
+ * item it was <em>not</em> told about to {@code Stored}, which is exactly right for
+ * something that never reached the player.
  */
 public class CheckoutTab implements VaultTab {
     private static final int BUTTON_WIDTH = 200;
@@ -224,17 +246,24 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * Sends one {@code give} per session item.
+     * Sends one {@code give} per session item, then closes the vault session out
+     * with a reconcile — see this class's javadoc for why the reconcile is
+     * load-bearing rather than tidy-up.
      *
-     * <p>The button is disabled afterwards for the same reason {@link ImportTab}
-     * disables its own: nothing here consumes the session. Phase 1 has no
-     * reconcile-on-claim step, so the session stays open server-side and a second
-     * click would hand the player a second copy of everything — a straight
-     * duplication. Disabling is also the only honest option because the sends are
-     * fire-and-forget: {@code sendCommand} enqueues a packet and returns without
-     * waiting for the server to execute it, so there is nothing to re-check
-     * against. Switching tabs away and back re-runs {@link #build} and hands back
-     * a fresh, enabled button.
+     * <p>The reconcile is also what makes re-claiming structurally impossible
+     * rather than merely discouraged: once the session is {@code Reconciled}, the
+     * vault's {@code Active} lookup 404s, so switching tabs away and back re-runs
+     * {@link #build} and lands on "No active checkout" instead of a fresh Claim
+     * button.
+     *
+     * <p>The button is still disabled afterwards, because the reconcile is the
+     * <em>last</em> thing to happen and can itself fail over the network. The
+     * {@code give} packets cannot be un-sent — {@code sendCommand} enqueues and
+     * returns without waiting for the server to execute — so a second click after
+     * a failed reconcile would duplicate items against a session that is still
+     * open. Disabling on {@code sent > 0} regardless of the reconcile's outcome is
+     * the only option that never re-sends; the failure is surfaced in the status
+     * line instead.
      */
     private void claim(Button button) {
         LocalPlayer player = Minecraft.getInstance().player;
@@ -256,11 +285,21 @@ public class CheckoutTab implements VaultTab {
         Registry<Enchantment> enchantmentRegistry = player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
 
         int sent = 0;
+        List<VaultApiClient.LiveItemState> claimedStates = new ArrayList<>();
         for (VaultApiClient.SessionItem sessionItem : items) {
             String command = buildGiveCommand(sessionItem, enchantmentRegistry);
-            if (command != null) {
-                player.connection.sendCommand(command);
-                sent++;
+            if (command == null) {
+                continue;
+            }
+            player.connection.sendCommand(command);
+            sent++;
+            // The reported state is keyed by the *canonical* item id, not the
+            // native one. A row with no canonical id cannot be reported at all,
+            // so it is simply left out and the vault returns it to Stored — the
+            // only available outcome, and unreachable in practice since the Go
+            // handler always writes an id.
+            if (sessionItem.item() != null && sessionItem.item().id() != null) {
+                claimedStates.add(new VaultApiClient.LiveItemState(sessionItem.item().id(), null, 0L));
             }
         }
 
@@ -273,11 +312,45 @@ public class CheckoutTab implements VaultTab {
             status.append(' ').append(skipped)
                 .append(" skipped (unknown item id — this game may not have that item).");
         }
-        statusMessage = status.toString();
 
         if (sent > 0) {
+            boolean closed = closeSession(claimedStates, status);
             button.active = false;
-            button.setMessage(Component.literal("Claim sent — reopen this tab to claim again"));
+            button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
+        }
+        statusMessage = status.toString();
+    }
+
+    /**
+     * Reports every claimed item as consumed and closes the session, appending a
+     * warning to {@code status} if that fails.
+     *
+     * <p>Nothing here rethrows. By the time this runs the {@code give} packets are
+     * already on the wire and cannot be recalled, so a thrown exception would
+     * abort the button handler mid-way — leaving the button enabled and armed to
+     * duplicate — while changing nothing about what the player already received.
+     * A failed reconcile leaves the session Active, which means the abandon
+     * sweeper will eventually Lock its items; that is bad, but it is strictly
+     * better than duplicating them, and the player is told it happened.
+     *
+     * @return whether the session was successfully closed out
+     */
+    private boolean closeSession(List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status) {
+        if (claimedStates.isEmpty() || sessionDetail == null || sessionDetail.id() == null) {
+            return false;
+        }
+        try {
+            screen.client().reconcile(sessionDetail.id(), claimedStates);
+            return true;
+        } catch (InterruptedException e) {
+            // Re-assert rather than swallow, matching build() — whatever owns this
+            // thread's interruption policy still needs to see it.
+            Thread.currentThread().interrupt();
+            status.append(" (warning: failed to close vault session — interrupted)");
+            return false;
+        } catch (Exception e) {
+            status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
+            return false;
         }
     }
 
@@ -293,13 +366,20 @@ public class CheckoutTab implements VaultTab {
      * per-item-type property, so it does not reintroduce the client-only-mutation
      * bug this class's javadoc describes.
      *
+     * <p>Package-private rather than {@code private}, along with the three helpers
+     * below, so {@code CheckoutTabTest} in this package can assert the assembled
+     * string directly. This is the one piece of logic on the mod side whose
+     * correctness is entirely load-bearing and entirely unverifiable without a
+     * live server, so it gets the same testability concession
+     * {@link VaultScreen#addRenderableWidget} gets for framework access.
+     *
      * @param enchantmentRegistry threaded in from {@link #claim} rather than read
      *                            from a static, because enchantments live in a
      *                            dynamic registry the client only learns from the
      *                            server it is connected to — see
      *                            {@link #enchantmentsOverride}
      */
-    private static String buildGiveCommand(
+    static String buildGiveCommand(
         VaultApiClient.SessionItem sessionItem,
         Registry<Enchantment> enchantmentRegistry
     ) {
@@ -344,7 +424,7 @@ public class CheckoutTab implements VaultTab {
      * misbehaving vault would otherwise produce a negative value that fails the
      * component parse and takes the whole command down with it.
      */
-    private static String damageOverride(ItemStack referenceStack, Double durabilityFraction) {
+    static String damageOverride(ItemStack referenceStack, Double durabilityFraction) {
         if (durabilityFraction == null || !referenceStack.isDamageableItem()) {
             return null;
         }
@@ -370,7 +450,7 @@ public class CheckoutTab implements VaultTab {
      *                            enchantments are datapack-driven and so are only
      *                            knowable from the server the player is on
      */
-    private static String enchantmentsOverride(
+    static String enchantmentsOverride(
         VaultApiClient.CanonicalItem item,
         Registry<Enchantment> enchantmentRegistry
     ) {
@@ -445,7 +525,7 @@ public class CheckoutTab implements VaultTab {
      * and give nothing, which is at least visible, whereas silently truncating
      * would hand the player fewer items than the vault says it spent.
      */
-    private static int giveCount(VaultApiClient.CanonicalItem item) {
+    static int giveCount(VaultApiClient.CanonicalItem item) {
         if (item == null) {
             return MIN_GIVE_COUNT;
         }

@@ -21,3 +21,6 @@ adapters/minecraft/build/
 adapters/minecraft/.gradle/
 adapters/minecraft/run/
 adapters/minecraft/remappedSrc/
+# CheckoutTabTest calls Bootstrap.bootStrap(), which brings up Minecraft's own
+# log4j config; it writes here from whatever directory the test JVM starts in.
+adapters/minecraft/logs/
