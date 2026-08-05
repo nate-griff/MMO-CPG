@@ -489,7 +489,7 @@ public class CheckoutTab implements VaultTab {
         if (!overrides.isEmpty()) {
             itemArgument.append('[').append(String.join(",", overrides)).append(']');
         }
-        return "give @s " + itemArgument + " " + giveCount(sessionItem.item());
+        return "minecraft:give @s " + itemArgument + " " + giveCount(sessionItem.item());
     }
 
     /**

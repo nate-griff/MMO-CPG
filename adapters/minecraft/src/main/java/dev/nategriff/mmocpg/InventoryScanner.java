@@ -134,7 +134,7 @@ public class InventoryScanner {
      */
     public static void removeImportedStack(LocalPlayer player, int slotIndex) {
         player.connection.sendCommand(
-            "item replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air"
+            "minecraft:item replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air"
         );
     }
 

@@ -142,7 +142,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:coal", null, 32, List.of()), enchantments);
 
-        assertEquals("give @s minecraft:coal 32", command);
+        assertEquals("minecraft:give @s minecraft:coal 32", command);
     }
 
     /**
@@ -155,7 +155,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:iron_sword", 0.5, 1, List.of()), enchantments);
 
-        assertEquals("give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE / 2 + "] 1", command);
+        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE / 2 + "] 1", command);
     }
 
     @Test
@@ -163,7 +163,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:iron_sword", 1.0, 1, List.of()), enchantments);
 
-        assertEquals("give @s minecraft:iron_sword[minecraft:damage=0] 1", command);
+        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=0] 1", command);
     }
 
     /** A non-damageable item has no damage component, so the fraction is dropped, not emitted as 0. */
@@ -172,7 +172,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:coal", 0.5, 1, List.of()), enchantments);
 
-        assertEquals("give @s minecraft:coal 1", command);
+        assertEquals("minecraft:give @s minecraft:coal 1", command);
     }
 
     /**
@@ -186,7 +186,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")), enchantments);
 
-        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
     }
 
     @Test
@@ -196,7 +196,7 @@ class CheckoutTabTest {
             enchantments);
 
         assertEquals(
-            "give @s minecraft:iron_sword[minecraft:damage=125,"
+            "minecraft:give @s minecraft:iron_sword[minecraft:damage=125,"
                 + "minecraft:enchantments={\"minecraft:sharpness\":5,\"minecraft:unbreaking\":3}] 1",
             command);
     }
@@ -228,7 +228,7 @@ class CheckoutTabTest {
                 List.of("enchant:not_a_real_enchantment:2", "enchant:sharpness:5")),
             enchantments);
 
-        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
     }
 
     /** {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}; 999 would fail the component parse. */
@@ -239,7 +239,7 @@ class CheckoutTabTest {
                 List.of("enchant:sharpness:999", "enchant:unbreaking:3")),
             enchantments);
 
-        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:unbreaking\":3}] 1", command);
+        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:unbreaking\":3}] 1", command);
     }
 
     /**
@@ -253,7 +253,7 @@ class CheckoutTabTest {
                 List.of("enchant::5", "enchant:sharpness:not_a_number", "enchant:sharpness", "not_an_enchant_tag")),
             enchantments);
 
-        assertEquals("give @s minecraft:diamond_sword 1", command);
+        assertEquals("minecraft:give @s minecraft:diamond_sword 1", command);
     }
 
     @Test
@@ -263,7 +263,7 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             new VaultApiClient.SessionItem(item, "minecraft:coal", null), enchantments);
 
-        assertEquals("give @s minecraft:coal 8", command);
+        assertEquals("minecraft:give @s minecraft:coal 8", command);
     }
 
     /** {@code GiveCommand} registers count as {@code integer(1)}, so 0 is not a legal count. */
@@ -283,10 +283,10 @@ class CheckoutTabTest {
      */
     @Test
     void damageIsClampedAtBothEnds() {
-        assertEquals("give @s minecraft:iron_sword[minecraft:damage=0] 1", CheckoutTab.buildGiveCommand(
+        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=0] 1", CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:iron_sword", 2.0, 1, List.of()), enchantments));
         assertEquals(
-            "give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE + "] 1",
+            "minecraft:give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE + "] 1",
             CheckoutTab.buildGiveCommand(sessionItem("minecraft:iron_sword", -1.0, 1, List.of()), enchantments));
     }
 }
