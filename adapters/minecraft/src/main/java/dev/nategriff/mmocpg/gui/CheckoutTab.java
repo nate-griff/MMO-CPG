@@ -387,8 +387,24 @@ public class CheckoutTab implements VaultTab {
      * not add a new permission requirement in practice; on a dedicated server
      * it would need a level-4 op specifically, one tier above what claiming
      * already needs.
+     *
+     * <p>Only fires in singleplayer ({@code Minecraft.isLocalServer()} —
+     * confirmed via decompiled source to track exactly "connected to our own
+     * integrated server," flipping true when it starts and false on
+     * disconnect from any world), because the reasoning above is entirely
+     * about the <em>client</em> crashing and taking an unsaved integrated
+     * server down with it. On a real dedicated/hosted server the client
+     * disconnecting has no effect on the server's own independent save
+     * schedule, so there is nothing this call protects against there — and
+     * live multiplayer testing confirmed it costs something real instead: a
+     * visible lag spike, plus a startling (if harmless) visual glitch where
+     * claimed items briefly render as both in-inventory and dropped on the
+     * ground until the save finishes. See GitHub issue #35.
      */
     private static void requestWorldSave(LocalPlayer player) {
+        if (!Minecraft.getInstance().isLocalServer()) {
+            return;
+        }
         player.connection.sendCommand("save-all flush");
     }
 
