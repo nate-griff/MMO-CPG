@@ -1,9 +1,11 @@
 package dev.nategriff.mmocpg.gui;
 
+import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -14,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.function.IntConsumer;
 
 /**
  * Buys and sells the vault's allowlisted resources.
@@ -187,6 +190,56 @@ import java.util.concurrent.Executors;
  * "not a click that does anything right now" language the row buttons already
  * use for an in-flight trade — so the other two stay the only ones a player
  * can press.
+ *
+ * <h2>Selling from inventory</h2>
+ *
+ * <p>Everything above trades vault contents. The "Sell inventory" button next
+ * to the quantity toggles does not: it walks the player's actual inventory and
+ * sells each stack outright, which is what issue #28 asked for — before it,
+ * selling something you were carrying meant importing it first and then
+ * selling the vault row it became. {@link #sellFromInventory} carries the
+ * reasoning for the loop itself (one request per stack, remove only what the
+ * vault confirmed, 400 means skip and anything else means stop). Three things
+ * about it belong here, because they are about this class rather than that
+ * method:
+ *
+ * <ul>
+ *   <li><b>It is one button, not a per-row control.</b> The rows are shop
+ *       listings; what the player is carrying is not a listing, and a "sell
+ *       mine too" button on the Coal row would still only cover the one
+ *       subcategory that row names. A single action that offers the whole
+ *       inventory to the vault and lets the vault price what it recognises is
+ *       both less UI and a better match for what the vault can actually
+ *       answer.</li>
+ *   <li><b>It ignores {@link #selectedQuantity}.</b> That field is the row
+ *       buttons' trade size. The inventory run always sells a full stack, the
+ *       same all-or-nothing-per-stack shape {@link ImportTab} uses, because
+ *       the removal it triggers empties a slot rather than decrementing it —
+ *       a partial sale would hand the vault 16 of a 64 stack and then destroy
+ *       the other 48.</li>
+ *   <li><b>Its status line and its button state are per-instance</b>, unlike
+ *       {@link #statusMessage}, {@link #inFlight} and {@link #tradeButtons}.
+ *       Those are static because a row trade is dispatched to a background
+ *       thread and its callback can land after the {@code ShopTab} that
+ *       started it is gone, so the state it reconciles has to outlive the
+ *       instance. This run has no such window: it is synchronous, so it is
+ *       over before the click handler returns and there is nothing outstanding
+ *       for a later instance to find. What it leaves behind — a disabled
+ *       button — is deliberately scoped to the current layout, since a
+ *       {@code build()} is exactly the "you have had time to notice the result"
+ *       signal that makes another run safe, and a static flag would have no
+ *       event to clear it on.</li>
+ * </ul>
+ *
+ * <p>The button shares the quantity selector's line rather than taking one of
+ * its own, so nothing below it had to move: {@link #ROW_START_Y} and
+ * {@link #rowCapacity} are untouched by this change. The placement clears the
+ * tab bar above it (bottom edge y=40, versus this line's y=42), the first
+ * listing row below it ({@link #quantitySelectorBottom} at 58, versus
+ * {@link #ROW_START_Y} at 64) and — the one that is not obvious by eye — the
+ * scrollbar gutter to its right, with 14px to spare at the 320px minimum
+ * width Minecraft's GUI scaling produces. {@code ShopTabTest} pins all three,
+ * since a collision there is only visible while playing.
  */
 public class ShopTab implements VaultTab {
     /**
@@ -215,8 +268,22 @@ public class ShopTab implements VaultTab {
     private static final int QUANTITY_BUTTON_WIDTH = 40;
     private static final int QUANTITY_BUTTON_HEIGHT = 16;
     private static final int QUANTITY_BUTTON_GAP = 4;
+
+    /**
+     * Gap between the last quantity toggle and the sell-from-inventory button,
+     * which shares that line rather than claiming one of its own — see the
+     * class javadoc's Selling from inventory section for the pixel budget this
+     * placement is checked against.
+     */
+    private static final int INVENTORY_SELL_BUTTON_GAP = 8;
+    private static final int INVENTORY_SELL_BUTTON_WIDTH = 140;
     /** Nudges the row label down to sit on the buttons' vertical centre. */
     private static final int LABEL_Y_OFFSET = 5;
+    /**
+     * Baseline-to-baseline spacing for the stacked status lines under the rows.
+     * Minecraft's font is 9px tall, so this is that plus a pixel of leading.
+     */
+    private static final int STATUS_LINE_HEIGHT = 10;
     /**
      * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
      * Game" button, whose top edge sits at {@code height - 26}. Same budget
@@ -343,6 +410,15 @@ public class ShopTab implements VaultTab {
     /** The quantity toggle buttons currently on screen, so {@link #selectQuantity} can rebuild them. */
     private final List<Button> quantityButtons = new ArrayList<>();
 
+    /**
+     * Result of the last sell-from-inventory run, reported on its own line
+     * under the rows. Plain instance fields, unlike the static
+     * {@link #statusMessage} beside them — see the class javadoc's Selling from
+     * inventory section for why this one has nothing to survive.
+     */
+    private String inventorySellStatus = "";
+    private boolean inventorySellIsError;
+
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
 
@@ -395,7 +471,70 @@ public class ShopTab implements VaultTab {
         // must not leave the view parked past the end of the list.
         scrollOffset = clampScroll(scrollOffset, listings.size(), visibleCount);
         buildQuantitySelector(screen);
+        buildInventorySellButton(screen);
         buildRows(screen);
+    }
+
+    /**
+     * The one control that trades physical inventory rather than vault
+     * contents. Added straight from {@link #build} and never rebuilt: unlike
+     * the quantity toggles and the rows, nothing about its label or bounds
+     * depends on state a scroll or a quantity change can move, and the one
+     * thing that <em>does</em> change it — being disabled after a run that
+     * removed stacks — is meant to last until the next {@code build()}.
+     */
+    private void buildInventorySellButton(VaultScreen screen) {
+        screen.addRenderableWidget(Button.builder(
+            Component.literal("Sell inventory"),
+            // Button.OnPress hands back the button that was pressed, which is
+            // how runInventorySell disables it after a run that sold something,
+            // the same way ImportTab's does.
+            this::runInventorySell
+        ).bounds(
+            inventorySellButtonLeft(),
+            QUANTITY_SELECTOR_Y,
+            INVENTORY_SELL_BUTTON_WIDTH,
+            QUANTITY_BUTTON_HEIGHT
+        ).build());
+    }
+
+    /**
+     * Left edge of the sell-from-inventory button: clear of the quantity
+     * toggles it shares a line with.
+     *
+     * <p>This and the four helpers below exist so {@code ShopTabTest} can check
+     * the placement arithmetic without a live screen — the collisions that
+     * matter here (the scrollbar gutter on the narrowest window, the first
+     * listing row) are the kind that only show up when someone is actually
+     * playing, which is exactly the kind of thing worth pinning in a test.
+     */
+    static int inventorySellButtonLeft() {
+        return quantitySelectorRight() + INVENTORY_SELL_BUTTON_GAP;
+    }
+
+    static int inventorySellButtonRight() {
+        return inventorySellButtonLeft() + INVENTORY_SELL_BUTTON_WIDTH;
+    }
+
+    /** Right edge of the last quantity toggle. */
+    static int quantitySelectorRight() {
+        return SELL_BUTTON_X
+            + QUANTITY_OPTIONS.length * (QUANTITY_BUTTON_WIDTH + QUANTITY_BUTTON_GAP)
+            - QUANTITY_BUTTON_GAP;
+    }
+
+    /** Bottom edge of the selector line, which the inventory button shares. */
+    static int quantitySelectorBottom() {
+        return QUANTITY_SELECTOR_Y + QUANTITY_BUTTON_HEIGHT;
+    }
+
+    static int rowStartY() {
+        return ROW_START_Y;
+    }
+
+    /** Left edge of the scrollbar gutter for a given screen width. */
+    static int scrollbarLeft(int screenWidth) {
+        return screenWidth - SCROLLBAR_RIGHT_MARGIN - SCROLLBAR_WIDTH;
     }
 
     /**
@@ -605,6 +744,168 @@ public class ShopTab implements VaultTab {
     }
 
     /**
+     * What one sell-from-inventory run did. {@code abortReason} is null when
+     * the run reached the end of the inventory, which is the only case where
+     * {@code skippedCount} can be read as "and that was everything else".
+     */
+    record InventorySellResult(int soldCount, int skippedCount, String abortReason) {}
+
+    /**
+     * Scans the player's inventory and hands the whole thing to
+     * {@link #sellFromInventory}. The production half of the pair: everything
+     * that needs a live game — the player, the scan, the removal command —
+     * lives here, so the loop itself stays drivable from a unit test.
+     *
+     * <p>Re-scans rather than reusing anything from {@link #build}, for the
+     * reason {@link ImportTab#runImport} spells out: a snapshot taken when the
+     * tab was opened may already be stale by the time the player clicks.
+     */
+    private void runInventorySell(Button button) {
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen == null) {
+            return;
+        }
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            // Not reachable through the in-game keybind, but VaultScreen makes
+            // no hard guarantee it was opened from a world.
+            setInventorySellStatus("No player in world — nothing to sell.", true);
+            return;
+        }
+        sellFromInventory(
+            currentScreen.client(),
+            InventoryScanner.scanForImport(player),
+            slot -> InventoryScanner.removeImportedStack(player, slot),
+            button
+        );
+    }
+
+    /**
+     * Sells each scanned stack outright, removing only the ones the vault
+     * confirms it bought.
+     *
+     * <h2>Why one request per stack</h2>
+     *
+     * <p>The same reason {@link ImportTab} sends one item at a time, in its
+     * sharper form: the answer to "did this stack sell?" decides whether to
+     * destroy a real item the player owns. A batched call would come back
+     * saying how many stacks sold without saying <em>which</em> — and an
+     * inventory routinely holds several stacks of the same item, so there
+     * would be nothing to match a refusal back to a slot. One request per
+     * stack makes the answer unambiguous by construction: a 200 refers to the
+     * one stack that was sent, and nothing else is ever removed.
+     *
+     * <p>A 400 is the vault saying this particular item is not sellable (no
+     * catalog mapping, or a subcategory the shop does not price) — an ordinary
+     * outcome for a player carrying a pickaxe, so the stack is left alone and
+     * the run moves on. Anything else means the vault itself is unhappy, and
+     * the run stops there rather than repeating the failure once per occupied
+     * inventory slot — {@code VaultApiClient}'s 3s connect timeout would
+     * otherwise be paid once per stack for a single unreachable vault, which
+     * is the freeze this whole tab was rewritten to avoid.
+     *
+     * <p>The whole stack always sells. {@link #selectedQuantity} is
+     * deliberately not consulted: it describes a vault-stored trade, and a
+     * partial sale here would leave a remainder that
+     * {@code removeImportedStack} — which empties a slot, not a count — would
+     * then destroy for free.
+     *
+     * <p>Package-private, taking already-scanned stacks and a slot remover
+     * rather than a {@code LocalPlayer}, so {@code ShopTabTest} can drive it:
+     * a {@code ScannedStack} is a record over an int and a DTO, but a player
+     * needs a running game. Same testability seam as the two-executor
+     * constructor and {@link #layoutForTests}.
+     *
+     * <p>This runs synchronously on the render thread, unlike the row trades
+     * above. It has to: {@code removeImportedStack} talks to the player's
+     * connection, which is not safe off-thread, and interleaving N sells with
+     * N removals across two threads would buy a much worse problem than the
+     * pause it avoids. {@link ImportTab} makes the same call for the same loop.
+     */
+    InventorySellResult sellFromInventory(
+        VaultApiClient client,
+        List<InventoryScanner.ScannedStack> scanned,
+        IntConsumer removeStack,
+        Button button
+    ) {
+        if (scanned.isEmpty()) {
+            setInventorySellStatus("Nothing in your inventory to sell.", false);
+            return new InventorySellResult(0, 0, null);
+        }
+
+        int soldCount = 0;
+        int skippedCount = 0;
+        String abortReason = null;
+
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            try {
+                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
+                // The vault answered 200 for this one stack and no other, so
+                // the slot it came from is unambiguously the one that was paid
+                // for. Nothing to reconcile.
+                soldCount++;
+                removeStack.accept(stack.slotIndex());
+            } catch (VaultApiClient.VaultApiException e) {
+                if (e.statusCode != 400) {
+                    abortReason = String.valueOf(e.getMessage());
+                    break;
+                }
+                // An expected refusal. The stack stays exactly where it is —
+                // never remove on anything but a confirmed sale.
+                skippedCount++;
+            } catch (InterruptedException e) {
+                // Re-assert rather than swallow, matching the rest of this
+                // package: whatever owns this thread's interruption policy
+                // still needs the flag. This is the render thread, so that
+                // matters more here than on the trade executor.
+                Thread.currentThread().interrupt();
+                abortReason = "interrupted";
+                break;
+            } catch (Exception e) {
+                abortReason = String.valueOf(e.getMessage());
+                break;
+            }
+        }
+
+        StringBuilder status = new StringBuilder()
+            .append("Sold ").append(soldCount).append(" stack(s) from your inventory, ")
+            .append(skippedCount).append(" not sellable.");
+        if (abortReason != null) {
+            status.append(" Stopped early: ").append(abortReason);
+        }
+        setInventorySellStatus(status.toString(), abortReason != null);
+
+        if (soldCount > 0) {
+            // At least one removal command went out, and per
+            // InventoryScanner.removeImportedStack that send is fire-and-
+            // forget: there is no way from here to know the server has applied
+            // it. A second click now would re-scan a client-side inventory that
+            // may still show the sold stacks and sell them again — paying the
+            // player twice for one stack before the first removal even lands.
+            // Disabling is the guard; switching tabs away and back calls
+            // build(), which hands back a fresh, enabled button.
+            button.active = false;
+            button.setMessage(Component.literal("Sold — reopen tab"));
+        }
+        return new InventorySellResult(soldCount, skippedCount, abortReason);
+    }
+
+    private void setInventorySellStatus(String message, boolean isError) {
+        inventorySellStatus = message;
+        inventorySellIsError = isError;
+    }
+
+    /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
+    String inventorySellStatus() {
+        return inventorySellStatus;
+    }
+
+    /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
+    boolean inventorySellIsError() {
+        return inventorySellIsError;
+    }
+
+    /**
      * Disables the row now, runs the vault call on {@link #tradeExecutor}, and
      * re-enables it from the render thread once the answer is in — whether that
      * answer is a success, a rejection or a transport failure. The button always
@@ -766,14 +1067,25 @@ public class ShopTab implements VaultTab {
 
         drawScrollbar(graphics, currentScreen);
 
+        // Two independent lines rather than one shared one: a row trade and an
+        // inventory run report on different things, and the run is long enough
+        // that overwriting a trade's result partway through it would read as
+        // the trade having been undone.
+        int statusY = y + LABEL_Y_OFFSET;
         if (!statusMessage.isEmpty()) {
             graphics.text(currentScreen.font(), Component.literal(statusMessage),
-                SELL_BUTTON_X, y + LABEL_Y_OFFSET, statusIsError ? COLOR_ERROR : COLOR_SUCCESS);
+                SELL_BUTTON_X, statusY, statusIsError ? COLOR_ERROR : COLOR_SUCCESS);
+            statusY += STATUS_LINE_HEIGHT;
         } else if (listings.isEmpty()) {
             // An empty tab is indistinguishable from a broken one during the
             // manual checkpoint, so say which this is.
             graphics.text(currentScreen.font(), Component.literal("The shop has no listings."),
-                SELL_BUTTON_X, y + LABEL_Y_OFFSET, COLOR_MUTED);
+                SELL_BUTTON_X, statusY, COLOR_MUTED);
+            statusY += STATUS_LINE_HEIGHT;
+        }
+        if (!inventorySellStatus.isEmpty()) {
+            graphics.text(currentScreen.font(), Component.literal(inventorySellStatus),
+                SELL_BUTTON_X, statusY, inventorySellIsError ? COLOR_ERROR : COLOR_SUCCESS);
         }
     }
 

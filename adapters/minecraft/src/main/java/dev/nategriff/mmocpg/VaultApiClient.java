@@ -157,4 +157,28 @@ public class VaultApiClient {
     public void sellShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
         request("POST", "/api/shop/" + gameId + "/sell", Map.of("subcategory", subcategory, "quantity", quantity), Void.class);
     }
+
+    /**
+     * Sells a stack the player is physically holding, without it ever having
+     * been imported. Named the way the game names it — the vault resolves the
+     * native item id to a shop subcategory itself, via the same catalog lookup
+     * the import endpoint uses, so the mod never has to know or duplicate that
+     * mapping.
+     *
+     * <p>{@code Void} rather than the balance the endpoint actually returns:
+     * the only caller ({@code ShopTab}'s inventory run) needs to know whether
+     * a given stack sold, because that is what decides whether it may destroy
+     * the physical item, and it walks a whole inventory — the intermediate
+     * balances are noise. A caller that wants the balance reads it from
+     * {@link #getWallet()} the way {@code WalletTab} does. Same shape
+     * {@link #sellShopItem} already takes, for the same reason.
+     *
+     * <p>Rejections come back as a {@link VaultApiException} with
+     * {@code statusCode == 400} (an unmapped item, or one whose subcategory
+     * the shop does not price); anything else means the vault itself is
+     * unhealthy. Callers are expected to treat those two very differently.
+     */
+    public void sellDirectItem(String gameId, String nativeItemId, long quantity) throws IOException, InterruptedException {
+        request("POST", "/api/shop/" + gameId + "/sell-direct", Map.of("nativeItemId", nativeItemId, "quantity", quantity), Void.class);
+    }
 }

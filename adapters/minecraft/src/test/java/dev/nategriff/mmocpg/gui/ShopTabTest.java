@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import com.sun.net.httpserver.HttpServer;
+import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
@@ -20,12 +21,16 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -566,5 +571,281 @@ class ShopTabTest {
         tab.selectQuantity(1);
 
         assertEquals(0, listingHits.get(), "changing the quantity must not call getShopListing");
+    }
+
+    // ---------------------------------------------------------------------
+    // Sell from inventory (issue #28's second half). Unlike the row buttons
+    // above, this walks the player's inventory and sells each stack outright,
+    // so the property under test is not "did the button come back" but "was
+    // exactly the set of stacks the vault paid for the set that got destroyed".
+    // Driven through ShopTab#sellFromInventory, the package-private seam that
+    // takes the already-scanned stacks and a slot remover rather than a
+    // LocalPlayer — a unit test can build a ScannedStack (it is a record over
+    // an int and an ImportItem) but cannot build a player.
+    // ---------------------------------------------------------------------
+
+    private static final String SELL_DIRECT_PATH = "/api/shop/minecraft/sell-direct";
+    private static final String COAL_ITEM = "minecraft:coal";
+    /** Mapped by the vault's catalog but unpriced by the shop, hence a 400. */
+    private static final String SWORD_ITEM = "minecraft:diamond_sword";
+
+    /**
+     * Request bodies the fake vault saw, in the order it saw them. Written from
+     * the {@link HttpServer}'s own dispatch thread and read from the test
+     * thread, hence the concurrent list — same reason the helpers above hand
+     * back atomics rather than plain fields.
+     */
+    private final List<String> sellDirectRequests = new CopyOnWriteArrayList<>();
+
+    /**
+     * Stands in for {@code POST /api/shop/minecraft/sell-direct}, answering
+     * each request with whatever status {@code statusFor} picks from the body.
+     * A per-request decision is the point: one run has to be able to sell some
+     * stacks and be refused others, which is the case the removal logic can
+     * actually get wrong.
+     */
+    private void sellDirectServer(Function<String, Integer> statusFor) {
+        server.createContext(SELL_DIRECT_PATH, exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            sellDirectRequests.add(body);
+            int status = statusFor.apply(body);
+            byte[] payload = (status >= 400 ? "item not sellable" : "{\"balance\":10}").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+    }
+
+    /** Sells anything whose native item id the vault prices, refuses the rest with a 400. */
+    private void sellDirectServerPricingOnly(String... sellableItemIds) {
+        List<String> sellable = List.of(sellableItemIds);
+        sellDirectServer(body -> sellable.stream().anyMatch(body::contains) ? 200 : 400);
+    }
+
+    private static InventoryScanner.ScannedStack stack(int slotIndex, String nativeItemId, long count) {
+        return new InventoryScanner.ScannedStack(slotIndex,
+            new VaultApiClient.ImportItem(nativeItemId, count, null, null, List.of()));
+    }
+
+    /** Collects the slots the run asked to have emptied, in order. */
+    private static final class RemovedSlots implements IntConsumer {
+        private final List<Integer> slots = new ArrayList<>();
+
+        @Override
+        public void accept(int slotIndex) {
+            slots.add(slotIndex);
+        }
+    }
+
+    private static Button inventorySellButton() {
+        return Button.builder(Component.literal("Sell inventory"), b -> {}).bounds(0, 0, 140, 16).build();
+    }
+
+    /**
+     * The property the whole one-request-per-stack design exists for: the vault
+     * paid for two of these three stacks, so exactly those two slots may be
+     * emptied. Removing the refused one would destroy an item nobody bought.
+     */
+    @Test
+    void sellingFromInventoryRemovesOnlyTheStacksTheVaultPaidFor() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+        Button button = inventorySellButton();
+
+        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+            stack(0, COAL_ITEM, 12),
+            stack(1, SWORD_ITEM, 1),
+            stack(7, COAL_ITEM, 30)
+        ), removed, button);
+
+        assertEquals(List.of(0, 7), removed.slots, "only the sold slots may be emptied");
+        assertEquals(2, result.soldCount());
+        assertEquals(1, result.skippedCount());
+        assertEquals(null, result.abortReason(), "a 400 is an expected refusal, not an abort");
+        assertFalse(tab.inventorySellIsError());
+        assertTrue(tab.inventorySellStatus().contains("2"), tab.inventorySellStatus());
+        assertTrue(tab.inventorySellStatus().contains("1 not sellable"), tab.inventorySellStatus());
+    }
+
+    /**
+     * A refusal on the very first stack must not end the run — a player whose
+     * first inventory slot holds a pickaxe would otherwise never sell anything.
+     */
+    @Test
+    void aRefusedStackIsSkippedRatherThanAbortingTheRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5),
+            stack(2, COAL_ITEM, 5)
+        ), removed, inventorySellButton());
+
+        assertEquals(3, sellDirectRequests.size(), "every stack must still have been offered to the vault");
+        assertEquals(List.of(1, 2), removed.slots);
+        assertEquals(2, result.soldCount());
+        assertEquals(1, result.skippedCount());
+    }
+
+    /**
+     * The other side of that rule: anything that is <em>not</em> a 400 is the
+     * vault being unwell, so the run stops rather than retrying it once per
+     * inventory slot. The already-sold stack still goes, since it really was
+     * paid for.
+     */
+    @Test
+    void aServerErrorAbortsTheRestOfTheRun() {
+        sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, SWORD_ITEM, 1),
+            stack(2, COAL_ITEM, 5)
+        ), removed, inventorySellButton());
+
+        assertEquals(2, sellDirectRequests.size(), "the run must stop at the failure, not carry on to slot 2");
+        assertEquals(List.of(0), removed.slots);
+        assertEquals(1, result.soldCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(tab.inventorySellIsError());
+        assertTrue(tab.inventorySellStatus().contains("Stopped early"), tab.inventorySellStatus());
+    }
+
+    /**
+     * A transport failure — an unreachable vault — is the same abort, and must
+     * cost one connect timeout rather than one per inventory slot. Nothing was
+     * sold, so nothing may be destroyed.
+     */
+    @Test
+    void anUnreachableVaultAbortsWithoutRemovingAnything() throws IOException {
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+        RemovedSlots removed = new RemovedSlots();
+        Button button = inventorySellButton();
+
+        ShopTab.InventorySellResult result = tab.sellFromInventory(unreachable, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, COAL_ITEM, 5)
+        ), removed, button);
+
+        assertTrue(removed.slots.isEmpty(), "an unsold stack must survive");
+        assertEquals(0, result.soldCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(tab.inventorySellIsError());
+        assertTrue(button.active, "nothing was sold, so an immediate retry is safe");
+    }
+
+    /**
+     * The double-click guard, and the one place this differs from the row
+     * buttons above. {@code InventoryScanner.removeImportedStack} sends a
+     * command and returns without waiting for the server to apply it, so a
+     * second run right afterwards could re-scan stacks that are still visible
+     * client-side and sell them a second time — real coin for one stack. Same
+     * discipline {@link ImportTab} uses: if anything sold, the button is done
+     * until the tab is rebuilt.
+     */
+    @Test
+    void aRunThatSoldSomethingDisablesTheButton() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        Button button = inventorySellButton();
+
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), button);
+
+        assertFalse(button.active, "a run that removed stacks must not be immediately repeatable");
+    }
+
+    /**
+     * ...and the converse: a run that sold nothing removed nothing, so the
+     * client's inventory view is exactly what it was and retrying costs nothing.
+     */
+    @Test
+    void aRunThatSoldNothingLeavesTheButtonEnabled() {
+        sellDirectServerPricingOnly(); // every stack refused
+        Button button = inventorySellButton();
+
+        ShopTab.InventorySellResult result =
+            tab.sellFromInventory(client, List.of(stack(0, SWORD_ITEM, 1)), new RemovedSlots(), button);
+
+        assertEquals(0, result.soldCount());
+        assertEquals(1, result.skippedCount());
+        assertTrue(button.active, "nothing was removed, so the player may retry without leaving the tab");
+    }
+
+    @Test
+    void anEmptyInventorySaysSoAndLeavesTheButtonEnabled() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        Button button = inventorySellButton();
+
+        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(), new RemovedSlots(), button);
+
+        assertEquals(0, sellDirectRequests.size());
+        assertEquals(0, result.soldCount());
+        assertTrue(button.active);
+        assertFalse(tab.inventorySellIsError());
+        assertTrue(tab.inventorySellStatus().contains("Nothing"), tab.inventorySellStatus());
+    }
+
+    /**
+     * The inventory flow always sells the whole stack, so it must ignore the
+     * x1/x16/x64 selector the row buttons read — that field describes a
+     * vault-stored trade, and applying it here would leave a partial stack the
+     * removal command then destroys anyway.
+     */
+    @Test
+    void theWholeStackIsSoldRegardlessOfTheQuantitySelector() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+
+        tab.selectQuantity(16);
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 7)), new RemovedSlots(), inventorySellButton());
+
+        assertEquals(1, sellDirectRequests.size());
+        assertTrue(sellDirectRequests.getFirst().contains("\"quantity\":7"),
+            "the call must carry the stack's own count, not the selected quantity: " + sellDirectRequests.getFirst());
+        assertEquals(16, tab.selectedQuantity(), "the row buttons' quantity must be left alone");
+    }
+
+    /**
+     * The row trades and the inventory run report into separate status lines:
+     * folding them together would let a finished inventory run silently erase
+     * the result of a trade the player just made (or vice versa), and the two
+     * are about entirely different things.
+     */
+    @Test
+    void theInventoryRunDoesNotClobberTheRowTradeStatus() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        acceptAt("/api/shop/minecraft/sell");
+
+        tab.sell(client, COAL, tradeButton());
+        background.runNext();
+        renderThread.runNext();
+        assertEquals("Sold 1 Coal.", tab.statusMessage());
+
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
+
+        assertEquals("Sold 1 Coal.", tab.statusMessage(), "the row trade's result must survive an inventory run");
+        assertFalse(tab.inventorySellStatus().isEmpty(), "and the inventory run must report separately");
+    }
+
+    /**
+     * The layout budget the new button is placed against: it shares the
+     * quantity selector's line, which sits in the gap between the tab bar
+     * (bottom edge y=40) and the first listing row, and must clear the
+     * scrollbar gutter on the narrowest window Minecraft's GUI scaling
+     * produces.
+     */
+    @Test
+    void theInventorySellButtonFitsBesideTheQuantitySelector() {
+        assertTrue(ShopTab.inventorySellButtonLeft() >= ShopTab.quantitySelectorRight(),
+            "the button must start clear of the last quantity toggle");
+        assertTrue(ShopTab.inventorySellButtonRight() <= ShopTab.scrollbarLeft(320),
+            "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+        assertTrue(ShopTab.quantitySelectorBottom() <= ShopTab.rowStartY(),
+            "the whole selector line must sit above the first listing row");
     }
 }
