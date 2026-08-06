@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -190,11 +191,34 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
 	}
-	if _, err := txQueries.CreateCanonicalItem(r.Context(), db.CreateCanonicalItemParams{
-		ID: uuid.NewString(), OwnerID: playerID, Category: listing.Category, Subcategory: listing.Subcategory,
-		Tier: 1, StatsJson: "{}", Quantity: req.Quantity, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, TagsJson: "[]",
-	}); err != nil {
-		http.Error(w, "failed to mint purchased item", http.StatusInternalServerError)
+	// Stack onto an existing shop-bought row for this subcategory if one is
+	// still Stored, rather than always minting a new row -- see
+	// GetStoredItemByOwnerAndOrigin's own comment for why matching on
+	// origin_item_id (not subcategory alone) is what makes this safe: every
+	// shop purchase of a given subcategory mints the exact same
+	// tier/material/stats/tags, so any two such rows are true duplicates,
+	// unlike an imported item of the same subcategory which is not.
+	existing, err := txQueries.GetStoredItemByOwnerAndOrigin(r.Context(), db.GetStoredItemByOwnerAndOriginParams{
+		OwnerID: playerID, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory,
+	})
+	switch {
+	case err == nil:
+		if _, err := txQueries.UpdateCanonicalItemQuantity(r.Context(), db.UpdateCanonicalItemQuantityParams{
+			ID: existing.ID, Quantity: existing.Quantity + req.Quantity,
+		}); err != nil {
+			http.Error(w, "failed to stack purchased item", http.StatusInternalServerError)
+			return
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := txQueries.CreateCanonicalItem(r.Context(), db.CreateCanonicalItemParams{
+			ID: uuid.NewString(), OwnerID: playerID, Category: listing.Category, Subcategory: listing.Subcategory,
+			Tier: 1, StatsJson: "{}", Quantity: req.Quantity, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, TagsJson: "[]",
+		}); err != nil {
+			http.Error(w, "failed to mint purchased item", http.StatusInternalServerError)
+			return
+		}
+	default:
+		http.Error(w, "failed to check for an existing stack", http.StatusInternalServerError)
 		return
 	}
 	if err := tx.Commit(); err != nil {

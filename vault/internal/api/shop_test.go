@@ -96,6 +96,86 @@ func TestBuyDebitsWalletAndMintsItem(t *testing.T) {
 	}
 }
 
+// TestBuyTwiceStacksOntoExistingRow guards the stacking fix for issue #38: a
+// player buying the same subcategory more than once used to mint a separate
+// canonical_items row per purchase, so three purchases of one diamond each
+// showed up as three "Diamond x1" rows instead of one "Diamond x3" row.
+func TestBuyTwiceStacksOntoExistingRow(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	buy := func(quantity int) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": quantity})
+		req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := buy(5); rec.Code != http.StatusOK {
+		t.Fatalf("first buy: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := buy(3); rec.Code != http.StatusOK {
+		t.Fatalf("second buy: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected a single stacked row after two buys, got %d rows: %+v", len(items), items)
+	}
+	if items[0].Subcategory != "Coal" || items[0].Quantity != 8 {
+		t.Fatalf("expected Coal x8 in one row, got %+v", items[0])
+	}
+}
+
+// TestBuyDoesNotStackOntoImportedItemOfSameSubcategory guards the other half
+// of the #38 fix: the stacking lookup must not merge a shop purchase into an
+// imported item that happens to share a subcategory but carries different
+// provenance (a different tier here, mirroring how a real Minecraft import
+// of Coal is tier 2 while a shop purchase is always tier 1) -- doing so would
+// silently misrepresent the imported row's tier for the shop-bought units
+// folded into it.
+func TestBuyDoesNotStackOntoImportedItemOfSameSubcategory(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-imported", player.ID, 10); err != nil {
+		t.Fatalf("seeding imported coal: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": 5})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected the shop purchase to stay a separate row from the imported item, got %d rows: %+v", len(items), items)
+	}
+	imported := getItem(t, queries, "item-imported")
+	if imported.Quantity != 10 {
+		t.Fatalf("imported row's quantity must be untouched, got %d", imported.Quantity)
+	}
+}
+
 // TestBuyThenClaimBackResolvesNativeItemID is the brief's explicitly-required
 // claim-back check: a shop-bought item is minted with Tier: 1, an unset
 // (NULL) Material, and OriginItemID "shop:"+subcategory — none of which are a

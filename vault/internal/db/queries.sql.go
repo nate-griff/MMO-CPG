@@ -677,6 +677,50 @@ func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopLi
 	return i, err
 }
 
+const getStoredItemByOwnerAndOrigin = `-- name: GetStoredItemByOwnerAndOrigin :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+LIMIT 1
+`
+
+type GetStoredItemByOwnerAndOriginParams struct {
+	OwnerID      string `json:"owner_id"`
+	OriginGame   string `json:"origin_game"`
+	OriginItemID string `json:"origin_item_id"`
+}
+
+// Finds an existing Stored row to stack a new shop purchase onto. Matched by
+// origin_item_id (always "shop:<subcategory>" for a shop-bought item, never
+// a real native item id an import would use) rather than subcategory alone:
+// Buy always mints with the exact same tier/material/stats/tags for a given
+// subcategory, so any two shop-bought rows for the same subcategory are
+// byte-identical and safe to merge, but an imported item of the same
+// subcategory can carry a different tier or material and must never be
+// silently folded into a shop-bought stack's quantity.
+func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStoredItemByOwnerAndOriginParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin, arg.OwnerID, arg.OriginGame, arg.OriginItemID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'

@@ -252,6 +252,19 @@ SELECT * FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1;
 
+-- name: GetStoredItemByOwnerAndOrigin :one
+-- Finds an existing Stored row to stack a new shop purchase onto. Matched by
+-- origin_item_id (always "shop:<subcategory>" for a shop-bought item, never
+-- a real native item id an import would use) rather than subcategory alone:
+-- Buy always mints with the exact same tier/material/stats/tags for a given
+-- subcategory, so any two shop-bought rows for the same subcategory are
+-- byte-identical and safe to merge, but an imported item of the same
+-- subcategory can carry a different tier or material and must never be
+-- silently folded into a shop-bought stack's quantity.
+SELECT * FROM canonical_items
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+LIMIT 1;
+
 -- name: UpdateCanonicalItemQuantity :one
 UPDATE canonical_items SET quantity = sqlc.arg(quantity) WHERE id = sqlc.arg(id) RETURNING *;
 
