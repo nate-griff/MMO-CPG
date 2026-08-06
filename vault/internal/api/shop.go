@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
+	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 	"github.com/nate-griff/MMO-CPG/vault/internal/economy"
 )
@@ -101,6 +102,106 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := txQueries.CreateWalletTransaction(r.Context(), db.CreateWalletTransactionParams{
 		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell",
+	}); err != nil {
+		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to commit sale", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]int64{"balance": newWallet.Balance})
+}
+
+// sellDirectRequest is the body of POST /api/shop/{gameId}/sell-direct. It
+// names the item the way the game does, not the way the vault does, because
+// the caller is holding a physical stack and has no canonical item to point
+// at -- the same reason importItemRequest in itemsimport.go takes a
+// nativeItemId, and the field names deliberately match its.
+type sellDirectRequest struct {
+	NativeItemID string `json:"nativeItemId"`
+	Quantity     int64  `json:"quantity"`
+}
+
+// SellDirect sells a stack straight out of the player's game inventory,
+// without it ever having been imported into the vault.
+//
+// # Why this mints nothing
+//
+// Sell above requires a Stored canonical_items row to exist and debits it. An
+// inventory item that was never imported has no such row, and the obvious
+// implementation -- mint one, then immediately sell it -- would be pure
+// overhead plus two ways to get the tier/material/stats wrong, because the
+// shop does not price on any of them: GetShopListingBySubcategory keys on
+// (game, subcategory) alone, and neither Sell nor Buy reads tier, durability
+// or enchantments to value a trade. So the whole transaction is: resolve the
+// native item id to a subcategory with the same catalog.ForwardLookup that
+// Import uses (which is what keeps the native-id -> subcategory mapping
+// server-side, where it already lives, instead of duplicating it in the mod),
+// confirm that subcategory has a listing, and credit the wallet. No
+// canonical_items row is created or touched -- TestSellDirectCreditsWalletWithoutMintingAnItem
+// asserts that directly, since a regression there would be invisible from the
+// wallet balance alone.
+//
+// # Why rejections are a plain 400
+//
+// Import answers per-item refusals inside a 200 body because it takes a batch
+// and has to say which entries survived. This takes one item, so it follows
+// this file's own convention instead: Sell and Buy reject an unsellable
+// subcategory or an insufficient quantity with http.Error(...,
+// StatusBadRequest), and so does this. That is load-bearing for the caller --
+// the mod walks the inventory one stack at a time and uses the status code to
+// decide between "this stack isn't sellable, skip it and carry on" (400) and
+// "the vault is unhappy, stop hammering it" (anything else), which is why a
+// driver failure below is a 500 rather than being folded into the 400 the way
+// Sell's single error branch folds them.
+//
+// The wallet transaction's reason is "shop_sell_direct" rather than
+// "shop_sell" so wallet history can still tell the two apart -- they debit
+// entirely different things (nothing here, a vault row there) despite paying
+// out at the same rate.
+func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
+	gameID := chi.URLParam(r, "gameId")
+	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	var req sellDirectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	mapping, err := catalog.ForwardLookup(r.Context(), txQueries, gameID, req.NativeItemID)
+	if errors.Is(err, catalog.ErrNotFound) {
+		http.Error(w, "unsupported item", http.StatusBadRequest)
+		return
+	} else if err != nil {
+		http.Error(w, "failed to look up item", http.StatusInternalServerError)
+		return
+	}
+	listing, err := txQueries.GetShopListingBySubcategory(r.Context(), db.GetShopListingBySubcategoryParams{GameID: gameID, Subcategory: mapping.Subcategory})
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "item not sellable", http.StatusBadRequest)
+		return
+	} else if err != nil {
+		http.Error(w, "failed to load shop listing", http.StatusInternalServerError)
+		return
+	}
+
+	payout := listing.SellPrice * req.Quantity
+	newWallet, err := txQueries.CreditWallet(r.Context(), db.CreditWalletParams{Amount: payout, PlayerID: playerID})
+	if err != nil {
+		http.Error(w, "failed to credit wallet", http.StatusInternalServerError)
+		return
+	}
+	if _, err := txQueries.CreateWalletTransaction(r.Context(), db.CreateWalletTransactionParams{
+		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell_direct",
 	}); err != nil {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return

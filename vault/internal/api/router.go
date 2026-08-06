@@ -68,6 +68,10 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Post("/sessions/{id}/reconcile", sessionsHandler.Reconcile)
 		r.Post("/shop/{gameId}/buy", shopHandler.Buy)
 		r.Post("/shop/{gameId}/sell", shopHandler.Sell)
+		// sell-direct sells a stack straight out of the player's game
+		// inventory, so it needs the same player identity buy/sell do --
+		// it credits that player's wallet.
+		r.Post("/shop/{gameId}/sell-direct", shopHandler.SellDirect)
 	})
 
 	if deps.StaticHandler != nil {

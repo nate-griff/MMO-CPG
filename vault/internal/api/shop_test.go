@@ -2,11 +2,13 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/alexedwards/scs/v2"
 	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 )
@@ -235,5 +237,191 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 	}
 	if mapping.NativeItemID != "minecraft:coal" {
 		t.Fatalf("expected native item id 'minecraft:coal', got %q", mapping.NativeItemID)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Sell-direct (issue #28's second half): selling straight out of the player's
+// game inventory, with no prior Import and therefore no canonical_items row to
+// debit. See SellDirect's own doc comment in shop.go for why that is sound.
+// ---------------------------------------------------------------------------
+
+// newSellDirectPlayer sets up the one fixture every sell-direct test needs: a
+// player with a wallet at zero and a session cookie. No vault capacity and no
+// canonical_items row on purpose — the whole point of the endpoint is that it
+// needs neither.
+func newSellDirectPlayer(t *testing.T, sessions *scs.SessionManager, queries *db.Queries) (db.Player, *http.Cookie) {
+	t.Helper()
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	if _, err := queries.CreateWallet(t.Context(), player.ID); err != nil {
+		t.Fatalf("CreateWallet: %v", err)
+	}
+	return player, seedSession(t, sessions, player.ID)
+}
+
+func postSellDirect(t *testing.T, router http.Handler, cookie *http.Cookie, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("marshalling request body: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/sell-direct", bytes.NewReader(raw))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// countOwnedItems reads canonical_items straight out of the DB rather than via
+// ListItemsByOwner, which filters out Consumed rows -- a bug that minted a row
+// and immediately marked it Consumed would slip past that query but not past
+// this one.
+func countOwnedItems(t *testing.T, sqlDB *sql.DB, ownerID string) int {
+	t.Helper()
+	var count int
+	if err := sqlDB.QueryRow(`SELECT COUNT(*) FROM canonical_items WHERE owner_id = ?`, ownerID).Scan(&count); err != nil {
+		t.Fatalf("counting canonical_items: %v", err)
+	}
+	return count
+}
+
+func walletBalance(t *testing.T, queries *db.Queries, playerID string) int64 {
+	t.Helper()
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), playerID)
+	if err != nil {
+		t.Fatalf("GetWalletByPlayerID: %v", err)
+	}
+	return wallet.Balance
+}
+
+// TestSellDirectCreditsWalletWithoutMintingAnItem is the core of the feature:
+// an inventory stack the player never imported still sells, priced by the same
+// flat per-subcategory listing Sell uses, and no canonical_items row is
+// created on the way through. The row count is asserted explicitly because a
+// regression there would be silent -- the wallet would still be right, and the
+// player would just start accumulating phantom vault items they never imported.
+func TestSellDirectCreditsWalletWithoutMintingAnItem(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:coal", "quantity": 8})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var result struct {
+		Balance int64 `json:"balance"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+	}
+	if result.Balance != 24 { // Coal sell_price 3 (Task 1 seed) * 8
+		t.Errorf("expected the response to report balance 24, got %d", result.Balance)
+	}
+	if got := walletBalance(t, queries, player.ID); got != 24 {
+		t.Errorf("expected wallet balance 24, got %d", got)
+	}
+	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
+		t.Errorf("selling from inventory must not mint a canonical item, found %d row(s)", got)
+	}
+
+	// The reason string is what lets wallet history tell a direct sale apart
+	// from a vault-stored one later, so it is worth pinning rather than
+	// leaving to the handler's discretion.
+	var reason string
+	if err := sqlDB.QueryRow(`SELECT reason FROM wallet_transactions WHERE player_id = ?`, player.ID).Scan(&reason); err != nil {
+		t.Fatalf("reading the wallet transaction: %v", err)
+	}
+	if reason != "shop_sell_direct" {
+		t.Errorf("expected reason %q, got %q", "shop_sell_direct", reason)
+	}
+}
+
+// TestSellDirectRejectsUnmappedNativeItemID covers the item the catalog has
+// never heard of (a modded item, or vanilla furniture nobody mapped). It must
+// be a plain 400 the way Sell/Buy reject an unsellable subcategory, not
+// Import's 200-with-a-rejection-list: the mod distinguishes "skip this stack
+// and keep going" from "abort the run" purely by status code.
+func TestSellDirectRejectsUnmappedNativeItemID(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:bedrock", "quantity": 4})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an unmapped item, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not credit the wallet, got balance %d", got)
+	}
+	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not mint anything, found %d row(s)", got)
+	}
+}
+
+// TestSellDirectRejectsMappedItemWithNoShopListing is the other rejection: the
+// catalog resolves the item fine, but its subcategory has no price. No fixture
+// is seeded for this -- the Task 1 seed data already contains the case, since
+// every Weapon/Tool/Armor mapping (minecraft:diamond_sword -> Weapon/Sword
+// here) exists in game_item_mappings while shop_listings only prices the
+// Material/BuildingBlock subcategories. That is also exactly what a real
+// inventory scan hits first: the player is holding a pickaxe.
+func TestSellDirectRejectsMappedItemWithNoShopListing(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	// Guard the premise rather than assuming it: if a later migration ever
+	// prices Swords, this test would otherwise silently stop testing anything.
+	mapping, err := catalog.ForwardLookup(t.Context(), queries, "minecraft", "minecraft:diamond_sword")
+	if err != nil {
+		t.Fatalf("expected minecraft:diamond_sword to be mapped: %v", err)
+	}
+	if _, err := queries.GetShopListingBySubcategory(t.Context(), db.GetShopListingBySubcategoryParams{
+		GameID: "minecraft", Subcategory: mapping.Subcategory,
+	}); err == nil {
+		t.Fatalf("premise broken: %q now has a shop listing, pick another unlisted subcategory", mapping.Subcategory)
+	}
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:diamond_sword", "quantity": 1})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a mapped-but-unpriced item, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not credit the wallet, got balance %d", got)
+	}
+	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not mint anything, found %d row(s)", got)
+	}
+}
+
+func TestSellDirectRejectsNonPositiveQuantity(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	for _, quantity := range []int64{0, -5} {
+		rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:coal", "quantity": quantity})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for quantity %d, got %d: %s", quantity, rec.Code, rec.Body.String())
+		}
+	}
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not credit the wallet, got balance %d", got)
+	}
+}
+
+// TestSellDirectRequiresAuthentication pins the route into the guarded group:
+// it credits a specific player's wallet, so it must sit behind
+// RequireAdapterTokenOrSession exactly as buy/sell do, not beside the public
+// listing endpoint.
+func TestSellDirectRequiresAuthentication(t *testing.T) {
+	router, _, _, _ := newTestRouter(t)
+	body, _ := json.Marshal(map[string]any{"nativeItemId": "minecraft:coal", "quantity": 1})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/sell-direct", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without a session, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
