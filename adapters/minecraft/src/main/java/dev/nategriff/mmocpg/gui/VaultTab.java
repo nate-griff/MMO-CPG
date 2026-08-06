@@ -30,4 +30,26 @@ public interface VaultTab {
      * own chrome have been extracted.
      */
     default void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {}
+
+    /**
+     * Called when the wheel turns over {@link VaultScreen} and none of the
+     * screen's own widgets consumed the event. Return {@code true} if this tab
+     * did — the screen passes that straight back to Minecraft.
+     *
+     * <p>A tab that draws its content by hand rather than as an
+     * {@code AbstractScrollArea} widget has no other way to hear about the
+     * wheel: MC 26.2 routes scrolls through
+     * {@code ContainerEventHandler.mouseScrolled}, which only offers them to the
+     * child widget under the cursor. Defaults to declining, like
+     * {@link #renderExtra} defaults to drawing nothing, so only the tabs that
+     * need it override it.
+     *
+     * <p>Parameters mirror
+     * {@code GuiEventListener.mouseScrolled(double, double, double, double)} as
+     * MC 26.2 spells it: cursor position first, then the horizontal and vertical
+     * wheel deltas.
+     */
+    default boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        return false;
+    }
 }

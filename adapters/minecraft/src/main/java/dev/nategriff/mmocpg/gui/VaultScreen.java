@@ -126,6 +126,28 @@ public class VaultScreen extends Screen {
         return super.addRenderableWidget(widget);
     }
 
+    /**
+     * Widened for the same reason as {@link #addRenderableWidget}, and used by
+     * {@code ShopTab} to take scrolled-away rows back off the screen without
+     * going through {@link #rebuildWidgets} — which would re-run {@code init()}
+     * and, with it, the tab's blocking vault fetch, once per wheel notch.
+     *
+     * <p>The focus reset is the part {@code Screen.removeWidget} does not do.
+     * {@code focused} is held by {@code AbstractContainerEventHandler}, not by
+     * the child list, so removing the focused widget would leave keyboard events
+     * routing to something no longer on screen — Enter on a discarded Shop row
+     * would still fire its trade. {@code switchTo}'s equivalent leftover is inert
+     * because {@code rebuildWidgets} clears focus for it; this path has to do it
+     * itself.
+     */
+    @Override
+    public void removeWidget(GuiEventListener widget) {
+        if (this.getFocused() == widget) {
+            this.setFocused(null);
+        }
+        super.removeWidget(widget);
+    }
+
     @Override
     protected void init() {
         int tabX = this.width / 2 - (tabs.size() * TAB_BUTTON_SPACING) / 2;
@@ -166,6 +188,25 @@ public class VaultScreen extends Screen {
         // indexOf(focused) returns -1, and re-activating it with Enter just
         // calls switchTo() for the already-active tab, which is idempotent.
         this.rebuildWidgets();
+    }
+
+    /**
+     * Offers the wheel to the active tab once the screen's own widgets have
+     * declined it.
+     *
+     * <p>{@code super} first, not last: {@code ContainerEventHandler}'s default
+     * hands the event to the widget under the cursor and reports whether that
+     * widget consumed it. No tab adds a scroll-aware widget today — a
+     * {@code Button} declines — so this always falls through, but a tab that
+     * later adds a real {@code AbstractScrollArea} should get the wheel while the
+     * cursor is over it rather than have the tab-level handler swallow it first.
+     */
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (super.mouseScrolled(mouseX, mouseY, scrollX, scrollY)) {
+            return true;
+        }
+        return activeTab.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override

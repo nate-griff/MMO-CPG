@@ -6,6 +6,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -127,6 +128,37 @@ import java.util.concurrent.Executors;
  * touches them — every read and write is still render-thread-only, exactly
  * as before; only the object that owns the fields changed, not the
  * threading discipline around them.
+ *
+ * <h2>Scrolling</h2>
+ *
+ * <p>Only {@link #rowCapacity} rows fit above the close button, and a shop with
+ * more listings than that used to end in "...and N more (resize to see them)" —
+ * useless advice in a fullscreen game. {@link #scrollOffset} is the index of the
+ * listing drawn on the first row, so the rows are a moving window
+ * ({@link #visibleListings}) over the listing set rather than its head, and the
+ * wheel moves it via {@link #mouseScrolled}.
+ *
+ * <p>Unlike everything above, {@code scrollOffset} is a plain instance field.
+ * The static fields are static because a trade dispatched by one {@code ShopTab}
+ * must still be reconciled by whichever instance is live when it lands; a scroll
+ * position has no such obligation, and starting back at the top of the shop
+ * after closing and reopening the screen is ordinary GUI behaviour rather than a
+ * bug. It does survive {@link #build}, so a tab switch or a window resize keeps
+ * the player's place — {@code build} re-clamps it, which is what stops a resize
+ * that shrinks the window from leaving the view scrolled past the end.
+ *
+ * <p>Moving the window rebuilds the row buttons rather than relabelling them,
+ * because a button <em>is</em> its listing here: the subcategory is baked into
+ * its press handler and into the {@link #inFlight} / {@link #tradeButtons} key
+ * it was registered under. Reusing a button for a different row would silently
+ * re-point both. {@link #buildRows} is therefore the single place rows are
+ * created, called from {@code build} and again from every scroll that changes
+ * the offset, and it re-establishes exactly the invariant {@code build} always
+ * did: {@code tradeButtons} maps each visible key to the button now showing it,
+ * and a row whose request is still outstanding comes back disabled. A row that
+ * scrolls out of view has its button removed from the screen, which is the case
+ * {@link #finishTrade}'s fallback already covers — the widget it re-enables is
+ * no longer in any render or input path.
  */
 public class ShopTab implements VaultTab {
     private static final int ROW_START_Y = 50;
@@ -150,6 +182,21 @@ public class ShopTab implements VaultTab {
     private static final int COLOR_MUTED = 0xFFAAAAAA;
     private static final int COLOR_SUCCESS = 0xFFAAFFAA;
     private static final int COLOR_ERROR = 0xFFFF5555;
+
+    /**
+     * Rows the window moves per wheel notch. One, because a row here is two
+     * clickable buttons rather than a line of text: overshooting the row you
+     * were aiming at costs a click to correct, and the lists this screen shows
+     * are tens of entries, not thousands.
+     */
+    private static final int SCROLL_ROWS_PER_NOTCH = 1;
+    private static final int SCROLLBAR_WIDTH = 4;
+    /** Gap between the scrollbar and the right edge of the screen. */
+    private static final int SCROLLBAR_RIGHT_MARGIN = 6;
+    /** Floor on the thumb so a long shop still leaves something visible to read. */
+    private static final int SCROLLBAR_MIN_THUMB = 8;
+    private static final int COLOR_SCROLL_TRACK = 0xFF202020;
+    private static final int COLOR_SCROLL_THUMB = 0xFFC6C6C6;
 
     private static final String GAME_ID = "minecraft";
     /** Phase 1 trades one unit per click; see the class javadoc on why there is no quantity field. */
@@ -225,6 +272,21 @@ public class ShopTab implements VaultTab {
      */
     private int visibleCount;
 
+    /**
+     * Index into {@link #listings} of the row drawn first. Per-instance on
+     * purpose — see the class javadoc's scrolling section for why this one does
+     * not join the static fields above.
+     */
+    private int scrollOffset;
+
+    /**
+     * The trade buttons currently on the screen, in row order, so a scroll can
+     * take them off it again. {@link #tradeButtons} cannot serve here: it is
+     * keyed by trade key, and a row that scrolls out of view has to be removed
+     * whether or not something later re-registers its key.
+     */
+    private final List<Button> rowButtons = new ArrayList<>();
+
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
 
@@ -268,14 +330,31 @@ public class ShopTab implements VaultTab {
             setStatus("Failed to load shop: " + e.getMessage(), true);
         }
 
-        // The buttons this map pointed at belong to the widget set the screen
-        // just cleared; only inFlight carries over.
+        visibleCount = Math.min(listings.size(), rowCapacity(screen.height));
+        // A re-layout that shrank the window (or a shop that came back shorter)
+        // must not leave the view parked past the end of the list.
+        scrollOffset = clampScroll(scrollOffset, listings.size(), visibleCount);
+        buildRows(screen);
+    }
+
+    /**
+     * Replaces the row buttons with the ones the current {@link #scrollOffset}
+     * calls for. Called from {@link #build} — where the removals are no-ops,
+     * since the screen cleared its widget set before calling it — and from every
+     * scroll that moves the window, where they are not.
+     */
+    private void buildRows(VaultScreen screen) {
+        for (Button stale : rowButtons) {
+            screen.removeWidget(stale);
+        }
+        rowButtons.clear();
+        // The buttons this map pointed at are no longer on the screen; only
+        // inFlight carries over.
         tradeButtons.clear();
 
-        visibleCount = Math.min(listings.size(), rowCapacity(screen));
         int y = ROW_START_Y;
-        for (int i = 0; i < visibleCount; i++) {
-            String subcategory = listings.get(i).subcategory();
+        for (VaultApiClient.ShopListing listing : visibleListings()) {
+            String subcategory = listing.subcategory();
             addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell 1", SELL_BUTTON_X, y,
                 b -> onSellPressed(subcategory, b));
             addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy 1", BUY_BUTTON_X, y,
@@ -292,17 +371,85 @@ public class ShopTab implements VaultTab {
         // must come back disabled rather than clickable again.
         button.active = !inFlight.contains(key);
         tradeButtons.put(key, button);
+        rowButtons.add(button);
         screen.addRenderableWidget(button);
     }
 
     /**
-     * Rows that fit above the close button, less one kept back for the status /
-     * "and N more" line so a full listing cannot push that text into the reserved
-     * strip.
+     * The listings the current scroll position puts on screen. The one place
+     * {@link #buildRows} and {@link #renderExtra} agree on which rows those are,
+     * so a button and the label beside it can never describe different listings.
+     *
+     * <p>Package-private for {@code ShopTabTest}.
      */
-    private static int rowCapacity(VaultScreen screen) {
-        int fits = (screen.height - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
+    List<VaultApiClient.ShopListing> visibleListings() {
+        return listings.subList(scrollOffset, scrollOffset + visibleCount);
+    }
+
+    /**
+     * Rows that fit above the close button, less one kept back for the status
+     * line so a full listing cannot push that text into the reserved strip.
+     *
+     * <p>Takes the height rather than the screen so {@code ShopTabTest} can check
+     * the budget without a live game.
+     */
+    static int rowCapacity(int screenHeight) {
+        int fits = (screenHeight - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
         return Math.max(0, fits - 1);
+    }
+
+    /** Keeps the window inside the list: never negative, never past the last full page. */
+    private static int clampScroll(int offset, int listingCount, int visibleCount) {
+        return Math.max(0, Math.min(offset, listingCount - visibleCount));
+    }
+
+    /**
+     * Moves the window by whole rows on a wheel turn. Returns whether the event
+     * was consumed, so a shop that fits on screen leaves the wheel to whatever
+     * else might want it.
+     *
+     * <p>Only the sign of {@code scrollY} is used: a mouse reports ±1 per notch
+     * but a trackpad reports arbitrary fractions, and a fractional row has no
+     * meaning when a row is a pair of buttons.
+     */
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (scrollY == 0) {
+            return false;
+        }
+        int rows = scrollY > 0 ? -SCROLL_ROWS_PER_NOTCH : SCROLL_ROWS_PER_NOTCH;
+        int target = clampScroll(scrollOffset + rows, listings.size(), visibleCount);
+        if (target == scrollOffset) {
+            return false;
+        }
+        scrollOffset = target;
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen != null) {
+            buildRows(currentScreen);
+        }
+        return true;
+    }
+
+    /**
+     * Height of the scrollbar thumb: the visible fraction of the list, floored so
+     * a very long shop still draws something, and capped at the track so the
+     * floor cannot push it past the end.
+     */
+    static int scrollThumbHeight(int trackHeight, int visibleCount, int listingCount) {
+        int proportional = trackHeight * visibleCount / Math.max(1, listingCount);
+        return Math.min(trackHeight, Math.max(SCROLLBAR_MIN_THUMB, proportional));
+    }
+
+    /**
+     * How far below the top of the track the thumb sits: the scroll position as a
+     * fraction of the reachable offsets, over the travel the thumb leaves free.
+     */
+    static int scrollThumbOffset(int trackHeight, int thumbHeight, int scrollOffset, int visibleCount, int listingCount) {
+        int reachable = listingCount - visibleCount;
+        if (reachable <= 0) {
+            return 0;
+        }
+        return Math.max(0, trackHeight - thumbHeight) * scrollOffset / reachable;
     }
 
     private void onSellPressed(String subcategory, Button button) {
@@ -412,9 +559,10 @@ public class ShopTab implements VaultTab {
      * the click will have replaced the row's button, and re-enabling the replaced
      * one would leave the visible one disabled forever. The fallback covers the
      * row no longer having a button at all — a resize that shrank
-     * {@link #visibleCount} past this row drops it from the map — where enabling
-     * the button that was clicked is both the best available answer and a no-op,
-     * since that widget is no longer in the screen's renderables.
+     * {@link #visibleCount} past this row, or a scroll that carried the row out of
+     * the window, drops it from the map — where enabling the button that was
+     * clicked is both the best available answer and a no-op, since
+     * {@link #buildRows} took that widget off the screen on its way out.
      */
     private void finishTrade(String key, Button pressed, String message, boolean isError) {
         inFlight.remove(key);
@@ -452,6 +600,28 @@ public class ShopTab implements VaultTab {
         return statusIsError;
     }
 
+    /** Package-private for {@code ShopTabTest}. */
+    int scrollOffset() {
+        return scrollOffset;
+    }
+
+    /**
+     * Test-only stand-in for {@link #build}: puts a listing set and a window size
+     * on this tab without a {@link VaultScreen}, which a unit test cannot
+     * construct — it needs a running game client, and {@code build} would fetch
+     * over HTTP and lay out real widgets besides. Everything the scroll behaviour
+     * depends on is these two numbers plus {@link #scrollOffset}, so this is
+     * enough to drive {@link #mouseScrolled} exactly as the wheel does; the
+     * {@code screen} stays null, which is the branch that skips the widget
+     * rebuild. Same testability concession as the two-executor constructor and
+     * {@link #resetSharedStateForTests}.
+     */
+    void layoutForTests(List<VaultApiClient.ShopListing> listings, int visibleCount) {
+        this.listings = listings;
+        this.visibleCount = visibleCount;
+        this.scrollOffset = 0;
+    }
+
     @Override
     public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         VaultScreen currentScreen = this.screen;
@@ -460,14 +630,15 @@ public class ShopTab implements VaultTab {
         }
 
         int y = ROW_START_Y;
-        for (int i = 0; i < visibleCount; i++) {
-            VaultApiClient.ShopListing listing = listings.get(i);
+        for (VaultApiClient.ShopListing listing : visibleListings()) {
             String row = listing.subcategory()
                 + " — sell " + listing.sellPrice()
                 + " / buy " + listing.buyPrice();
             graphics.text(currentScreen.font(), Component.literal(row), LABEL_X, y + LABEL_Y_OFFSET, COLOR_TEXT);
             y += ROW_HEIGHT;
         }
+
+        drawScrollbar(graphics, currentScreen);
 
         if (!statusMessage.isEmpty()) {
             graphics.text(currentScreen.font(), Component.literal(statusMessage),
@@ -477,10 +648,28 @@ public class ShopTab implements VaultTab {
             // manual checkpoint, so say which this is.
             graphics.text(currentScreen.font(), Component.literal("The shop has no listings."),
                 SELL_BUTTON_X, y + LABEL_Y_OFFSET, COLOR_MUTED);
-        } else if (visibleCount < listings.size()) {
-            graphics.text(currentScreen.font(),
-                Component.literal("...and " + (listings.size() - visibleCount) + " more (resize to see them)"),
-                SELL_BUTTON_X, y + LABEL_Y_OFFSET, COLOR_MUTED);
         }
+    }
+
+    /**
+     * Track plus thumb down the right-hand gutter, drawn only when there is
+     * something off screen — otherwise the bar would fill its own track and say
+     * nothing. Two filled rectangles rather than a widget: the wheel is the
+     * interaction, and this is the indicator that tells the player how much of
+     * the shop it still has to cover.
+     */
+    private void drawScrollbar(GuiGraphicsExtractor graphics, VaultScreen screen) {
+        if (visibleCount <= 0 || listings.size() <= visibleCount) {
+            return;
+        }
+        int trackHeight = visibleCount * ROW_HEIGHT;
+        int left = screen.width - SCROLLBAR_RIGHT_MARGIN - SCROLLBAR_WIDTH;
+        int right = left + SCROLLBAR_WIDTH;
+        graphics.fill(left, ROW_START_Y, right, ROW_START_Y + trackHeight, COLOR_SCROLL_TRACK);
+
+        int thumbHeight = scrollThumbHeight(trackHeight, visibleCount, listings.size());
+        int thumbTop = ROW_START_Y
+            + scrollThumbOffset(trackHeight, thumbHeight, scrollOffset, visibleCount, listings.size());
+        graphics.fill(left, thumbTop, right, thumbTop + thumbHeight, COLOR_SCROLL_THUMB);
     }
 }

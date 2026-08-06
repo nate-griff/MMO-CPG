@@ -16,6 +16,8 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -304,5 +306,157 @@ class ShopTabTest {
         assertEquals(2, background.pendingCount());
         assertFalse(buyButton.active);
         assertFalse(sellButton.active);
+    }
+
+    // ---------------------------------------------------------------------
+    // Scrolling (issue #26). A shop with more listings than fit on screen used
+    // to end in "...and N more (resize to see them)", which is not an option in
+    // a fullscreen game — so the window into the listing set now moves with the
+    // mouse wheel. None of this needs a live screen: the window is just an
+    // offset into `listings` plus a row count, and the scrollbar is arithmetic
+    // over the same two numbers, tested here the way CheckoutTabTest tests
+    // buildGiveCommand's string assembly.
+    // ---------------------------------------------------------------------
+
+    private static List<VaultApiClient.ShopListing> listings(int count) {
+        List<VaultApiClient.ShopListing> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            out.add(new VaultApiClient.ShopListing("resource", "item" + i, 1, 2));
+        }
+        return List.copyOf(out);
+    }
+
+    /** One wheel notch away from the player; MC reports that as a negative vertical delta. */
+    private static boolean scrollDown(ShopTab tab) {
+        return tab.mouseScrolled(0, 0, 0, -1);
+    }
+
+    private static boolean scrollUp(ShopTab tab) {
+        return tab.mouseScrolled(0, 0, 0, 1);
+    }
+
+    private static String firstVisible(ShopTab tab) {
+        return tab.visibleListings().getFirst().subcategory();
+    }
+
+    @Test
+    void scrollingDownAdvancesTheVisibleWindow() {
+        tab.layoutForTests(listings(20), 5);
+
+        assertEquals("item0", firstVisible(tab));
+        assertEquals(5, tab.visibleListings().size());
+
+        assertTrue(scrollDown(tab), "a scroll that moves the window must report the event consumed");
+
+        assertEquals(1, tab.scrollOffset());
+        assertEquals("item1", firstVisible(tab));
+        assertEquals("item5", tab.visibleListings().getLast().subcategory());
+    }
+
+    /**
+     * The whole point of the issue: every listing has to be reachable. Scrolling
+     * to the bottom must put the last listing on screen and then stop, rather
+     * than running the window off the end of the list.
+     */
+    @Test
+    void scrollingStopsWithTheLastListingVisible() {
+        tab.layoutForTests(listings(20), 5);
+
+        for (int i = 0; i < 100; i++) {
+            scrollDown(tab);
+        }
+
+        assertEquals(15, tab.scrollOffset(), "the window must stop where the last listing is the last row");
+        assertEquals("item19", tab.visibleListings().getLast().subcategory());
+        assertFalse(scrollDown(tab), "a scroll at the bottom changes nothing and must not claim the event");
+        assertEquals(15, tab.scrollOffset());
+    }
+
+    @Test
+    void scrollingUpStopsAtTheFirstListing() {
+        tab.layoutForTests(listings(20), 5);
+
+        scrollDown(tab);
+        scrollDown(tab);
+        assertEquals(2, tab.scrollOffset());
+
+        for (int i = 0; i < 10; i++) {
+            scrollUp(tab);
+        }
+
+        assertEquals(0, tab.scrollOffset(), "the offset must never go negative");
+        assertEquals("item0", firstVisible(tab));
+    }
+
+    /** No overflow, nothing to scroll — and in particular nothing to index out of bounds. */
+    @Test
+    void scrollingIsANoOpWhenEveryListingFits() {
+        tab.layoutForTests(listings(3), 3);
+
+        assertFalse(scrollDown(tab));
+        assertFalse(scrollUp(tab));
+        assertEquals(0, tab.scrollOffset());
+        assertEquals(3, tab.visibleListings().size());
+        assertEquals("item0", firstVisible(tab));
+    }
+
+    /** An empty shop still has to survive a stray wheel turn. */
+    @Test
+    void scrollingAnEmptyShopIsHarmless() {
+        tab.layoutForTests(List.of(), 0);
+
+        assertFalse(scrollDown(tab));
+        assertFalse(scrollUp(tab));
+        assertEquals(0, tab.scrollOffset());
+        assertTrue(tab.visibleListings().isEmpty());
+    }
+
+    /**
+     * The scrollbar has to say where in the list the player is. 20 listings with
+     * 5 on screen over a 5-row (110px) track: the thumb is a quarter of the
+     * track, and its travel is the 83px the track has left over, spread across
+     * the 15 reachable offsets.
+     */
+    @Test
+    void scrollbarThumbTracksTheVisibleFraction() {
+        int trackHeight = 5 * 22;
+
+        int thumb = ShopTab.scrollThumbHeight(trackHeight, 5, 20);
+        assertEquals(27, thumb, "the thumb must be the visible fraction (5/20) of the track");
+
+        assertEquals(0, ShopTab.scrollThumbOffset(trackHeight, thumb, 0, 5, 20),
+            "at the top the thumb sits at the top of the track");
+        assertEquals(trackHeight - thumb, ShopTab.scrollThumbOffset(trackHeight, thumb, 15, 5, 20),
+            "at the bottom the thumb's bottom edge meets the track's");
+
+        // Scrolled 10 of a possible 15: two thirds of the way down the 83px of
+        // travel, which puts the thumb over the middle of the track.
+        int middle = ShopTab.scrollThumbOffset(trackHeight, thumb, 10, 5, 20);
+        assertEquals(55, middle);
+        assertTrue(middle > 0 && middle + thumb < trackHeight, "a mid-list thumb must not touch either end");
+    }
+
+    /** A very long list would otherwise compute a thumb too small to see or grab. */
+    @Test
+    void scrollbarThumbHasAFloorAndNeverOverflowsTheTrack() {
+        assertEquals(8, ShopTab.scrollThumbHeight(110, 5, 5000), "a huge list still gets a visible thumb");
+
+        int tinyTrack = 4;
+        assertEquals(tinyTrack, ShopTab.scrollThumbHeight(tinyTrack, 1, 5000),
+            "the floor must never push the thumb past the end of the track");
+        assertEquals(0, ShopTab.scrollThumbOffset(tinyTrack, tinyTrack, 3, 1, 5000));
+    }
+
+    /**
+     * The row budget the window is sized against: whatever fits between the
+     * first row and the strip reserved for "Back to Game", less one row kept for
+     * the status line.
+     */
+    @Test
+    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
+        // 50 (first row) + 6*22 (rows) + 34 (reserved) = 216 -> 6 rows fit, 5 offered.
+        assertEquals(5, ShopTab.rowCapacity(216));
+        assertEquals(0, ShopTab.rowCapacity(100), "a window too short for two rows offers none");
+        assertEquals(0, ShopTab.rowCapacity(0), "and a degenerate height must not go negative");
     }
 }
