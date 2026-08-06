@@ -13,6 +13,7 @@ Read the [wiki](../../wiki) first, especially **Vision**, **Architecture**, and 
 - **Design/decision input** — open a "Design decision" issue for anything in Decisions marked as open, or for a new open question you've found.
 - **Docs** — the wiki is the canonical reference; propose edits by opening an issue describing the change (wiki pages themselves aren't PR-reviewed, so significant changes should be discussed first).
 - **Bug reports** once code exists — use the "Bug report" template.
+- **Cutting a release** — see [RELEASING.md](RELEASING.md) for the version-tagging convention and what tagging a release publishes.
 
 ## Proposing a change
 
