@@ -18,9 +18,14 @@ import java.util.concurrent.Executors;
 /**
  * Buys and sells the vault's allowlisted resources.
  *
- * <p>Fixed Buy 1 / Sell 1 buttons rather than a per-row quantity field: a
- * {@code EditBox} per row is real complexity for a Phase 1 criterion that only
- * needs <em>a</em> trade to work, not a flexible one.
+ * <p>Every row's Sell/Buy buttons trade at a quantity chosen once for the
+ * whole tab, via the small selector above the rows, rather than a per-row
+ * quantity field: a {@code EditBox} per row remains more complexity than
+ * issue #28 actually asked for — "increments of 16 and 64" reads as a
+ * handful of preset quantities, not a free-form amount per listing — and a
+ * single shared choice keeps every row's label an honest description of what
+ * a click on it does. See the Quantity selector section below for where the
+ * field that holds this choice lives and why.
  *
  * <p>Unlike {@link CheckoutTab}, nothing here touches game state. Both handlers
  * are pure HTTP calls against the vault — buying mints a {@code Stored} item that
@@ -159,15 +164,57 @@ import java.util.concurrent.Executors;
  * scrolls out of view has its button removed from the screen, which is the case
  * {@link #finishTrade}'s fallback already covers — the widget it re-enables is
  * no longer in any render or input path.
+ *
+ * <h2>Quantity selector</h2>
+ *
+ * <p>{@link #selectedQuantity} is a plain instance field, for the same reason
+ * {@link #scrollOffset} is: it is "the current state of this player's shop
+ * screen", not "the current state of an outstanding request", so nothing
+ * about it needs to survive a screen close and reopen the way {@link
+ * #inFlight} and {@link #tradeButtons} do. A fresh {@code ShopTab} — and
+ * therefore a fresh {@link #build} — starts back at the default quantity,
+ * which is ordinary GUI behaviour here: there is no in-flight trade whose key
+ * a reset could orphan, because the quantity is read once, at the moment
+ * {@link #sell} or {@link #buy} dispatches, and never consulted again while
+ * that trade is outstanding.
+ *
+ * <p>{@link #selectQuantity} is the single place the choice changes, and like
+ * a scroll it never touches the vault: it only updates the field and rebuilds
+ * the quantity buttons (for the new selection state) and the row buttons (for
+ * their now-stale "Sell 1"/"Buy 1" labels), reusing {@link #buildRows} exactly
+ * as {@link #mouseScrolled} does rather than re-fetching {@link #listings}.
+ * The active quantity's button is disabled rather than relabelled — the same
+ * "not a click that does anything right now" language the row buttons already
+ * use for an in-flight trade — so the other two stay the only ones a player
+ * can press.
  */
 public class ShopTab implements VaultTab {
-    private static final int ROW_START_Y = 50;
+    /**
+     * Rows start below the quantity selector rather than right under the tab
+     * bar (whose buttons occupy y=20..40 in {@link VaultScreen}) now that the
+     * selector sits between the two — see {@link #QUANTITY_SELECTOR_Y}.
+     */
+    private static final int ROW_START_Y = 64;
     private static final int ROW_HEIGHT = 22;
     private static final int SELL_BUTTON_X = 20;
     private static final int BUY_BUTTON_X = 90;
     private static final int TRADE_BUTTON_WIDTH = 60;
     private static final int TRADE_BUTTON_HEIGHT = 18;
     private static final int LABEL_X = 160;
+
+    /**
+     * Quantities offered by the toggle row; order fixes the buttons' left-to-
+     * right layout. {@code long} to match {@link VaultApiClient#sellShopItem}
+     * and {@link VaultApiClient#buyShopItem}'s {@code quantity} parameter, so
+     * {@link #selectedQuantity} never needs a narrowing or widening
+     * conversion on its way into a trade call.
+     */
+    private static final long[] QUANTITY_OPTIONS = {1L, 16L, 64L};
+    /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
+    private static final int QUANTITY_SELECTOR_Y = 42;
+    private static final int QUANTITY_BUTTON_WIDTH = 40;
+    private static final int QUANTITY_BUTTON_HEIGHT = 16;
+    private static final int QUANTITY_BUTTON_GAP = 4;
     /** Nudges the row label down to sit on the buttons' vertical centre. */
     private static final int LABEL_Y_OFFSET = 5;
     /**
@@ -199,8 +246,6 @@ public class ShopTab implements VaultTab {
     private static final int COLOR_SCROLL_THUMB = 0xFFC6C6C6;
 
     private static final String GAME_ID = "minecraft";
-    /** Phase 1 trades one unit per click; see the class javadoc on why there is no quantity field. */
-    private static final long TRADE_QUANTITY = 1;
 
     private static final String SELL_KEY_PREFIX = "sell:";
     private static final String BUY_KEY_PREFIX = "buy:";
@@ -280,12 +325,23 @@ public class ShopTab implements VaultTab {
     private int scrollOffset;
 
     /**
+     * The quantity {@link #sell} and {@link #buy} trade at, read fresh each time
+     * either dispatches. Per-instance and reset to {@code QUANTITY_OPTIONS[0]} by
+     * {@link #build} — see the class javadoc's Quantity selector section for why
+     * this does not join the static fields above.
+     */
+    private long selectedQuantity = QUANTITY_OPTIONS[0];
+
+    /**
      * The trade buttons currently on the screen, in row order, so a scroll can
      * take them off it again. {@link #tradeButtons} cannot serve here: it is
      * keyed by trade key, and a row that scrolls out of view has to be removed
      * whether or not something later re-registers its key.
      */
     private final List<Button> rowButtons = new ArrayList<>();
+
+    /** The quantity toggle buttons currently on screen, so {@link #selectQuantity} can rebuild them. */
+    private final List<Button> quantityButtons = new ArrayList<>();
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
@@ -315,6 +371,10 @@ public class ShopTab implements VaultTab {
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;
+        // A fresh build (tab switch, screen reopen) starts back at the default
+        // quantity — see the class javadoc's Quantity selector section for why
+        // this is safe to reset, unlike inFlight/tradeButtons.
+        selectedQuantity = QUANTITY_OPTIONS[0];
         try {
             listings = screen.client().getShopListing(GAME_ID);
             // Cleared on every success: build() re-runs on each tab switch and
@@ -334,7 +394,57 @@ public class ShopTab implements VaultTab {
         // A re-layout that shrank the window (or a shop that came back shorter)
         // must not leave the view parked past the end of the list.
         scrollOffset = clampScroll(scrollOffset, listings.size(), visibleCount);
+        buildQuantitySelector(screen);
         buildRows(screen);
+    }
+
+    /**
+     * Replaces the quantity toggle buttons with ones reflecting
+     * {@link #selectedQuantity}. Called from {@link #build} and again from
+     * {@link #selectQuantity} — the latter is what makes choosing x16 or x64
+     * show up on the buttons immediately without a vault round-trip.
+     */
+    private void buildQuantitySelector(VaultScreen screen) {
+        for (Button stale : quantityButtons) {
+            screen.removeWidget(stale);
+        }
+        quantityButtons.clear();
+
+        int x = SELL_BUTTON_X;
+        for (long quantity : QUANTITY_OPTIONS) {
+            Button button = Button.builder(Component.literal("x" + quantity), b -> selectQuantity(quantity))
+                .bounds(x, QUANTITY_SELECTOR_Y, QUANTITY_BUTTON_WIDTH, QUANTITY_BUTTON_HEIGHT)
+                .build();
+            // The active quantity's button is disabled rather than relabelled —
+            // the same "not a click that does anything right now" language the
+            // row buttons use for an in-flight trade — so only the other two
+            // remain pressable.
+            button.active = quantity != selectedQuantity;
+            quantityButtons.add(button);
+            screen.addRenderableWidget(button);
+            x += QUANTITY_BUTTON_WIDTH + QUANTITY_BUTTON_GAP;
+        }
+    }
+
+    /**
+     * Changes {@link #selectedQuantity} and redraws — the quantity selector for
+     * its own new selection state, and the rows for their now-stale "Sell
+     * 1"/"Buy 1" labels — without calling the vault. Package-private so
+     * {@code ShopTabTest} can drive it without a live screen: when
+     * {@link #screen} is {@code null} (a test that never called {@link #build})
+     * this only updates the field, which is all {@link #sell} and {@link #buy}
+     * read anyway.
+     */
+    void selectQuantity(long quantity) {
+        if (quantity == selectedQuantity) {
+            return;
+        }
+        selectedQuantity = quantity;
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen != null) {
+            buildQuantitySelector(currentScreen);
+            buildRows(currentScreen);
+        }
     }
 
     /**
@@ -355,9 +465,9 @@ public class ShopTab implements VaultTab {
         int y = ROW_START_Y;
         for (VaultApiClient.ShopListing listing : visibleListings()) {
             String subcategory = listing.subcategory();
-            addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell 1", SELL_BUTTON_X, y,
+            addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell " + selectedQuantity, SELL_BUTTON_X, y,
                 b -> onSellPressed(subcategory, b));
-            addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy 1", BUY_BUTTON_X, y,
+            addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy " + selectedQuantity, BUY_BUTTON_X, y,
                 b -> onBuyPressed(subcategory, b));
             y += ROW_HEIGHT;
         }
@@ -468,22 +578,30 @@ public class ShopTab implements VaultTab {
         buy(currentScreen.client(), subcategory, button);
     }
 
-    /** Package-private so {@code ShopTabTest} can drive a trade without a live screen. */
+    /**
+     * Package-private so {@code ShopTabTest} can drive a trade without a live
+     * screen. Reads {@link #selectedQuantity} once, into a local, so the status
+     * strings and the trade call agree even though the field could in
+     * principle change before the request completes — a rebuild moves the
+     * <em>next</em> click's quantity, never a request already dispatched.
+     */
     void sell(VaultApiClient client, String subcategory, Button button) {
+        long quantity = selectedQuantity;
         dispatchTrade(client, SELL_KEY_PREFIX + subcategory, button,
-            "Selling 1 " + subcategory + "...",
-            "Sold 1 " + subcategory + ".",
+            "Selling " + quantity + " " + subcategory + "...",
+            "Sold " + quantity + " " + subcategory + ".",
             "Sell failed",
-            c -> c.sellShopItem(GAME_ID, subcategory, TRADE_QUANTITY));
+            c -> c.sellShopItem(GAME_ID, subcategory, quantity));
     }
 
     /** Package-private so {@code ShopTabTest} can drive a trade without a live screen. */
     void buy(VaultApiClient client, String subcategory, Button button) {
+        long quantity = selectedQuantity;
         dispatchTrade(client, BUY_KEY_PREFIX + subcategory, button,
-            "Buying 1 " + subcategory + "...",
-            "Bought 1 " + subcategory + ". Claim it from the Checkout tab.",
+            "Buying " + quantity + " " + subcategory + "...",
+            "Bought " + quantity + " " + subcategory + ". Claim it from the Checkout tab.",
             "Buy failed",
-            c -> c.buyShopItem(GAME_ID, subcategory, TRADE_QUANTITY));
+            c -> c.buyShopItem(GAME_ID, subcategory, quantity));
     }
 
     /**
@@ -605,6 +723,11 @@ public class ShopTab implements VaultTab {
         return scrollOffset;
     }
 
+    /** Package-private for {@code ShopTabTest}. */
+    long selectedQuantity() {
+        return selectedQuantity;
+    }
+
     /**
      * Test-only stand-in for {@link #build}: puts a listing set and a window size
      * on this tab without a {@link VaultScreen}, which a unit test cannot
@@ -614,12 +737,15 @@ public class ShopTab implements VaultTab {
      * enough to drive {@link #mouseScrolled} exactly as the wheel does; the
      * {@code screen} stays null, which is the branch that skips the widget
      * rebuild. Same testability concession as the two-executor constructor and
-     * {@link #resetSharedStateForTests}.
+     * {@link #resetSharedStateForTests}. Also resets {@link #selectedQuantity},
+     * mirroring the reset {@link #build} does, so a test standing in for "the
+     * tab was rebuilt" sees the same quantity reset a real rebuild would cause.
      */
     void layoutForTests(List<VaultApiClient.ShopListing> listings, int visibleCount) {
         this.listings = listings;
         this.visibleCount = visibleCount;
         this.scrollOffset = 0;
+        this.selectedQuantity = QUANTITY_OPTIONS[0];
     }
 
     @Override

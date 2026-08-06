@@ -15,12 +15,14 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -137,6 +139,22 @@ class ShopTabTest {
             exchange.close();
         });
         return hits;
+    }
+
+    /**
+     * Like {@link #acceptAt}, but for tests that need to see what a trade
+     * actually asked the vault for — specifically, whether the quantity in the
+     * request body matches the one selected on the tab rather than the old
+     * hardcoded 1.
+     */
+    private AtomicReference<String> acceptCapturingBody(String path) {
+        AtomicReference<String> body = new AtomicReference<>();
+        server.createContext(path, exchange -> {
+            body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        return body;
     }
 
     /**
@@ -454,9 +472,99 @@ class ShopTabTest {
      */
     @Test
     void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 50 (first row) + 6*22 (rows) + 34 (reserved) = 216 -> 6 rows fit, 5 offered.
-        assertEquals(5, ShopTab.rowCapacity(216));
+        // 64 (first row, below the quantity selector) + 6*22 (rows) + 34 (reserved) = 230 -> 6 rows fit, 5 offered.
+        assertEquals(5, ShopTab.rowCapacity(230));
         assertEquals(0, ShopTab.rowCapacity(100), "a window too short for two rows offers none");
         assertEquals(0, ShopTab.rowCapacity(0), "and a degenerate height must not go negative");
+    }
+
+    // ---------------------------------------------------------------------
+    // Quantity selector (issue #28). Buy 1 / Sell 1 were the only options;
+    // ShopTab now offers x1/x16/x64 via a shared toggle above the rows rather
+    // than a per-row quantity field. None of this needs a live screen either:
+    // sell/buy already accept no VaultScreen, and selecting a quantity only
+    // updates a field plus (when a screen is present) rebuilds widgets the
+    // same way a scroll does, so it is driven here exactly like the scrolling
+    // behaviour above, through the package-private seams sell/buy already
+    // provide plus one more (selectQuantity) for changing the choice itself.
+    // ---------------------------------------------------------------------
+
+    @Test
+    void defaultQuantityIsOne() {
+        assertEquals(1, tab.selectedQuantity());
+    }
+
+    @Test
+    void sellingAtASelectedQuantityDispatchesThatQuantityNotOne() {
+        AtomicReference<String> requestBody = acceptCapturingBody("/api/shop/minecraft/sell");
+        Button button = tradeButton();
+
+        tab.selectQuantity(16);
+        tab.sell(client, COAL, button);
+
+        assertEquals("Selling 16 Coal...", tab.statusMessage(),
+            "the pending status line must name the quantity actually being sold");
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(requestBody.get().contains("\"quantity\":16"),
+            "the vault call must carry the selected quantity: " + requestBody.get());
+        assertEquals("Sold 16 Coal.", tab.statusMessage());
+    }
+
+    @Test
+    void buyingAtASelectedQuantityDispatchesThatQuantityNotOne() {
+        AtomicReference<String> requestBody = acceptCapturingBody("/api/shop/minecraft/buy");
+        Button button = tradeButton();
+
+        tab.selectQuantity(64);
+        tab.buy(client, COAL, button);
+
+        assertEquals("Buying 64 Coal...", tab.statusMessage());
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(requestBody.get().contains("\"quantity\":64"),
+            "the vault call must carry the selected quantity: " + requestBody.get());
+        assertEquals("Bought 64 Coal. Claim it from the Checkout tab.", tab.statusMessage());
+    }
+
+    /**
+     * Matches how {@link #build} resets {@link ShopTab#selectedQuantity()}: a
+     * fresh layout must not remember a quantity chosen before the tab was last
+     * rebuilt, the same way {@code scrollOffset} does not survive a screen
+     * close/reopen (though it does survive a same-instance rebuild — see
+     * {@code scrollingDownAdvancesTheVisibleWindow} and friends, which is a
+     * different property from the one this test covers).
+     */
+    @Test
+    void selectingAQuantityResetsToOneOnRebuild() {
+        tab.selectQuantity(16);
+        assertEquals(16, tab.selectedQuantity());
+
+        tab.layoutForTests(listings(3), 3);
+
+        assertEquals(1, tab.selectedQuantity(),
+            "a rebuild must not remember the previous quantity choice");
+    }
+
+    /**
+     * The other half of "changing quantity is local state": it must not go back
+     * to the vault for a fresh listing. {@code selectQuantity} never receives a
+     * {@link VaultApiClient} at all, so this also documents that by construction
+     * — a hit on the listing endpoint here could only come from some other path
+     * calling it.
+     */
+    @Test
+    void selectingAQuantityDoesNotRefetchTheListing() {
+        AtomicInteger listingHits = acceptAt("/api/shop/minecraft");
+
+        tab.selectQuantity(16);
+        tab.selectQuantity(64);
+        tab.selectQuantity(1);
+
+        assertEquals(0, listingHits.get(), "changing the quantity must not call getShopListing");
     }
 }
