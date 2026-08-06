@@ -131,7 +131,11 @@ export async function getShopListing(gameId: string): Promise<ShopListing[]> {
   return res.json();
 }
 
-async function shopTransact(path: string, subcategory: string, quantity: number): Promise<void> {
+async function shopTransact(
+  path: string,
+  subcategory: string,
+  quantity: number,
+): Promise<{ balance: number }> {
   const res = await fetch(path, {
     method: "POST",
     credentials: "include",
@@ -142,12 +146,21 @@ async function shopTransact(path: string, subcategory: string, quantity: number)
     const message = await res.text();
     throw new Error(message || `POST ${path} failed: ${res.status}`);
   }
+  return res.json();
 }
 
-export function buyShopItem(gameId: string, subcategory: string, quantity: number): Promise<void> {
+export function buyShopItem(
+  gameId: string,
+  subcategory: string,
+  quantity: number,
+): Promise<{ balance: number }> {
   return shopTransact(`/api/shop/${gameId}/buy`, subcategory, quantity);
 }
 
-export function sellShopItem(gameId: string, subcategory: string, quantity: number): Promise<void> {
+export function sellShopItem(
+  gameId: string,
+  subcategory: string,
+  quantity: number,
+): Promise<{ balance: number }> {
   return shopTransact(`/api/shop/${gameId}/sell`, subcategory, quantity);
 }

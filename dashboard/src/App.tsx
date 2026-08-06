@@ -15,6 +15,24 @@ import LinkView from "./views/LinkView";
 import CheckoutView from "./views/CheckoutView";
 import ShopView from "./views/ShopView";
 
+const VIEW_STORAGE_KEY = "mmo-cpg:view";
+const VIEWS = ["items", "link", "checkout", "shop"] as const;
+type View = (typeof VIEWS)[number];
+
+function isView(value: unknown): value is View {
+  return typeof value === "string" && (VIEWS as readonly string[]).includes(value);
+}
+
+function getInitialView(): View {
+  try {
+    const stored = localStorage.getItem(VIEW_STORAGE_KEY);
+    if (isView(stored)) return stored;
+  } catch {
+    // localStorage unavailable (e.g. private browsing) — fall back to default.
+  }
+  return "items";
+}
+
 export default function App() {
   const [player, setPlayer] = useState<Player | null>(null);
   const [items, setItems] = useState<CanonicalItem[]>([]);
@@ -24,7 +42,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
   const [purchasing, setPurchasing] = useState(false);
-  const [view, setView] = useState<"items" | "link" | "checkout" | "shop">("items");
+  const [view, setView] = useState<View>(getInitialView);
 
   useEffect(() => {
     getMe()
@@ -44,6 +62,17 @@ export default function App() {
       .catch((err) => setError(err instanceof Error ? err.message : "Something went wrong"))
       .finally(() => setLoading(false));
   }, []);
+
+  // Only persist once the player is actually logged in — no point recording a
+  // view before the nav that lets them pick one is even rendered.
+  useEffect(() => {
+    if (!player) return;
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, view);
+    } catch {
+      // localStorage unavailable (e.g. private browsing) — nothing to do.
+    }
+  }, [view, player]);
 
   async function handleBuySlots() {
     setPurchaseError(null);
@@ -109,7 +138,9 @@ export default function App() {
 
       {view === "checkout" && <CheckoutView />}
 
-      {view === "shop" && <ShopView />}
+      {view === "shop" && (
+        <ShopView onBalanceChange={(balance) => setWallet({ balance })} />
+      )}
     </main>
   );
 }

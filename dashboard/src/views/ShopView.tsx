@@ -3,7 +3,11 @@ import { getShopListing, buyShopItem, sellShopItem, type ShopListing } from "../
 
 const GAME_ID = "minecraft";
 
-export default function ShopView() {
+export default function ShopView({
+  onBalanceChange,
+}: {
+  onBalanceChange?: (balance: number) => void;
+}) {
   const [listings, setListings] = useState<ShopListing[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -17,8 +21,9 @@ export default function ShopView() {
 
   async function handleSell(subcategory: string) {
     try {
-      await sellShopItem(GAME_ID, subcategory, 1);
+      const { balance } = await sellShopItem(GAME_ID, subcategory, 1);
       setStatus(`Sold 1 ${subcategory}`);
+      onBalanceChange?.(balance);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Sell failed");
     }
@@ -26,8 +31,9 @@ export default function ShopView() {
 
   async function handleBuy(subcategory: string) {
     try {
-      await buyShopItem(GAME_ID, subcategory, 1);
+      const { balance } = await buyShopItem(GAME_ID, subcategory, 1);
       setStatus(`Bought 1 ${subcategory}`);
+      onBalanceChange?.(balance);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Buy failed");
     }

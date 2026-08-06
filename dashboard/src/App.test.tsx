@@ -6,6 +6,7 @@ import App from "./App";
 describe("App", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
   });
 
   it("shows a login link when logged out", async () => {
@@ -177,5 +178,140 @@ describe("App", () => {
     await user.click(buyButton);
 
     expect(await screen.findByText("insufficient balance")).toBeInTheDocument();
+  });
+
+  it("updates the visible balance after a shop buy without an extra wallet fetch", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 100 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }],
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 93 }) }),
+      );
+    globalThis.fetch = fetchMock;
+
+    render(<App />);
+
+    expect(await screen.findByText("Coins: 100")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Shop" }));
+    await user.click(await screen.findByRole("button", { name: /buy 1 coal/i }));
+
+    expect(await screen.findByText("Coins: 93")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("updates the visible balance after a shop sell", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 10 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }],
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 13 }) }),
+      );
+
+    render(<App />);
+
+    expect(await screen.findByText("Coins: 10")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Shop" }));
+    await user.click(await screen.findByRole("button", { name: /sell 1 coal/i }));
+
+    expect(await screen.findByText("Coins: 13")).toBeInTheDocument();
+  });
+
+  it("persists the selected view to localStorage and restores it on a fresh render", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 0 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      );
+
+    const { unmount } = render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Shop" }));
+    expect(await screen.findByText("Minecraft Resource Shop")).toBeInTheDocument();
+    expect(localStorage.getItem("mmo-cpg:view")).toBe("shop");
+    unmount();
+
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 0 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }));
+
+    render(<App />);
+
+    expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
+    expect(await screen.findByText("Minecraft Resource Shop")).toBeInTheDocument();
+  });
+
+  it("falls back to the items view when localStorage holds an invalid value", async () => {
+    localStorage.setItem("mmo-cpg:view", "garbage");
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 0 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      );
+
+    render(<App />);
+
+    expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
+    expect(await screen.findByText("Your items")).toBeInTheDocument();
   });
 });
