@@ -131,20 +131,9 @@ public class VaultScreen extends Screen {
      * {@code ShopTab} to take scrolled-away rows back off the screen without
      * going through {@link #rebuildWidgets} — which would re-run {@code init()}
      * and, with it, the tab's blocking vault fetch, once per wheel notch.
-     *
-     * <p>The focus reset is the part {@code Screen.removeWidget} does not do.
-     * {@code focused} is held by {@code AbstractContainerEventHandler}, not by
-     * the child list, so removing the focused widget would leave keyboard events
-     * routing to something no longer on screen — Enter on a discarded Shop row
-     * would still fire its trade. {@code switchTo}'s equivalent leftover is inert
-     * because {@code rebuildWidgets} clears focus for it; this path has to do it
-     * itself.
      */
     @Override
     public void removeWidget(GuiEventListener widget) {
-        if (this.getFocused() == widget) {
-            this.setFocused(null);
-        }
         super.removeWidget(widget);
     }
 
