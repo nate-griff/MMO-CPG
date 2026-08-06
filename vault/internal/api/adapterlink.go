@@ -1,14 +1,14 @@
 package api
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/alexedwards/scs/v2"
-	"github.com/google/uuid"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -26,27 +26,43 @@ type AdapterLinkHandler struct {
 	DB       *sql.DB
 }
 
-func generateLinkCode() string {
-	// 16 hex chars (64 bits) of a v4 UUID's ~122 random bits, dashes
-	// stripped so the position of the cut doesn't depend on where the
-	// UUID's fixed version/variant nibbles happen to land. This code is
-	// both the string a human types into the dashboard and the bearer
-	// value Poll accepts unauthenticated, so it carries more weight than
-	// an ordinary display id: the original 8 hex chars (32 bits) made a
-	// determined brute-force attempt merely impractical rather than
-	// infeasible. Still short enough to read off a screen and type by
-	// hand -- this intentionally widens the single-code design (see
-	// Poll's Confirmed branch for the other half of this hardening pass)
-	// rather than splitting into a separate short user code and long
-	// device secret, which would need coordinated changes across the
-	// mod, the dashboard, and this handler for a tool that is
-	// localhost-only in Phase 1.
-	return strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+func generateLinkCode() (string, error) {
+	// 8 random bytes hex-encoded to 16 chars = a true 64 bits, same
+	// crypto/rand + hex.EncodeToString shape as auth.GenerateAdapterToken
+	// (just fewer bytes). An earlier version of this fix sliced a v4
+	// UUID's dash-stripped string instead, reasoning that a fixed cut
+	// position would avoid the UUID's fixed version/variant nibbles --
+	// wrong: index 12 of that stripped string is the version nibble
+	// (always '4'), so the slice landed on it, and review caught that the
+	// claimed 64 bits was actually 60. Generating the exact byte count
+	// needed sidesteps reasoning about a UUID's internal layout entirely.
+	//
+	// This code is both the string a human types into the dashboard and
+	// the bearer value Poll accepts unauthenticated, so it carries more
+	// weight than an ordinary display id: the original 8 hex chars (32
+	// bits, before this hardening pass) made a determined brute-force
+	// attempt merely impractical rather than infeasible. 64 bits is still
+	// short enough to read off a screen and type by hand -- this
+	// intentionally widens the single-code design (see Poll's Confirmed
+	// branch for the other half of this hardening pass) rather than
+	// splitting into a separate short user code and long device secret,
+	// which would need coordinated changes across the mod, the dashboard,
+	// and this handler for a tool that is localhost-only in Phase 1.
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
 }
 
 func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
+	code, err := generateLinkCode()
+	if err != nil {
+		http.Error(w, "failed to create device link", http.StatusInternalServerError)
+		return
+	}
 	link, err := h.Queries.CreateDeviceLink(r.Context(), db.CreateDeviceLinkParams{
-		Code: generateLinkCode(),
+		Code: code,
 		// UTC, not local time: ConfirmDeviceLink's WHERE clause compares
 		// expires_at against SQLite's CURRENT_TIMESTAMP, which is always
 		// UTC. A local timestamp on a host west of UTC (e.g. EDT, UTC-4)
