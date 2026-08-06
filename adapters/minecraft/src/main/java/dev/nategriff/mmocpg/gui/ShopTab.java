@@ -39,7 +39,7 @@ import java.util.function.IntConsumer;
  *
  * <h2>Why the trades are the one thing on this screen that runs off-thread</h2>
  *
- * <p>{@link WalletTab}, {@link MyVaultTab} and this tab's own listing fetch in
+ * <p>{@link MyVaultTab}, {@link LinkTab} and this tab's own listing fetch in
  * {@link #build} all make their vault call synchronously on the render thread —
  * the accepted Phase 1 tradeoff, since they run once when a tab is opened and
  * the vault is a localhost process. The Buy/Sell handlers used to do the same,

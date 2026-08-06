@@ -23,5 +23,8 @@ public class MmoCpgMod implements ClientModInitializer {
         // session from being swept into Locked while the player is still
         // deciding, and hands its items back if they quit without claiming.
         new CheckoutSessionKeeper(linkManager).start();
+        // Also start-once: polls the wallet and draws the balance in the corner,
+        // so checking it never means opening a screen.
+        new WalletHud(linkManager).start();
     }
 }

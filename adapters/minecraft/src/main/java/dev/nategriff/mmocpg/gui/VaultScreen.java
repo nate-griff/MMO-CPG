@@ -76,7 +76,7 @@ public class VaultScreen extends Screen {
         this.linkManager = linkManager;
         boolean linked = linkManager.getState() == LinkManager.State.LINKED;
         this.tabs = linked
-            ? List.of(new WalletTab(), new MyVaultTab(), new ImportTab(), new CheckoutTab(), new ShopTab(), new LinkTab())
+            ? List.of(new MyVaultTab(), new ImportTab(), new CheckoutTab(), new ShopTab(), new LinkTab())
             : List.of(new LinkTab());
         this.activeTab = tabs.get(0);
     }

@@ -15,8 +15,12 @@ import java.util.List;
  * testing (YAGNI); anything past what fits is summarised as a "...and N more"
  * line so the overflow is at least visible rather than silently dropped.
  *
- * <p>Like {@link WalletTab}, the fetch is a blocking HTTP call made from
- * {@link #build} on the render thread — same Phase 1 tradeoff, same caveat.
+ * <p>The fetch is a blocking HTTP call made from {@link #build} on the render
+ * thread — the accepted Phase 1 tradeoff, since it runs once when the tab is
+ * opened and the vault is a localhost process. {@link LinkTab} and
+ * {@link ShopTab}'s listing fetch have the same shape; {@code ShopTab}'s
+ * Buy/Sell handlers are where that stopped being an acceptable trade, and its
+ * class javadoc explains why.
  */
 public class MyVaultTab implements VaultTab {
     private static final int ROW_START_Y = 50;
@@ -59,9 +63,9 @@ public class MyVaultTab implements VaultTab {
             // outlive the failure it described.
             errorMessage = null;
         } catch (InterruptedException e) {
-            // Re-assert the interrupt rather than swallowing it, matching
-            // WalletTab — whatever owns this thread's interruption policy
-            // still needs to see it.
+            // Re-assert the interrupt rather than swallowing it, matching the
+            // rest of this package — whatever owns this thread's interruption
+            // policy still needs to see it.
             Thread.currentThread().interrupt();
             errorMessage = "Failed to load vault (interrupted).";
         } catch (Exception e) {

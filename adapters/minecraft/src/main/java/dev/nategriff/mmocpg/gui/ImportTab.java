@@ -45,7 +45,7 @@ import java.util.function.IntConsumer;
  * {@link InventoryScanner#removeImportedStack} is called for that slot alone.
  *
  * <p>The cost is N sequential requests on the render thread. That matches what
- * {@link WalletTab} and {@link LinkTab} already do for Phase 1 (localhost vault,
+ * {@link MyVaultTab} and {@link LinkTab} already do for Phase 1 (localhost vault,
  * a brief freeze on a button press is accepted), and the loop aborts on the
  * first transport-level failure so an unreachable vault costs one connect
  * timeout rather than N of them. Letting the player untick most of the list is

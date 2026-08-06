@@ -188,7 +188,7 @@ public class CheckoutTab implements VaultTab {
                 : "Failed to check for a session: " + e.getMessage();
             return;
         } catch (InterruptedException e) {
-            // Re-assert rather than swallow, matching WalletTab/MyVaultTab —
+            // Re-assert rather than swallow, matching MyVaultTab/ShopTab —
             // whatever owns this thread's interruption policy still needs it.
             Thread.currentThread().interrupt();
             sessionDetail = null;

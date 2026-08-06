@@ -170,7 +170,7 @@ public class VaultApiClient {
      * a given stack sold, because that is what decides whether it may destroy
      * the physical item, and it walks a whole inventory — the intermediate
      * balances are noise. A caller that wants the balance reads it from
-     * {@link #getWallet()} the way {@code WalletTab} does. Same shape
+     * {@link #getWallet()} the way {@code WalletHud} does. Same shape
      * {@link #sellShopItem} already takes, for the same reason.
      *
      * <p>Rejections come back as a {@link VaultApiException} with
