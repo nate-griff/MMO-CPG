@@ -144,7 +144,10 @@ import java.util.function.IntConsumer;
  * useless advice in a fullscreen game. {@link #scrollOffset} is the index of the
  * listing drawn on the first row, so the rows are a moving window
  * ({@link #visibleListings}) over the listing set rather than its head, and the
- * wheel moves it via {@link #mouseScrolled}.
+ * wheel moves it via {@link #mouseScrolled}. The clamping and the scrollbar
+ * geometry live in {@link ScrollWindow}, shared with {@link ImportTab}, which
+ * grew the same kind of list for issue #33; the static seams below stay here so
+ * {@code ShopTabTest} can keep asserting what <em>this</em> tab's window does.
  *
  * <p>Unlike everything above, {@code scrollOffset} is a plain instance field.
  * The static fields are static because a trade dispatched by one {@code ShopTab}
@@ -296,21 +299,6 @@ public class ShopTab implements VaultTab {
     private static final int COLOR_MUTED = 0xFFAAAAAA;
     private static final int COLOR_SUCCESS = 0xFFAAFFAA;
     private static final int COLOR_ERROR = 0xFFFF5555;
-
-    /**
-     * Rows the window moves per wheel notch. One, because a row here is two
-     * clickable buttons rather than a line of text: overshooting the row you
-     * were aiming at costs a click to correct, and the lists this screen shows
-     * are tens of entries, not thousands.
-     */
-    private static final int SCROLL_ROWS_PER_NOTCH = 1;
-    private static final int SCROLLBAR_WIDTH = 4;
-    /** Gap between the scrollbar and the right edge of the screen. */
-    private static final int SCROLLBAR_RIGHT_MARGIN = 6;
-    /** Floor on the thumb so a long shop still leaves something visible to read. */
-    private static final int SCROLLBAR_MIN_THUMB = 8;
-    private static final int COLOR_SCROLL_TRACK = 0xFF202020;
-    private static final int COLOR_SCROLL_THUMB = 0xFFC6C6C6;
 
     private static final String GAME_ID = "minecraft";
 
@@ -534,7 +522,7 @@ public class ShopTab implements VaultTab {
 
     /** Left edge of the scrollbar gutter for a given screen width. */
     static int scrollbarLeft(int screenWidth) {
-        return screenWidth - SCROLLBAR_RIGHT_MARGIN - SCROLLBAR_WIDTH;
+        return ScrollWindow.left(screenWidth);
     }
 
     /**
@@ -649,7 +637,7 @@ public class ShopTab implements VaultTab {
 
     /** Keeps the window inside the list: never negative, never past the last full page. */
     private static int clampScroll(int offset, int listingCount, int visibleCount) {
-        return Math.max(0, Math.min(offset, listingCount - visibleCount));
+        return ScrollWindow.clamp(offset, listingCount, visibleCount);
     }
 
     /**
@@ -666,7 +654,7 @@ public class ShopTab implements VaultTab {
         if (scrollY == 0) {
             return false;
         }
-        int rows = scrollY > 0 ? -SCROLL_ROWS_PER_NOTCH : SCROLL_ROWS_PER_NOTCH;
+        int rows = scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH;
         int target = clampScroll(scrollOffset + rows, listings.size(), visibleCount);
         if (target == scrollOffset) {
             return false;
@@ -685,8 +673,7 @@ public class ShopTab implements VaultTab {
      * floor cannot push it past the end.
      */
     static int scrollThumbHeight(int trackHeight, int visibleCount, int listingCount) {
-        int proportional = trackHeight * visibleCount / Math.max(1, listingCount);
-        return Math.min(trackHeight, Math.max(SCROLLBAR_MIN_THUMB, proportional));
+        return ScrollWindow.thumbHeight(trackHeight, visibleCount, listingCount);
     }
 
     /**
@@ -694,11 +681,7 @@ public class ShopTab implements VaultTab {
      * fraction of the reachable offsets, over the travel the thumb leaves free.
      */
     static int scrollThumbOffset(int trackHeight, int thumbHeight, int scrollOffset, int visibleCount, int listingCount) {
-        int reachable = listingCount - visibleCount;
-        if (reachable <= 0) {
-            return 0;
-        }
-        return Math.max(0, trackHeight - thumbHeight) * scrollOffset / reachable;
+        return ScrollWindow.thumbOffset(trackHeight, thumbHeight, scrollOffset, visibleCount, listingCount);
     }
 
     private void onSellPressed(String subcategory, Button button) {
@@ -1089,25 +1072,8 @@ public class ShopTab implements VaultTab {
         }
     }
 
-    /**
-     * Track plus thumb down the right-hand gutter, drawn only when there is
-     * something off screen — otherwise the bar would fill its own track and say
-     * nothing. Two filled rectangles rather than a widget: the wheel is the
-     * interaction, and this is the indicator that tells the player how much of
-     * the shop it still has to cover.
-     */
     private void drawScrollbar(GuiGraphicsExtractor graphics, VaultScreen screen) {
-        if (visibleCount <= 0 || listings.size() <= visibleCount) {
-            return;
-        }
-        int trackHeight = visibleCount * ROW_HEIGHT;
-        int left = screen.width - SCROLLBAR_RIGHT_MARGIN - SCROLLBAR_WIDTH;
-        int right = left + SCROLLBAR_WIDTH;
-        graphics.fill(left, ROW_START_Y, right, ROW_START_Y + trackHeight, COLOR_SCROLL_TRACK);
-
-        int thumbHeight = scrollThumbHeight(trackHeight, visibleCount, listings.size());
-        int thumbTop = ROW_START_Y
-            + scrollThumbOffset(trackHeight, thumbHeight, scrollOffset, visibleCount, listings.size());
-        graphics.fill(left, thumbTop, right, thumbTop + thumbHeight, COLOR_SCROLL_THUMB);
+        ScrollWindow.draw(graphics, screen.width, ROW_START_Y, visibleCount * ROW_HEIGHT,
+            scrollOffset, visibleCount, listings.size());
     }
 }
