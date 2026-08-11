@@ -136,7 +136,7 @@ export default function App() {
 
       {view === "link" && <LinkView />}
 
-      {view === "checkout" && <CheckoutView />}
+      {view === "checkout" && <CheckoutView items={items} />}
 
       {view === "shop" && (
         <ShopView onBalanceChange={(balance) => setWallet({ balance })} />

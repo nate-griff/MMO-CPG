@@ -1,13 +1,30 @@
-import { useEffect, useState } from "react";
-import { getEligibility, createSession, type EligibilityResult } from "../api";
+import { useEffect, useMemo, useState } from "react";
+import {
+  getEligibility,
+  createSession,
+  type CanonicalItem,
+  type EligibilityResult,
+} from "../api";
+import { formatItemName } from "../itemDisplay";
 
 const GAME_ID = "minecraft"; // only game in Phase 1 — see spec Scope
 
-export default function CheckoutView() {
+/**
+ * @param items the player's vault items, passed down from App rather than
+ *              fetched again here: App already holds the result of
+ *              `getMyItems()` for the items view, and eligibility results carry
+ *              nothing but an id, so this view needs that list to name a row.
+ */
+export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
   const [results, setResults] = useState<EligibilityResult[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const itemsById = useMemo(
+    () => new Map(items.map((item) => [item.id, item])),
+    [items],
+  );
 
   useEffect(() => {
     getEligibility(GAME_ID)
@@ -41,21 +58,33 @@ export default function CheckoutView() {
     <div>
       <h2>Checkout to Minecraft</h2>
       {results.length === 0 && !status && <p>No items available for checkout.</p>}
-      <ul>
-        {results.map((r) => (
-          <li key={r.itemId}>
-            <label htmlFor={r.itemId}>{r.itemId}</label>
-            <input
-              id={r.itemId}
-              aria-label={r.itemId}
-              type="checkbox"
-              disabled={!r.eligible}
-              checked={selected.has(r.itemId)}
-              onChange={() => toggle(r.itemId)}
-            />
-            {!r.eligible && <span> ({r.reason})</span>}
-          </li>
-        ))}
+      <ul className="checkout-list">
+        {results.map((r) => {
+          const item = itemsById.get(r.itemId);
+          // The two fetches are not atomic, so eligibility can name an item the
+          // list no longer has. Showing the raw id is ugly but it still lets the
+          // player check the row out — dropping it would silently lose an item.
+          const name = item ? formatItemName(item) : r.itemId;
+          return (
+            <li key={r.itemId} className="checkout-row" data-ineligible={!r.eligible || undefined}>
+              <input
+                id={r.itemId}
+                type="checkbox"
+                disabled={!r.eligible}
+                checked={selected.has(r.itemId)}
+                onChange={() => toggle(r.itemId)}
+              />
+              <label htmlFor={r.itemId} className="checkout-name">
+                {name}
+              </label>
+              {item && <span className="badge badge-tier">T{item.tier}</span>}
+              {/* A stack count reads the same everywhere: mono, unboxed. The
+                  tier chip stays the only badge on the row. */}
+              {item && item.quantity > 1 && <span className="item-qty">x{item.quantity}</span>}
+              {!r.eligible && <span className="checkout-reason">({r.reason})</span>}
+            </li>
+          );
+        })}
       </ul>
       <button onClick={handleCheckout} disabled={selected.size === 0}>
         Start Checkout

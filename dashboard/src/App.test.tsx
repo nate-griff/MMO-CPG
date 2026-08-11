@@ -104,6 +104,66 @@ describe("App", () => {
     expect(screen.getByText("Items")).toBeInTheDocument();
     expect(screen.getByText("Your items")).toBeInTheDocument();
     expect(screen.getByRole("listitem")).toBeInTheDocument();
+    expect(screen.getByText("Sword")).toBeInTheDocument();
+  });
+
+  it("names checkout rows from the item list it already fetched", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              id: "item-1",
+              ownerId: "p1",
+              category: "Weapon",
+              subcategory: "Sword",
+              tier: 10,
+              material: "Netherite",
+              stats: {},
+              quantity: 1,
+              originGame: "minecraft",
+              originItemId: "minecraft:netherite_sword",
+              tags: ["enchant:sharpness:5"],
+              vaultState: "Stored",
+            },
+          ],
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 0 }) }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 1, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ itemId: "item-1", eligible: true }],
+        }),
+      );
+    globalThis.fetch = fetchMock;
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Checkout" }));
+
+    expect(
+      await screen.findByText("Enchanted Netherite Sword (Sharpness V)"),
+    ).toBeInTheDocument();
+    // App's own getMyItems result is reused, so checkout costs one fetch only.
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("shows an error message when fetch fails with a server error", async () => {
