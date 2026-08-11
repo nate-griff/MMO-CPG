@@ -85,6 +85,14 @@ public class VaultApiClient {
     public record LiveItemState(@SerializedName("itemId") String itemId, Double durability, Long quantity) {}
     public record SessionItem(CanonicalItem item, @SerializedName("nativeItemId") String nativeItemId, @SerializedName("durabilityFraction") Double durabilityFraction) {}
     public record SessionResponse(String id, @SerializedName("gameId") String gameId, String status, List<SessionItem> items) {}
+    /**
+     * One item's checkout verdict from {@code POST /api/games/{gameId}/eligibility}.
+     * Mirrors the Go handler's {@code eligibilityResult} exactly, including its
+     * {@code reason,omitempty} — so {@code reason} is {@code null} whenever
+     * {@code eligible} is true, and callers must not print it unguarded. The
+     * dashboard's {@code EligibilityResult} in {@code api.ts} is the same shape.
+     */
+    public record EligibilityResult(@SerializedName("itemId") String itemId, boolean eligible, String reason) {}
     public record ShopListing(String category, String subcategory, @SerializedName("sellPrice") long sellPrice, @SerializedName("buyPrice") long buyPrice) {}
 
     private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
@@ -127,6 +135,26 @@ public class VaultApiClient {
 
     public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
         return request("POST", "/api/players/me/items/import", Map.of("gameId", "minecraft", "items", items), ImportResult.class);
+    }
+
+    /**
+     * Asks the vault which of this player's {@code Stored} items may be checked
+     * out into {@code gameId}.
+     *
+     * <p>No request body, deliberately: the game is named in the path and the
+     * handler evaluates every one of the caller's own {@code Stored} items
+     * itself, reading nothing from the body. {@code dashboard/src/api.ts}'s
+     * {@code getEligibility} posts with no {@code body} for the same reason, and
+     * this stays byte-for-byte the same request so the two clients cannot drift.
+     *
+     * <p>The list is the vault's opinion at one moment, not a reservation.
+     * {@link #createSession} re-validates every id server-side inside its own
+     * transaction, so a verdict that has gone stale by the time the player
+     * presses the button comes back as a 400 rather than a bad checkout.
+     */
+    public List<EligibilityResult> getEligibility(String gameId) throws IOException, InterruptedException {
+        EligibilityResult[] result = request("POST", "/api/games/" + gameId + "/eligibility", null, EligibilityResult[].class);
+        return List.of(result);
     }
 
     public SessionResponse createSession(String gameId, List<String> itemIds) throws IOException, InterruptedException {

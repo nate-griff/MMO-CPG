@@ -11,6 +11,7 @@ import java.net.InetSocketAddress;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -183,6 +184,42 @@ class VaultApiClientTest {
         assertEquals("minecraft", resp.gameId());
         assertEquals("Active", resp.status());
         assertNull(resp.items());
+    }
+
+    /**
+     * {@code POST /api/games/{gameId}/eligibility} names the game in the path
+     * and takes no request body at all — the Go handler
+     * ({@code SessionsHandler.Eligibility}) never reads one, evaluating every
+     * one of the caller's own {@code Stored} items server-side instead. The
+     * dashboard's {@code getEligibility} posts with no {@code body} for the same
+     * reason, and this pins that the mod agrees.
+     */
+    @Test
+    void getEligibilityPostsAnEmptyBodyToTheGameScopedPath() throws IOException, InterruptedException {
+        StringBuilder captured = new StringBuilder();
+        server.createContext("/api/games/minecraft/eligibility", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            assertEquals("Bearer test-token", exchange.getRequestHeaders().getFirst("Authorization"));
+            captured.append(new String(exchange.getRequestBody().readAllBytes()));
+            byte[] body = ("[{\"itemId\":\"item-1\",\"eligible\":true},"
+                + "{\"itemId\":\"item-2\",\"eligible\":false,\"reason\":\"tier too high\"}]").getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        List<VaultApiClient.EligibilityResult> results = client.getEligibility("minecraft");
+
+        assertEquals("", captured.toString());
+        assertEquals(2, results.size());
+        assertEquals("item-1", results.get(0).itemId());
+        assertTrue(results.get(0).eligible());
+        // `reason` carries `omitempty`, so an eligible verdict simply has no such key.
+        assertNull(results.get(0).reason());
+        assertFalse(results.get(1).eligible());
+        assertEquals("tier too high", results.get(1).reason());
     }
 
     @Test

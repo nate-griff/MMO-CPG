@@ -5,6 +5,7 @@ import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -16,14 +17,65 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantment;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
- * Pulls an active checkout session's items back into the game.
+ * Starts a checkout from in-game and pulls its items back into the world.
  *
- * <h2>Why this issues a {@code /give} command instead of building an ItemStack</h2>
+ * <h2>The tab's two modes</h2>
+ *
+ * <p>{@link #build} asks the vault for an active {@code minecraft} session and
+ * shows one of two things depending on the answer:
+ *
+ * <ul>
+ *   <li><b>A session exists</b> — the Claim view: a single button that gives the
+ *       session's items to the player and closes the session out. Everything
+ *       below this section is about that path, which is the older and by far the
+ *       more dangerous of the two.</li>
+ *   <li><b>No session (a 404)</b> — the selection view: one checkbox per
+ *       {@code Stored} vault item, ticked by the player, and a button that calls
+ *       {@code POST /api/sessions} with what they ticked. On success this hands
+ *       straight over to the Claim view in place (see {@link #startCheckout}), so
+ *       the whole round trip happens without leaving the tab or the game. Before
+ *       issue #21 this branch was a dead end that told the player to go and use
+ *       the dashboard.</li>
+ * </ul>
+ *
+ * <p>The selection view is deliberately a port of {@code CheckoutView.tsx}
+ * rather than a new design: it fetches the same two lists ({@code
+ * GET /api/players/me/items} and {@code POST /api/games/minecraft/eligibility}),
+ * joins them the same way, shows ineligible items greyed out with the vault's
+ * own {@code reason} beside them rather than hiding them, and starts with
+ * <em>nothing</em> ticked. That last one is the opposite of {@link ImportTab}'s
+ * everything-ticked default, and the difference is not an oversight: an import
+ * moves an item into persistent storage, where the worst case of an accidental
+ * extra selection is having to check it out again, while a checkout moves it out
+ * into a physical, loseable {@link ItemStack}. Only what the player explicitly
+ * asked for leaves the vault.
+ *
+ * <p>The rows themselves are real {@link Checkbox} widgets over a shared
+ * {@link ScrollWindow}, the same construction {@link ImportTab} uses, including
+ * the reason the tick state lives in {@link #selectedIds} rather than on the
+ * widgets: {@code Checkbox} has no setter for its own tick, and a row scrolled
+ * out of view has its widget destroyed. An ineligible row still gets a checkbox,
+ * built with {@code active = false} — verified against 26.2 rather than assumed,
+ * since it is doing two jobs at once: {@code AbstractWidget.mouseClicked} returns
+ * false before anything else when {@code !isActive()}, and {@code Checkbox}
+ * inherits {@code AbstractWidget.WithInactiveMessage.getMessage()}, which
+ * re-styles the same label grey while leaving its text alone. So one flag both
+ * blocks the click and produces the disabled look, with no second widget shape to
+ * maintain. {@link #setSelected} refuses ineligible ids anyway: the selection,
+ * not the widget, is what {@link #startCheckout} reads, so the rule is enforced
+ * where it is load-bearing rather than only where it is visible.
+ *
+ * <h2>Why the claim issues a {@code /give} command instead of building an ItemStack</h2>
  *
  * <p>This is the grant-direction mirror of {@link InventoryScanner#removeImportedStack},
  * and it fails the same way if done naively. The mod is {@code "environment": "client"}
@@ -115,6 +167,9 @@ import java.util.Optional;
  * something that never reached the player.
  */
 public class CheckoutTab implements VaultTab {
+    /** The only game in Phase 1 — see the spec's Scope, and {@code CheckoutView.tsx}'s own constant. */
+    private static final String GAME_ID = "minecraft";
+
     private static final int BUTTON_WIDTH = 200;
     private static final int BUTTON_HEIGHT = 20;
     private static final int BUTTON_Y_OFFSET = -10;
@@ -123,6 +178,60 @@ public class CheckoutTab implements VaultTab {
     private static final int STATUS_SIDE_MARGIN = 20;
     private static final int STATUS_MIN_WIDTH = 80;
     private static final int OPAQUE_WHITE = 0xFFFFFFFF;
+
+    // ------------------------------------------------------------------
+    // Selection-view layout. Deliberately the same numbers ImportTab uses:
+    // the two tabs show the same kind of list, and a player switching between
+    // them should not have the rows jump.
+    // ------------------------------------------------------------------
+
+    /** Rows start below the control line — see {@link #CONTROL_Y}. */
+    private static final int ROW_START_Y = 64;
+    /**
+     * A checkbox is {@code Checkbox.getBoxSize(font)} = 17px tall for a
+     * single-line label on the standard 9px font, so this leaves 3px between
+     * rows.
+     */
+    private static final int ROW_HEIGHT = 20;
+    private static final int ROW_X = 20;
+
+    /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
+    private static final int CONTROL_Y = 42;
+    private static final int CONTROL_HEIGHT = 16;
+    /** Wide enough for the longest label this button wears ({@link #STARTED_LABEL}). */
+    private static final int START_BUTTON_WIDTH = 170;
+
+    /**
+     * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
+     * Game" button, whose top edge sits at {@code height - 26}. Same budget
+     * {@link ImportTab}, {@link ShopTab} and {@link MyVaultTab} use, and it
+     * matters here for {@code ImportTab}'s reason: these rows are clickable
+     * widgets, so a row drawn past the bottom would sit on top of the close
+     * button and steal its clicks.
+     */
+    private static final int BOTTOM_RESERVED = 34;
+    /**
+     * Rows held back from {@link #rowCapacity} for the status line. Two,
+     * matching {@code ImportTab}: the failure branches put a whole
+     * {@code VaultApiException} message ("vault API error 400: <body>") in
+     * there, which wraps.
+     */
+    private static final int STATUS_RESERVED_ROWS = 2;
+    private static final int STATUS_TOP_GAP = 4;
+
+    /** Label the start button wears once a session has actually been created. */
+    private static final String STARTED_LABEL = "Checkout started";
+
+    /**
+     * What an ineligible row says when the vault gave no reason at all, and
+     * what a {@code Stored} item the eligibility response never mentioned says.
+     * The second case is a real race, not a defect: the two fetches are separate
+     * requests, so an item can stop being {@code Stored} between them. Either
+     * way the row is offered read-only rather than dropped, so the player can
+     * see the item is there and simply not takeable right now.
+     */
+    private static final String NO_REASON_GIVEN = "not eligible";
+    private static final String NO_VERDICT = "not offered for checkout right now";
 
     /** {@code ItemEnchantments}'s {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}. */
     private static final int MIN_ENCHANT_LEVEL = 1;
@@ -153,13 +262,69 @@ public class CheckoutTab implements VaultTab {
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
 
+    // ------------------------------------------------------------------
+    // Selection view state. All render-thread-only, for the reason
+    // statusMessage above is: every fetch and send this tab makes is
+    // synchronous, so there is no second thread to establish an edge with.
+    // ------------------------------------------------------------------
+
+    /**
+     * Which of the two views {@link #renderExtra} is drawing. Not derivable from
+     * {@link #rows} being empty: a vault with nothing checkout-able still shows
+     * the selection view, and its status line belongs under the (absent) rows
+     * rather than centred where the Claim button would be.
+     */
+    private boolean showingSelection;
+
+    /** The joined vault items, in the vault's own order. The window and the selection index off this. */
+    private List<CheckoutRow> rows = List.of();
+
+    /**
+     * Item ids the player has ticked. Never contains an ineligible id — see
+     * {@link #setSelected} — and, per the class javadoc, is the source of truth
+     * rather than the checkbox widgets.
+     */
+    private final Set<String> selectedIds = new HashSet<>();
+
+    /** Index into {@link #rows} of the item drawn on the first row. */
+    private int scrollOffset;
+
+    /** How many rows the window is wide; {@code min(row count, row capacity)}. */
+    private int visibleCount;
+
+    /**
+     * Set the moment {@code POST /api/sessions} returns successfully, cleared
+     * only by a fresh {@link #layoutSelection}. Separate from the button's own
+     * {@code active} flag because {@link #refreshStartButton} recomputes that
+     * from the selection on every tick, and this lock has to survive the player
+     * carrying on clicking afterwards — those items are checked out now, and a
+     * second create against the same ids is at best a guaranteed 400.
+     */
+    private boolean checkoutStarted;
+
+    /** The row checkboxes currently on screen, so a scroll can take them off it again. */
+    private final List<Checkbox> rowCheckboxes = new ArrayList<>();
+
+    /**
+     * The current start button. Held rather than passed through
+     * {@code Button.OnPress} because the selection can change without a press —
+     * every checkbox click has to move this button's label and enabled state.
+     */
+    private Button startButton;
+
     @Override
     public String label() {
         return "Checkout";
     }
 
     /**
-     * Two calls, not one, because no single vault route answers both questions.
+     * Asks whether there is a session to claim, and shows whichever of the two
+     * views the answer calls for — see the class javadoc. A 404 from the
+     * active-session lookup is the ordinary "nothing checked out yet" answer
+     * rather than a failure, and is what routes into {@link #buildSelection}.
+     *
+     * <p>The claim side takes two calls, not one, because no single vault route
+     * answers both questions.
      *
      * <p>{@code GET /api/players/me/sessions/active} (the vault's {@code Active}
      * handler) writes only {@code {"id", "gameId", "status"}} — it has no
@@ -178,24 +343,35 @@ public class CheckoutTab implements VaultTab {
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;
+        // The screen cleared its widget set before calling this, so every widget
+        // reference held here is already off the screen. Dropping them now means
+        // buildRows' removal loop only ever has real work to do on the scroll
+        // path, and that a build which bails out below cannot leave
+        // refreshStartButton writing to a button nothing renders.
+        rowCheckboxes.clear();
+        startButton = null;
+        showingSelection = false;
+        sessionDetail = null;
+
         VaultApiClient.SessionResponse active;
         try {
-            active = screen.client().getActiveSession("minecraft");
+            active = screen.client().getActiveSession(GAME_ID);
         } catch (VaultApiClient.VaultApiException e) {
-            sessionDetail = null;
-            statusMessage = e.statusCode == 404
-                ? "No active checkout — start one on the dashboard."
-                : "Failed to check for a session: " + e.getMessage();
+            if (e.statusCode == 404) {
+                // No session yet, which is the ordinary state — this is where the
+                // player starts one, rather than being sent to the dashboard.
+                buildSelection(screen);
+                return;
+            }
+            statusMessage = "Failed to check for a session: " + e.getMessage();
             return;
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching MyVaultTab/ShopTab —
             // whatever owns this thread's interruption policy still needs it.
             Thread.currentThread().interrupt();
-            sessionDetail = null;
             statusMessage = "Failed to check for a session (interrupted).";
             return;
         } catch (Exception e) {
-            sessionDetail = null;
             statusMessage = "Failed to check for a session: " + e.getMessage();
             return;
         }
@@ -204,26 +380,42 @@ public class CheckoutTab implements VaultTab {
         // null for an empty body and leaves any absent field null, so neither the
         // envelope nor its id is assumed present just because the call did not throw.
         if (active == null || active.id() == null || active.id().isEmpty()) {
-            sessionDetail = null;
             statusMessage = "Active session lookup returned no session id.";
             return;
         }
 
+        if (loadSessionDetail(screen.client(), active.id())) {
+            addClaimButton(screen);
+        }
+    }
+
+    /**
+     * Loads a session's items and describes what it holds in the status line.
+     *
+     * <p>Factored out of {@link #build} because {@link #startCheckout} needs
+     * exactly the same thing: the create response carries only
+     * {@code {"id", "gameId", "status"}}, the same item-less envelope the
+     * active-session lookup returns, so a freshly created session has to be read
+     * back through {@code GET /api/sessions/{id}} before there is anything to
+     * claim. Sharing this is what makes the post-create view genuinely the same
+     * view a rebuild would produce, rather than a second one that has to be kept
+     * in step by hand.
+     *
+     * @return whether the session is claimable, i.e. whether the caller should
+     *         put a Claim button on the screen
+     */
+    private boolean loadSessionDetail(VaultApiClient client, String sessionId) {
         try {
-            sessionDetail = screen.client().getSession(active.id());
-        } catch (VaultApiClient.VaultApiException e) {
-            sessionDetail = null;
-            statusMessage = "Failed to load session details: " + e.getMessage();
-            return;
+            sessionDetail = client.getSession(sessionId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             sessionDetail = null;
             statusMessage = "Failed to load session details (interrupted).";
-            return;
+            return false;
         } catch (Exception e) {
             sessionDetail = null;
             statusMessage = "Failed to load session details: " + e.getMessage();
-            return;
+            return false;
         }
 
         List<VaultApiClient.SessionItem> items = sessionItems();
@@ -231,10 +423,13 @@ public class CheckoutTab implements VaultTab {
             // An empty tab is indistinguishable from a broken one during the
             // manual checkpoint, so say which this is.
             statusMessage = "Active session, but it holds no items.";
-            return;
+            return false;
         }
-
         statusMessage = "Active session with " + items.size() + " item(s).";
+        return true;
+    }
+
+    private void addClaimButton(VaultScreen screen) {
         screen.addRenderableWidget(Button.builder(Component.literal("Claim"), this::claim)
             .bounds(
                 screen.width / 2 - BUTTON_WIDTH / 2,
@@ -245,6 +440,499 @@ public class CheckoutTab implements VaultTab {
             .build());
     }
 
+    // ==================================================================
+    // The selection view: choosing items and creating the session.
+    // ==================================================================
+
+    /**
+     * One vault item offered for checkout, together with the vault's verdict on
+     * it. {@code reason} is only meaningful when {@code eligible} is false, and
+     * is never null in that case — {@link #joinRows} substitutes a stand-in for
+     * a verdict that carried none, since a row the player cannot tick has to say
+     * why or it reads as the tab being broken.
+     */
+    record CheckoutRow(VaultApiClient.CanonicalItem item, boolean eligible, String reason) {}
+
+    /**
+     * Fetches both halves of the selection list and joins them.
+     *
+     * <p>Two calls, because no single vault route answers both questions:
+     * {@code GET /api/players/me/items} knows what the player owns but nothing
+     * about what this game will accept, and {@code POST
+     * /api/games/{gameId}/eligibility} answers the reverse — it returns a
+     * verdict per item id and no item detail at all, not even a name. The
+     * dashboard's {@code CheckoutView} shows the raw item id precisely because
+     * it only makes the second call; making both is what lets a Minecraft row
+     * read {@code Sword (T10) x1} instead of a UUID.
+     *
+     * <p>Static and throwing rather than swallowing, so {@code CheckoutTabTest}
+     * can drive it straight against a fake vault; {@link #buildSelection} is the
+     * one production caller and is where the failure is turned into a status
+     * line.
+     */
+    static List<CheckoutRow> fetchRows(VaultApiClient client) throws IOException, InterruptedException {
+        return joinRows(client.getMyItems(), client.getEligibility(GAME_ID));
+    }
+
+    /**
+     * Joins the vault's item list to its eligibility verdicts, keyed by item id.
+     *
+     * <p>Both directions of mismatch are ordinary rather than exceptional, so
+     * neither throws. The two fetches are separate requests, so a concurrent
+     * state change lands between them routinely enough to design for:
+     * <ul>
+     *   <li><b>An item with no verdict</b> is shown, but ineligible. It cannot
+     *       be assumed takeable on no evidence, and dropping it silently would
+     *       make an item the player can see on the My Vault tab vanish from this
+     *       one with no explanation.</li>
+     *   <li><b>A verdict with no item</b> is dropped: there is nothing to draw a
+     *       row for, and the id alone is not something a player can act on.</li>
+     * </ul>
+     *
+     * <p>Non-{@code Stored} items are filtered out entirely rather than shown as
+     * ineligible. {@code GET /api/players/me/items} returns everything except
+     * {@code Consumed} — {@code Locked} and {@code CheckedOut} rows included, on
+     * purpose, so a stuck item stays visible somewhere — but none of them can be
+     * checked out, the eligibility endpoint does not evaluate them either (it
+     * queries {@code Stored} only), and this list is a "what can I take out?"
+     * list rather than an inventory. {@link MyVaultTab} is where everything the
+     * vault holds is shown.
+     */
+    static List<CheckoutRow> joinRows(
+        List<VaultApiClient.CanonicalItem> items,
+        List<VaultApiClient.EligibilityResult> eligibility
+    ) {
+        if (items == null) {
+            return List.of();
+        }
+        Map<String, VaultApiClient.EligibilityResult> verdicts = new HashMap<>();
+        if (eligibility != null) {
+            for (VaultApiClient.EligibilityResult result : eligibility) {
+                if (result != null && result.itemId() != null) {
+                    verdicts.put(result.itemId(), result);
+                }
+            }
+        }
+
+        List<CheckoutRow> joined = new ArrayList<>(items.size());
+        for (VaultApiClient.CanonicalItem item : items) {
+            if (item == null || item.id() == null || !"Stored".equals(item.vaultState())) {
+                continue;
+            }
+            VaultApiClient.EligibilityResult verdict = verdicts.get(item.id());
+            if (verdict == null) {
+                joined.add(new CheckoutRow(item, false, NO_VERDICT));
+            } else if (verdict.eligible()) {
+                joined.add(new CheckoutRow(item, true, null));
+            } else {
+                String reason = verdict.reason() == null || verdict.reason().isEmpty()
+                    ? NO_REASON_GIVEN
+                    : verdict.reason();
+                joined.add(new CheckoutRow(item, false, reason));
+            }
+        }
+        return List.copyOf(joined);
+    }
+
+    /**
+     * The no-active-session branch of {@link #build}: fetch, join, lay out and
+     * add the widgets.
+     */
+    private void buildSelection(VaultScreen screen) {
+        List<CheckoutRow> fetched;
+        try {
+            fetched = fetchRows(screen.client());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            layoutSelection(List.of(), 0);
+            statusMessage = "No active checkout. Failed to load your vault items (interrupted).";
+            return;
+        } catch (Exception e) {
+            layoutSelection(List.of(), 0);
+            statusMessage = "No active checkout. Failed to load your vault items: " + e.getMessage();
+            return;
+        }
+
+        layoutSelection(fetched, rowCapacity(screen.height));
+        statusMessage = fetched.isEmpty()
+            ? "No active checkout, and your vault holds nothing that can be checked out."
+            : "No active checkout — tick the items you want and start one.";
+        buildControls(screen);
+        buildRows(screen);
+    }
+
+    /**
+     * Puts a joined item list on the tab: nothing ticked, window back at the
+     * top, no lock. The half of {@link #buildSelection} that needs no screen,
+     * which is what lets {@code CheckoutTabTest} drive the real code path —
+     * same seam {@link ImportTab#layout} provides, and like it, on the
+     * production path too.
+     */
+    void layoutSelection(List<CheckoutRow> rows, int rowCapacity) {
+        this.rows = List.copyOf(rows);
+        this.selectedIds.clear();
+        this.visibleCount = Math.min(this.rows.size(), Math.max(0, rowCapacity));
+        this.scrollOffset = 0;
+        this.checkoutStarted = false;
+        this.showingSelection = true;
+        this.sessionDetail = null;
+    }
+
+    /**
+     * The control line: just the start button.
+     *
+     * <p>No Select All/None to go with it, unlike {@link ImportTab}. Those two
+     * exist there to make the everything-ticked default undoable in one click;
+     * here the default is nothing ticked, so the only thing a Select All would
+     * add is a single click that empties the vault into the world — the exact
+     * direction this tab should make deliberate rather than easy. It would also
+     * have to quietly skip every ineligible row, which is not what "all" reads
+     * as.
+     */
+    private void buildControls(VaultScreen screen) {
+        startButton = Button.builder(Component.literal(""), this::onStartPressed)
+            .bounds(ROW_X, CONTROL_Y, START_BUTTON_WIDTH, CONTROL_HEIGHT)
+            .build();
+        screen.addRenderableWidget(startButton);
+        refreshStartButton();
+    }
+
+    /**
+     * Replaces the row checkboxes with the ones the current {@link #scrollOffset}
+     * calls for. Called from {@link #buildSelection} — where the removals are
+     * no-ops, since the screen cleared its widget set before calling it — and
+     * from every scroll, where they are not.
+     *
+     * <p>Rebuilt rather than relabelled or re-ticked for {@link ImportTab}'s two
+     * reasons: a checkbox <em>is</em> its item, since the item id is baked into
+     * its {@code onValueChange} handler, and {@code Checkbox} has no setter for
+     * its own tick anyway.
+     */
+    private void buildRows(VaultScreen screen) {
+        for (Checkbox stale : rowCheckboxes) {
+            screen.removeWidget(stale);
+        }
+        rowCheckboxes.clear();
+
+        int y = ROW_START_Y;
+        for (CheckoutRow row : visibleRows()) {
+            String itemId = row.item().id();
+            Checkbox box = Checkbox.builder(Component.literal(rowLabel(row)), screen.font())
+                .pos(ROW_X, y)
+                .selected(selectedIds.contains(itemId))
+                // Checkbox.onPress flips its own state first and hands the new
+                // value here, so this only has to record it.
+                .onValueChange((checkbox, selected) -> setSelected(itemId, selected))
+                .build();
+            // Blocks the click and greys the label in one flag — see the class
+            // javadoc for the 26.2 mechanics this relies on.
+            box.active = row.eligible();
+            rowCheckboxes.add(box);
+            screen.addRenderableWidget(box);
+            y += ROW_HEIGHT;
+        }
+    }
+
+    /**
+     * What a row says: {@link MyVaultTab}'s existing wording, minus the
+     * {@code [state]} suffix — every row here is {@code Stored} by construction,
+     * so printing it would be noise — plus the vault's rejection reason when
+     * there is one, mirroring {@code CheckoutView.tsx}'s
+     * {@code {!r.eligible && <span> ({r.reason})</span>}}.
+     *
+     * <p>Richer per-item display (issue #24) is deliberately out of scope here.
+     */
+    static String rowLabel(CheckoutRow row) {
+        VaultApiClient.CanonicalItem item = row.item();
+        String base = String.format("%s (T%d) x%d", item.subcategory(), item.tier(), item.quantity());
+        return row.eligible() ? base : base + " — " + row.reason();
+    }
+
+    /**
+     * Records a checkbox's new state. The only path from a widget back into
+     * {@link #selectedIds}, and the place the eligibility rule is actually
+     * enforced: the row's checkbox is built inactive so this is not reachable by
+     * clicking, but {@link #startCheckout} reads the set rather than the
+     * widgets, so the set is where the guarantee has to live.
+     */
+    void setSelected(String itemId, boolean selected) {
+        if (selected) {
+            if (!isEligible(itemId)) {
+                return;
+            }
+            selectedIds.add(itemId);
+        } else {
+            selectedIds.remove(itemId);
+        }
+        refreshStartButton();
+    }
+
+    private boolean isEligible(String itemId) {
+        for (CheckoutRow row : rows) {
+            if (itemId != null && itemId.equals(row.item().id())) {
+                return row.eligible();
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Keeps the start button honest about what a press would do right now. The
+     * lock wins over the count: once a session exists those items are checked
+     * out, and ticking more rows afterwards must not quietly re-arm a second
+     * create.
+     */
+    private void refreshStartButton() {
+        Button button = this.startButton;
+        if (button == null) {
+            return;
+        }
+        button.setMessage(Component.literal(
+            checkoutStarted ? STARTED_LABEL : "Start Checkout (" + selectedIds.size() + ")"));
+        button.active = !checkoutStarted && !selectedIds.isEmpty();
+    }
+
+    /** The rows the window currently puts on screen. */
+    List<CheckoutRow> visibleRows() {
+        return rows.subList(scrollOffset, scrollOffset + visibleCount);
+    }
+
+    /**
+     * The ticked item ids, in the vault's order — on screen or not. Scrolling is
+     * a view, not a filter: a row the player ticked and then scrolled past still
+     * goes.
+     */
+    private List<String> selectedItemIds() {
+        List<String> selected = new ArrayList<>(selectedIds.size());
+        for (CheckoutRow row : rows) {
+            if (selectedIds.contains(row.item().id())) {
+                selected.add(row.item().id());
+            }
+        }
+        return selected;
+    }
+
+    /**
+     * Rows that fit between the first row and the strip reserved for "Back to
+     * Game", less the ones held back for the status line.
+     *
+     * <p>Takes the height rather than the screen so {@code CheckoutTabTest} can
+     * check the budget without a live game.
+     */
+    static int rowCapacity(int screenHeight) {
+        int fits = (screenHeight - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
+        return Math.max(0, fits - STATUS_RESERVED_ROWS);
+    }
+
+    /**
+     * Moves the window by whole rows on a wheel turn. Returns whether the event
+     * was consumed, so a vault that fits on screen — and the Claim view, which
+     * has no rows at all — leaves the wheel to whatever else might want it.
+     *
+     * <p>Only the sign of {@code scrollY} is used: a mouse reports ±1 per notch
+     * but a trackpad reports arbitrary fractions, and a fractional row has no
+     * meaning when a row is a checkbox.
+     */
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (scrollY == 0) {
+            return false;
+        }
+        int delta = scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH;
+        int target = ScrollWindow.clamp(scrollOffset + delta, rows.size(), visibleCount);
+        if (target == scrollOffset) {
+            return false;
+        }
+        scrollOffset = target;
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen != null) {
+            buildRows(currentScreen);
+        }
+        return true;
+    }
+
+    /**
+     * Resolves the screen and, when a checkout actually started, swaps the
+     * selection UI for the Claim button in place.
+     *
+     * <p>Doing the swap here rather than telling the player to switch tabs and
+     * back is the point of issue #21: the round trip is supposed to be
+     * completable from one screen. Because {@link #startCheckout} goes through
+     * the same {@link #loadSessionDetail} {@link #build} does, what the player
+     * lands on is the same view a rebuild would have produced anyway — the
+     * transition is a shortcut past a tab switch, not a second implementation of
+     * the claim view.
+     */
+    private void onStartPressed(Button button) {
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen == null) {
+            return;
+        }
+        if (!startCheckout(currentScreen.client())) {
+            return;
+        }
+        clearSelectionWidgets(currentScreen);
+        addClaimButton(currentScreen);
+    }
+
+    /**
+     * Creates the session from the current selection and reads it back so the
+     * claim view can take over.
+     *
+     * <p>Package-private, taking the client rather than reading it off the
+     * screen, so {@code CheckoutTabTest} can drive it against a fake vault —
+     * same seam {@link ImportTab#importSelected} takes.
+     *
+     * <p>Three outcomes, and they need different handling:
+     * <ul>
+     *   <li><b>The create failed.</b> Nothing left the vault, so the selection
+     *       stays exactly as it was and the button stays live: this is the
+     *       expected outcome when the eligibility snapshot went stale between the
+     *       fetch and the click (the vault re-validates every id inside its own
+     *       transaction and 400s the lot), and re-pressing is a perfectly good
+     *       response. Discarding the ticks and re-fetching would make the player
+     *       redo the selection to find out whether anything changed.</li>
+     *   <li><b>The create succeeded and the detail read back.</b> Hand over to
+     *       the claim view.</li>
+     *   <li><b>The create succeeded but the detail did not.</b> The items are
+     *       checked out regardless — the create is committed server-side — so the
+     *       button locks even though there is nothing to claim yet. Pressing it
+     *       again could only attempt a second checkout of ids that are no longer
+     *       {@code Stored}. Reopening the tab re-runs {@link #build}, which finds
+     *       the session through the ordinary active-session lookup, so the
+     *       recovery path is one the player already knows.</li>
+     * </ul>
+     *
+     * @return whether the caller should now show the Claim button
+     */
+    boolean startCheckout(VaultApiClient client) {
+        List<String> itemIds = selectedItemIds();
+        if (itemIds.isEmpty()) {
+            // Not reachable by pressing — the button is disabled at zero — but
+            // the call must still be inert rather than falling back to
+            // checking out the whole list.
+            statusMessage = "Nothing ticked — choose the items you want to check out.";
+            return false;
+        }
+
+        VaultApiClient.SessionResponse created;
+        try {
+            created = client.createSession(GAME_ID, itemIds);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            statusMessage = "Failed to start checkout (interrupted).";
+            return false;
+        } catch (Exception e) {
+            statusMessage = "Failed to start checkout: " + e.getMessage();
+            return false;
+        }
+
+        // Past this point the vault has committed the checkout, so no failure
+        // below may leave the button armed for a second attempt.
+        checkoutStarted = true;
+        refreshStartButton();
+
+        // Gson hands back null for an empty body and leaves any absent field
+        // null, so the id is not assumed present just because the call returned.
+        if (created == null || created.id() == null || created.id().isEmpty()) {
+            statusMessage = "Checkout started, but the vault returned no session id — reopen this tab to claim it.";
+            return false;
+        }
+        if (!loadSessionDetail(client, created.id())) {
+            statusMessage = statusMessage + " Checkout started — reopen this tab to claim it.";
+            return false;
+        }
+        showingSelection = false;
+        return true;
+    }
+
+    /**
+     * Takes the selection UI off the screen and forgets it, leaving the tab in
+     * the same shape a {@link #build} that found an active session would have
+     * left it. Only called after a create the vault accepted, so there is no
+     * selection left worth preserving.
+     */
+    private void clearSelectionWidgets(VaultScreen screen) {
+        for (Checkbox stale : rowCheckboxes) {
+            screen.removeWidget(stale);
+        }
+        rowCheckboxes.clear();
+        if (startButton != null) {
+            screen.removeWidget(startButton);
+            startButton = null;
+        }
+        rows = List.of();
+        selectedIds.clear();
+        visibleCount = 0;
+        scrollOffset = 0;
+    }
+
+    // ------------------------------------------------------------------
+    // Layout arithmetic, split out so CheckoutTabTest can check the placement
+    // without a live screen — the collisions that matter here (the tab bar
+    // above, the first row below, the scrollbar gutter to the right on the
+    // narrowest window) are only visible while playing.
+    // ------------------------------------------------------------------
+
+    static int controlLineTop() {
+        return CONTROL_Y;
+    }
+
+    static int controlLineBottom() {
+        return CONTROL_Y + CONTROL_HEIGHT;
+    }
+
+    static int rowStartY() {
+        return ROW_START_Y;
+    }
+
+    static int startButtonRight() {
+        return ROW_X + START_BUTTON_WIDTH;
+    }
+
+    // ------------------------------------------------------------------
+    // Package-private accessors for CheckoutTabTest. renderExtra and the
+    // button handlers are the only production readers.
+    // ------------------------------------------------------------------
+
+    String statusMessage() {
+        return statusMessage;
+    }
+
+    int scrollOffset() {
+        return scrollOffset;
+    }
+
+    int selectedCount() {
+        return selectedIds.size();
+    }
+
+    boolean isSelected(String itemId) {
+        return selectedIds.contains(itemId);
+    }
+
+    boolean showingSelection() {
+        return showingSelection;
+    }
+
+    /** Whether {@link #build} or {@link #startCheckout} would have put a Claim button up. */
+    boolean claimAvailable() {
+        return sessionDetail != null && !sessionItems().isEmpty();
+    }
+
+    /**
+     * Test-only stand-in for the button {@link #buildControls} creates, which a
+     * test cannot get at because it cannot construct a {@link VaultScreen}. A
+     * {@link Button} on its own needs nothing but the game registries, so the
+     * test builds a real one and this hands it to the same
+     * {@link #refreshStartButton} the production button goes through. Same seam
+     * {@link ImportTab#useSendButtonForTests} provides.
+     */
+    void useStartButtonForTests(Button button) {
+        this.startButton = button;
+        refreshStartButton();
+    }
+
     /**
      * Sends one {@code give} per session item, then closes the vault session out
      * with a reconcile — see this class's javadoc for why the reconcile is
@@ -253,8 +941,8 @@ public class CheckoutTab implements VaultTab {
      * <p>The reconcile is also what makes re-claiming structurally impossible
      * rather than merely discouraged: once the session is {@code Reconciled}, the
      * vault's {@code Active} lookup 404s, so switching tabs away and back re-runs
-     * {@link #build} and lands on "No active checkout" instead of a fresh Claim
-     * button.
+     * {@link #build} and lands on the selection view — a fresh checkout the
+     * player has to choose items for — instead of a fresh Claim button.
      *
      * <p>The button is always disabled afterwards, whether or not anything was
      * actually sent and regardless of the reconcile's outcome. A close is
@@ -635,16 +1323,21 @@ public class CheckoutTab implements VaultTab {
     @Override
     public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         VaultScreen currentScreen = this.screen;
-        if (currentScreen == null || statusMessage.isEmpty()) {
+        if (currentScreen == null) {
             return;
         }
-        // Word-wrapped for LinkTab/ImportTab's reason: the failure branches put a
-        // whole VaultApiException message ("vault API error 500: <body>") in here,
+        if (showingSelection) {
+            renderSelection(graphics, currentScreen);
+            return;
+        }
+        if (statusMessage.isEmpty()) {
+            return;
+        }
+        // Centred under where the Claim button sits. Word-wrapped for
+        // LinkTab/ImportTab's reason: the failure branches put a whole
+        // VaultApiException message ("vault API error 500: <body>") in here,
         // which would otherwise run off both edges.
-        int wrapWidth = Math.min(
-            STATUS_MAX_WIDTH,
-            Math.max(STATUS_MIN_WIDTH, currentScreen.width - 2 * STATUS_SIDE_MARGIN)
-        );
+        int wrapWidth = statusWrapWidth(currentScreen.width);
         graphics.textWithWordWrap(
             currentScreen.font(),
             Component.literal(statusMessage),
@@ -653,5 +1346,34 @@ public class CheckoutTab implements VaultTab {
             wrapWidth,
             OPAQUE_WHITE
         );
+    }
+
+    /**
+     * The selection view's own chrome: the scroll indicator and a status line
+     * under the last row. Left-aligned with the rows rather than centred like the
+     * claim view's, since it annotates a list that starts at {@link #ROW_X}
+     * — the same placement {@link ImportTab} uses for the same reason.
+     *
+     * <p>The rows themselves are {@link Checkbox} widgets and draw themselves.
+     */
+    private void renderSelection(GuiGraphicsExtractor graphics, VaultScreen screen) {
+        ScrollWindow.draw(graphics, screen.width, ROW_START_Y,
+            visibleCount * ROW_HEIGHT, scrollOffset, visibleCount, rows.size());
+
+        if (statusMessage.isEmpty()) {
+            return;
+        }
+        graphics.textWithWordWrap(
+            screen.font(),
+            Component.literal(statusMessage),
+            ROW_X,
+            ROW_START_Y + visibleCount * ROW_HEIGHT + STATUS_TOP_GAP,
+            statusWrapWidth(screen.width),
+            OPAQUE_WHITE
+        );
+    }
+
+    private static int statusWrapWidth(int screenWidth) {
+        return Math.min(STATUS_MAX_WIDTH, Math.max(STATUS_MIN_WIDTH, screenWidth - 2 * STATUS_SIDE_MARGIN));
     }
 }

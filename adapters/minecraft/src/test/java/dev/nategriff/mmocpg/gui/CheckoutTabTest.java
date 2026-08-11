@@ -1,8 +1,11 @@
 package dev.nategriff.mmocpg.gui;
 
 import com.mojang.serialization.Lifecycle;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.MappedRegistry;
@@ -18,30 +21,55 @@ import net.minecraft.server.Bootstrap;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.entity.EquipmentSlotGroup;
 import net.minecraft.world.item.enchantment.Enchantment;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Covers the exact string {@link CheckoutTab#buildGiveCommand} hands to the
- * server. Nothing else on the mod side is both this load-bearing and this
+ * Covers both halves of the Checkout tab.
+ *
+ * <p>The first is the exact string {@link CheckoutTab#buildGiveCommand} hands to
+ * the server. Nothing else on the mod side is both this load-bearing and this
  * unobservable: {@code sendCommand} is fire-and-forget, so a malformed component
  * is rejected server-side and reported only as a red chat line the mod never
- * sees. These assertions are the only automated check that the grammar this
+ * sees. These assertions are the only automated check that the grammar the
  * class's javadoc derived from 26.2's parser is actually what gets emitted.
  *
- * <p>No game client is needed. {@code Bootstrap.bootStrap()} is what populates
- * {@code BuiltInRegistries.ITEM} (item ids and their durability components), and
- * it runs standalone off the Minecraft jar Loom already puts on the test
- * classpath. The enchantment registry cannot come from there — enchantments are
- * datapack-driven and normally arrive over the network — so it is built by hand
- * below, which is also what lets the "enchantment this game does not have" case
- * be tested at all.
+ * <p>The second is issue #21's selection-and-create flow — the branch that runs
+ * when there is no active session. What is worth pinning there is that the
+ * client never offers the vault something the vault already told it it cannot
+ * have (an ineligible or non-{@code Stored} item), that a checkout is never
+ * started by accident (nothing is ticked by default, and the button is dead at
+ * zero), that a successful create lands the player on Claim without leaving the
+ * tab, and that a failed one leaves their selection alone to retry.
+ *
+ * <p>No game client is needed for either half. {@code Bootstrap.bootStrap()} is
+ * what populates {@code BuiltInRegistries.ITEM} (item ids and their durability
+ * components), and it runs standalone off the Minecraft jar Loom already puts on
+ * the test classpath. The enchantment registry cannot come from there —
+ * enchantments are datapack-driven and normally arrive over the network — so it
+ * is built by hand below, which is also what lets the "enchantment this game does
+ * not have" case be tested at all. The selection flow runs against a real
+ * {@link HttpServer} answering the way the vault does, driven through
+ * {@code CheckoutTab}'s package-private seams, the same concession
+ * {@code ImportTabTest} and {@code ShopTabTest} take: a {@code VaultScreen}
+ * needs a running game, but the join, the selection and the create loop do not.
  */
 class CheckoutTabTest {
     private static final String SHARPNESS = "sharpness";
@@ -288,5 +316,448 @@ class CheckoutTabTest {
         assertEquals(
             "minecraft:give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE + "] 1",
             CheckoutTab.buildGiveCommand(sessionItem("minecraft:iron_sword", -1.0, 1, List.of()), enchantments));
+    }
+
+    // ==================================================================
+    // Issue #21: starting a checkout from in-game.
+    // ==================================================================
+
+    private static final String ELIGIBILITY_PATH = "/api/games/minecraft/eligibility";
+    private static final String ITEMS_PATH = "/api/players/me/items";
+    private static final String SESSIONS_PATH = "/api/sessions";
+    private static final String SESSION_ID = "sess-1";
+
+    private HttpServer server;
+    private VaultApiClient client;
+    private CheckoutTab tab;
+
+    /** Request bodies the fake vault saw, keyed by path — written from the server thread. */
+    private final List<String> createRequests = new CopyOnWriteArrayList<>();
+    private final List<String> eligibilityRequests = new CopyOnWriteArrayList<>();
+
+    @BeforeEach
+    void startFakeVault() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.setExecutor(null);
+        server.start();
+        client = new VaultApiClient("http://localhost:" + server.getAddress().getPort(), "test-token");
+        tab = new CheckoutTab();
+    }
+
+    @AfterEach
+    void stopFakeVault() {
+        server.stop(0);
+    }
+
+    private static void respond(HttpExchange exchange, int status, String payload) throws IOException {
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    /** The vault's own {@code GET /api/players/me/items} shape, trimmed to the fields the mod reads. */
+    private void itemsServer(String... itemsJson) {
+        server.createContext(ITEMS_PATH, exchange ->
+            respond(exchange, 200, "[" + String.join(",", itemsJson) + "]"));
+    }
+
+    private static String storedItemJson(String id, String subcategory, int tier, int quantity) {
+        return itemJson(id, subcategory, tier, quantity, "Stored");
+    }
+
+    private static String itemJson(String id, String subcategory, int tier, int quantity, String vaultState) {
+        return "{\"id\":\"" + id + "\",\"category\":\"Weapon\",\"subcategory\":\"" + subcategory
+            + "\",\"tier\":" + tier + ",\"quantity\":" + quantity
+            + ",\"tags\":[],\"vaultState\":\"" + vaultState + "\"}";
+    }
+
+    /** The vault's own {@code POST /api/games/{gameId}/eligibility} shape. */
+    private void eligibilityServer(String... verdictsJson) {
+        server.createContext(ELIGIBILITY_PATH, exchange -> {
+            eligibilityRequests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath()
+                + " body=" + new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, 200, "[" + String.join(",", verdictsJson) + "]");
+        });
+    }
+
+    private static String verdictJson(String itemId, boolean eligible, String reason) {
+        return "{\"itemId\":\"" + itemId + "\",\"eligible\":" + eligible
+            + (reason == null ? "" : ",\"reason\":\"" + reason + "\"") + "}";
+    }
+
+    /**
+     * Stands in for {@code POST /api/sessions} and the {@code GET
+     * /api/sessions/{id}} that has to follow it — one context, because
+     * {@link HttpServer} matches by longest path prefix and a context at
+     * {@code /api/sessions} would otherwise swallow the detail path too.
+     */
+    private void sessionsServer(int createStatus, String... sessionItemsJson) {
+        server.createContext(SESSIONS_PATH, exchange -> {
+            if (exchange.getRequestURI().getPath().equals(SESSIONS_PATH)) {
+                createRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                respond(exchange, createStatus, createStatus == 200
+                    ? "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}"
+                    : "one or more items are not eligible\n");
+                return;
+            }
+            // The detail call, which is the only one that carries items.
+            respond(exchange, 200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\","
+                + "\"items\":[" + String.join(",", sessionItemsJson) + "]}");
+        });
+    }
+
+    private static String sessionItemJson(String id, String nativeItemId) {
+        return "{\"item\":{\"id\":\"" + id + "\",\"subcategory\":\"Sword\",\"tier\":10,\"quantity\":1,"
+            + "\"tags\":[],\"vaultState\":\"CheckedOut\"},\"nativeItemId\":\"" + nativeItemId + "\"}";
+    }
+
+    private static VaultApiClient.CanonicalItem vaultItem(String id, String vaultState) {
+        return new VaultApiClient.CanonicalItem(id, "Weapon", "Sword", 10, "Iron", List.of(), 1, vaultState);
+    }
+
+    private static VaultApiClient.EligibilityResult verdict(String itemId, boolean eligible, String reason) {
+        return new VaultApiClient.EligibilityResult(itemId, eligible, reason);
+    }
+
+    private static List<String> rowIds(List<CheckoutTab.CheckoutRow> rows) {
+        List<String> ids = new ArrayList<>(rows.size());
+        for (CheckoutTab.CheckoutRow row : rows) {
+            ids.add(row.item().id());
+        }
+        return ids;
+    }
+
+    private static Button startButton() {
+        return Button.builder(Component.literal("Start Checkout (0)"), b -> {}).bounds(0, 0, 160, 16).build();
+    }
+
+    // ------------------------------------------------------------------
+    // Joining the two fetches
+    // ------------------------------------------------------------------
+
+    /**
+     * {@code GET /api/players/me/items} returns everything the vault holds
+     * except {@code Consumed} — Locked and CheckedOut rows included, on purpose,
+     * so a stuck item stays visible on the My Vault tab. None of those can be
+     * checked out, so offering them here would only produce a guaranteed 400.
+     */
+    @Test
+    void onlyStoredItemsAreOfferedForCheckout() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored"), vaultItem("b", "Locked"), vaultItem("c", "CheckedOut")),
+            List.of(verdict("a", true, null), verdict("b", true, null), verdict("c", true, null)));
+
+        assertEquals(List.of("a"), rowIds(rows));
+    }
+
+    /** The dashboard shows the reason beside the row; so does this. */
+    @Test
+    void anIneligibleItemIsListedWithItsReason() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored")),
+            List.of(verdict("a", true, null), verdict("b", false, "tier too high")));
+
+        assertEquals(List.of("a", "b"), rowIds(rows), "an ineligible item is shown, not hidden");
+        assertTrue(rows.get(0).eligible());
+        assertFalse(rows.get(1).eligible());
+        assertTrue(CheckoutTab.rowLabel(rows.get(1)).contains("tier too high"),
+            CheckoutTab.rowLabel(rows.get(1)));
+    }
+
+    /**
+     * The two fetches are separate requests, so a state change landing between
+     * them can genuinely leave one list naming an id the other does not. Neither
+     * direction may throw, and the unmatched item must fall to ineligible rather
+     * than being offered on no evidence.
+     */
+    @Test
+    void anItemWithNoVerdictIsIneligibleRatherThanACrash() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored")),
+            List.of(verdict("a", true, null)));
+
+        assertEquals(List.of("a", "b"), rowIds(rows));
+        assertFalse(rows.get(1).eligible(), "no verdict must never mean eligible");
+        assertNotNull(rows.get(1).reason(), "and the row has to say why it cannot be ticked");
+    }
+
+    @Test
+    void aVerdictForAnItemTheVaultDidNotListIsDropped() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored")),
+            List.of(verdict("a", true, null), verdict("ghost", true, null)));
+
+        assertEquals(List.of("a"), rowIds(rows));
+    }
+
+    /** Gson leaves an omitted array null, so neither list is trusted to be there. */
+    @Test
+    void nullListsAreTolerated() {
+        assertTrue(CheckoutTab.joinRows(null, null).isEmpty());
+        assertEquals(1, CheckoutTab.joinRows(List.of(vaultItem("a", "Stored")), null).size());
+        assertTrue(CheckoutTab.joinRows(null, List.of(verdict("a", true, null))).isEmpty());
+    }
+
+    /**
+     * The wire shape, against a server that records what it actually received.
+     * {@code POST /api/games/{gameId}/eligibility} evaluates the caller's own
+     * Stored items server-side and so takes no request body — matching
+     * {@code dashboard/src/api.ts}'s {@code getEligibility}, which posts with no
+     * {@code body} either.
+     */
+    @Test
+    void eligibilityIsPostedToTheGameScopedPathWithNoBody() throws Exception {
+        itemsServer(storedItemJson("a", "Sword", 10, 1));
+        eligibilityServer(verdictJson("a", true, null));
+
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.fetchRows(client);
+
+        assertEquals(List.of("POST " + ELIGIBILITY_PATH + " body="), eligibilityRequests);
+        assertEquals(List.of("a"), rowIds(rows));
+        assertTrue(rows.get(0).eligible());
+    }
+
+    // ------------------------------------------------------------------
+    // Selection
+    // ------------------------------------------------------------------
+
+    private void layoutTwoEligibleAndOneNot() {
+        tab.layoutSelection(CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored"), vaultItem("c", "Stored")),
+            List.of(verdict("a", true, null), verdict("b", true, null), verdict("c", false, "tier too high"))), 10);
+    }
+
+    /**
+     * The opposite default to {@code ImportTab}, and deliberately so: an import
+     * puts items into safe storage, while a checkout takes them out of it and
+     * into a physical, loseable game object. Nothing leaves the vault because
+     * the player opened a tab.
+     */
+    @Test
+    void nothingIsSelectedByDefault() {
+        layoutTwoEligibleAndOneNot();
+
+        assertEquals(0, tab.selectedCount());
+        assertEquals(3, tab.visibleRows().size(), "every row is still offered, just unticked");
+    }
+
+    /**
+     * The row's checkbox is built inactive, so this is not reachable by
+     * clicking — but the selection, not the widget, is what the create call
+     * reads, so it enforces the rule itself rather than trusting the UI.
+     */
+    @Test
+    void anIneligibleRowCanNeverEnterTheSelection() {
+        layoutTwoEligibleAndOneNot();
+
+        tab.setSelected("c", true);
+
+        assertFalse(tab.isSelected("c"));
+        assertEquals(0, tab.selectedCount());
+    }
+
+    @Test
+    void theStartButtonTracksTheSelectionCountAndDisablesAtZero() {
+        Button button = startButton();
+        layoutTwoEligibleAndOneNot();
+        tab.useStartButtonForTests(button);
+
+        assertEquals("Start Checkout (0)", button.getMessage().getString());
+        assertFalse(button.active, "a press that would check out nothing must not be pressable");
+
+        tab.setSelected("a", true);
+        assertEquals("Start Checkout (1)", button.getMessage().getString());
+        assertTrue(button.active);
+
+        tab.setSelected("b", true);
+        assertEquals("Start Checkout (2)", button.getMessage().getString());
+
+        tab.setSelected("a", false);
+        assertEquals("Start Checkout (1)", button.getMessage().getString());
+        assertTrue(button.active);
+    }
+
+    /** Scrolling is a view over the rows, not a filter on them — same window {@code ImportTab} uses. */
+    @Test
+    void scrollingMovesTheWindowOverTheRows() {
+        List<VaultApiClient.CanonicalItem> items = new ArrayList<>();
+        List<VaultApiClient.EligibilityResult> verdicts = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            items.add(vaultItem("item" + i, "Stored"));
+            verdicts.add(verdict("item" + i, true, null));
+        }
+        tab.layoutSelection(CheckoutTab.joinRows(items, verdicts), 3);
+
+        assertEquals("item0", tab.visibleRows().getFirst().item().id());
+        assertTrue(tab.mouseScrolled(0, 0, 0, -1));
+        assertEquals(1, tab.scrollOffset());
+        assertEquals("item1", tab.visibleRows().getFirst().item().id());
+
+        for (int i = 0; i < 20; i++) {
+            tab.mouseScrolled(0, 0, 0, -1);
+        }
+        assertEquals(7, tab.scrollOffset(), "the window must stop with the last row visible");
+        assertFalse(tab.mouseScrolled(0, 0, 0, -1), "a scroll that changes nothing must not claim the event");
+    }
+
+    /** A row scrolled out of view is still ticked, and a ticked row still goes. */
+    @Test
+    void aRowTickedThenScrolledOutOfViewIsStillCheckedOut() throws Exception {
+        sessionsServer(200, sessionItemJson("item0", "minecraft:diamond_sword"));
+        List<VaultApiClient.CanonicalItem> items = new ArrayList<>();
+        List<VaultApiClient.EligibilityResult> verdicts = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            items.add(vaultItem("item" + i, "Stored"));
+            verdicts.add(verdict("item" + i, true, null));
+        }
+        tab.layoutSelection(CheckoutTab.joinRows(items, verdicts), 3);
+
+        tab.setSelected("item0", true);
+        for (int i = 0; i < 5; i++) {
+            tab.mouseScrolled(0, 0, 0, -1);
+        }
+        tab.startCheckout(client);
+
+        assertEquals(1, createRequests.size());
+        assertTrue(createRequests.getFirst().contains("item0"), createRequests.toString());
+    }
+
+    // ------------------------------------------------------------------
+    // Creating the session
+    // ------------------------------------------------------------------
+
+    @Test
+    void aSuccessfulCreateSendsOnlyTheTickedItemsAndLandsOnTheClaimView() {
+        sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
+        Button button = startButton();
+        layoutTwoEligibleAndOneNot();
+        tab.useStartButtonForTests(button);
+        tab.setSelected("a", true);
+
+        assertTrue(tab.startCheckout(client), "a create the vault accepted must hand over to the claim view");
+
+        assertEquals(1, createRequests.size());
+        String body = createRequests.getFirst();
+        assertTrue(body.contains("\"gameId\":\"minecraft\""), body);
+        assertTrue(body.contains("\"a\""), body);
+        assertFalse(body.contains("\"b\""), "an unticked item must never be checked out: " + body);
+        assertFalse(body.contains("\"c\""), "and an ineligible one certainly not: " + body);
+
+        assertTrue(tab.claimAvailable(), "the player must land on Claim without switching tabs");
+        assertFalse(tab.showingSelection(), "and the selection UI is done");
+        assertTrue(tab.statusMessage().contains("1 item(s)"), tab.statusMessage());
+        assertFalse(button.active, "the create already happened; a second press must not repeat it");
+    }
+
+    /**
+     * The case this branch exists for: eligibility was fetched before the click,
+     * so something else can legitimately have taken the item in between. The
+     * player must be told, and must not lose the ticks they made.
+     */
+    @Test
+    void aRejectedCreateShowsTheReasonAndKeepsTheSelection() {
+        sessionsServer(400);
+        layoutTwoEligibleAndOneNot();
+        tab.setSelected("a", true);
+        tab.setSelected("b", true);
+
+        assertFalse(tab.startCheckout(client));
+
+        assertTrue(tab.showingSelection(), "the rows stay up so the player can retry");
+        assertEquals(2, tab.selectedCount(), "and their ticks survive");
+        assertTrue(tab.isSelected("a"));
+        assertFalse(tab.claimAvailable());
+        assertTrue(tab.statusMessage().contains("not eligible"), tab.statusMessage());
+    }
+
+    @Test
+    void anUnreachableVaultLeavesTheSelectionIntact() throws IOException {
+        server.stop(0);
+        layoutTwoEligibleAndOneNot();
+        tab.setSelected("a", true);
+
+        assertFalse(tab.startCheckout(client));
+
+        assertTrue(tab.showingSelection());
+        assertEquals(1, tab.selectedCount());
+        assertFalse(tab.statusMessage().isEmpty());
+    }
+
+    /** Not reachable by pressing — the button is dead at zero — but it must still never call the vault. */
+    @Test
+    void startingWithNothingTickedNeverReachesTheVault() {
+        sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
+        layoutTwoEligibleAndOneNot();
+
+        assertFalse(tab.startCheckout(client));
+
+        assertTrue(createRequests.isEmpty(), "an empty selection must not fall back to checking out everything");
+        assertTrue(tab.showingSelection());
+    }
+
+    /**
+     * The create succeeded, so the items are checked out whatever the detail
+     * call did. Re-pressing would try to check the same ids out a second time,
+     * so the button locks even though there is no Claim to show — the player is
+     * told to reopen the tab, which re-runs {@code build()} and finds the
+     * session through the ordinary active-session path.
+     */
+    @Test
+    void aCreateWhoseDetailFetchFailsLocksTheButtonInsteadOfOfferingARetry() {
+        server.createContext(SESSIONS_PATH, exchange -> {
+            if (exchange.getRequestURI().getPath().equals(SESSIONS_PATH)) {
+                createRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                respond(exchange, 200,
+                    "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+                return;
+            }
+            respond(exchange, 500, "boom");
+        });
+        Button button = startButton();
+        layoutTwoEligibleAndOneNot();
+        tab.useStartButtonForTests(button);
+        tab.setSelected("a", true);
+
+        assertFalse(tab.startCheckout(client));
+
+        assertEquals(1, createRequests.size());
+        assertFalse(button.active, "the items are already checked out; a second create must be impossible");
+        assertFalse(tab.claimAvailable());
+        assertFalse(tab.statusMessage().isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // Layout budget
+    // ------------------------------------------------------------------
+
+    /**
+     * Rows have to fit between the control line and the strip reserved for
+     * "Back to Game", with room left for the status line — which on this tab
+     * carries whole {@code VaultApiException} messages and so wraps.
+     */
+    @Test
+    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
+        // 64 (first row) + 6*20 (rows) + 34 (reserved) = 218 -> 6 rows fit, 4 offered.
+        assertEquals(4, CheckoutTab.rowCapacity(218));
+        assertEquals(0, CheckoutTab.rowCapacity(100), "a window too short offers no rows");
+        assertEquals(0, CheckoutTab.rowCapacity(0), "and a degenerate height must not go negative");
+    }
+
+    /**
+     * The control line sits in the gap between the tab bar (bottom edge y=40)
+     * and the first row, and must clear the scrollbar gutter on the narrowest
+     * window Minecraft's GUI scaling produces. Collisions here are only visible
+     * while playing, which is exactly what makes them worth pinning.
+     */
+    @Test
+    void theStartButtonFitsBetweenTheTabBarAndTheRows() {
+        assertTrue(CheckoutTab.controlLineTop() >= 40, "the control line must clear the tab bar");
+        assertTrue(CheckoutTab.controlLineBottom() <= CheckoutTab.rowStartY(),
+            "and must sit entirely above the first row");
+        assertTrue(CheckoutTab.startButtonRight() <= ScrollWindow.left(320),
+            "the start button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
     }
 }
