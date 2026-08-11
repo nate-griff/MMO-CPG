@@ -468,6 +468,34 @@ class CheckoutTabTest {
     }
 
     /**
+     * Issue #24: the row has to name the item, not its shape. Before this, three
+     * different swords all read {@code Sword (T10) x1} and the only way to tell
+     * them apart was to check out the wrong one. The tier keeps its own
+     * {@code (T<n>)} outside the name — that is what stays meaningful in another
+     * game, and {@link TierHelp} is what explains it.
+     */
+    @Test
+    void aRowNamesTheItemItsMaterialAndItsEnchantments() {
+        VaultApiClient.CanonicalItem enchanted = new VaultApiClient.CanonicalItem(
+            "a", "Weapon", "Sword", 10, "Netherite",
+            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(enchanted), List.of(verdict("a", true, null)));
+
+        assertEquals("Enchanted Netherite Sword (Sharpness V, Unbreaking III) (T10) x1",
+            CheckoutTab.rowLabel(rows.getFirst()));
+    }
+
+    /** And the reason still lands after the name, on the rows that carry one. */
+    @Test
+    void anIneligibleRowKeepsItsReasonAfterTheRicherName() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored")), List.of(verdict("a", false, "tier too high")));
+
+        assertEquals("Iron Sword (T10) x1 — tier too high", CheckoutTab.rowLabel(rows.getFirst()));
+    }
+
+    /**
      * {@code Checkbox} never applies {@code AbstractWidget.WithInactiveMessage}'s
      * disabled re-styling to its label — it overrides {@code extractContents} and
      * renders its {@code textWidget} straight from the raw constructor message,
@@ -783,5 +811,21 @@ class CheckoutTabTest {
             "and must sit entirely above the first row");
         assertTrue(CheckoutTab.startButtonRight() <= ScrollWindow.left(320),
             "the start button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+    }
+
+    /**
+     * The tier explanation shares that line, so it has to clear the start button
+     * on one side and the scrollbar gutter on the other — a collision only
+     * visible while playing, on the narrowest window Minecraft's GUI scaling
+     * produces.
+     */
+    @Test
+    void theTierExplanationSitsBesideTheStartButtonWithoutCollidingWithEither() {
+        assertTrue(CheckoutTab.tierHelpLeft() >= CheckoutTab.startButtonRight(),
+            "the tier button must start after the start button ends");
+        assertTrue(CheckoutTab.tierHelpRight() <= ScrollWindow.left(320),
+            "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+        assertEquals(CheckoutTab.controlLineBottom(), CheckoutTab.controlLineTop() + TierHelp.HEIGHT,
+            "and shares the control line's height, so it cannot overhang the first row");
     }
 }

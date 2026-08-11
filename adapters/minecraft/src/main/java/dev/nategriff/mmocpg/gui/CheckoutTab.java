@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.ItemDisplay;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -213,6 +214,8 @@ public class CheckoutTab implements VaultTab {
     private static final int CONTROL_HEIGHT = 16;
     /** Wide enough for the longest label this button wears ({@link #STARTED_LABEL}). */
     private static final int START_BUTTON_WIDTH = 170;
+    /** Gap between the start button and {@link TierHelp}'s button beside it. */
+    private static final int TIER_HELP_GAP = 8;
 
     /**
      * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
@@ -258,16 +261,8 @@ public class CheckoutTab implements VaultTab {
      */
     private static final int INELIGIBLE_LABEL_COLOR = 0xFFA0A0A0;
 
-    /** {@code ItemEnchantments}'s {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}. */
-    private static final int MIN_ENCHANT_LEVEL = 1;
-    private static final int MAX_ENCHANT_LEVEL = 255;
-
     /** {@code GiveCommand} registers {@code count} as {@code IntegerArgumentType.integer(1)}. */
     private static final int MIN_GIVE_COUNT = 1;
-
-    private static final String ENCHANT_TAG_PREFIX = "enchant:";
-    /** {@code enchant:<id>:<level>} — see {@link InventoryScanner}'s note on the bare-path id. */
-    private static final int ENCHANT_TAG_PARTS = 3;
 
     /**
      * Not {@code volatile}, for {@link ImportTab}'s reason: every write happens in
@@ -337,6 +332,14 @@ public class CheckoutTab implements VaultTab {
      */
     private Button startButton;
 
+    /**
+     * {@link TierHelp}'s button, held for the same reason {@link #startButton}
+     * is: {@link #clearSelectionWidgets} has to take it off the screen when a
+     * started checkout swaps this tab over to the claim view, which prints no
+     * tier for it to explain.
+     */
+    private Button tierHelpButton;
+
     @Override
     public String label() {
         return "Checkout";
@@ -375,6 +378,7 @@ public class CheckoutTab implements VaultTab {
         // refreshStartButton writing to a button nothing renders.
         rowCheckboxes.clear();
         startButton = null;
+        tierHelpButton = null;
         showingSelection = false;
         sessionDetail = null;
 
@@ -604,21 +608,28 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * The control line: just the start button.
+     * The control line: the start button, and {@link TierHelp}'s explanation
+     * beside it.
      *
-     * <p>No Select All/None to go with it, unlike {@link ImportTab}. Those two
+     * <p>No Select All/None to go with them, unlike {@link ImportTab}. Those two
      * exist there to make the everything-ticked default undoable in one click;
      * here the default is nothing ticked, so the only thing a Select All would
      * add is a single click that empties the vault into the world — the exact
      * direction this tab should make deliberate rather than easy. It would also
      * have to quietly skip every ineligible row, which is not what "all" reads
      * as.
+     *
+     * <p>Only the selection view gets the tier explanation, because only the
+     * selection view prints a tier: the claim view is one button and a status
+     * line.
      */
     private void buildControls(VaultScreen screen) {
         startButton = Button.builder(Component.literal(""), this::onStartPressed)
             .bounds(ROW_X, CONTROL_Y, START_BUTTON_WIDTH, CONTROL_HEIGHT)
             .build();
         screen.addRenderableWidget(startButton);
+        tierHelpButton = TierHelp.button(tierHelpLeft(), CONTROL_Y);
+        screen.addRenderableWidget(tierHelpButton);
         refreshStartButton();
     }
 
@@ -665,11 +676,17 @@ public class CheckoutTab implements VaultTab {
      * there is one, mirroring {@code CheckoutView.tsx}'s
      * {@code {!r.eligible && <span> ({r.reason})</span>}}.
      *
-     * <p>Richer per-item display (issue #24) is deliberately out of scope here.
+     * <p>The name is {@link ItemDisplay}'s (issue #24), not the bare
+     * {@code subcategory} this used to print. It matters more here than on any
+     * other tab: this is the list a player ticks items out of, and three
+     * identical {@code Sword (T10) x1} rows are not something anyone can choose
+     * between — which is exactly the complaint issue #24 opened with. The tier
+     * stays out of the name and keeps its own {@code (T<n>)}; {@link TierHelp}'s
+     * button on the control line is where what it means lives.
      */
     static String rowLabel(CheckoutRow row) {
         VaultApiClient.CanonicalItem item = row.item();
-        String base = String.format("%s (T%d) x%d", item.subcategory(), item.tier(), item.quantity());
+        String base = String.format("%s (T%d) x%d", ItemDisplay.name(item), item.tier(), item.quantity());
         return row.eligible() ? base : base + " — " + row.reason();
     }
 
@@ -901,6 +918,10 @@ public class CheckoutTab implements VaultTab {
             screen.removeWidget(startButton);
             startButton = null;
         }
+        if (tierHelpButton != null) {
+            screen.removeWidget(tierHelpButton);
+            tierHelpButton = null;
+        }
         rows = List.of();
         selectedIds.clear();
         visibleCount = 0;
@@ -928,6 +949,14 @@ public class CheckoutTab implements VaultTab {
 
     static int startButtonRight() {
         return ROW_X + START_BUTTON_WIDTH;
+    }
+
+    static int tierHelpLeft() {
+        return startButtonRight() + TIER_HELP_GAP;
+    }
+
+    static int tierHelpRight() {
+        return tierHelpLeft() + TierHelp.WIDTH;
     }
 
     // ------------------------------------------------------------------
@@ -1263,6 +1292,14 @@ public class CheckoutTab implements VaultTab {
      * this game does not have would otherwise cost the player the whole stack, and
      * an item minus one enchantment beats no item at all.
      *
+     * <p>The tag format and the codec's level range are {@link ItemDisplay}'s
+     * constants rather than private copies: it parses the same
+     * {@code enchant:<id>:<level>} tags to build a name, and two independently
+     * maintained definitions of what a tag looks like are two chances to fix a
+     * parsing bug in only one of them. The one rule that genuinely differs
+     * between the two — what happens to an out-of-range level — is documented
+     * there, on the method that makes the other choice.
+     *
      * @param enchantmentRegistry the connected player's dynamic enchantment
      *                            registry, from {@code registryAccess()} — not a
      *                            {@code BuiltInRegistries} constant, because
@@ -1278,13 +1315,13 @@ public class CheckoutTab implements VaultTab {
         }
         List<String> entries = new ArrayList<>();
         for (String tag : item.tags()) {
-            if (tag == null || !tag.startsWith(ENCHANT_TAG_PREFIX)) {
+            if (tag == null || !tag.startsWith(ItemDisplay.ENCHANT_TAG_PREFIX)) {
                 continue;
             }
             // Task 17 stores the bare path ("sharpness", not "minecraft:sharpness"),
             // precisely so this split lands on exactly three parts.
             String[] parts = tag.split(":");
-            if (parts.length != ENCHANT_TAG_PARTS) {
+            if (parts.length != ItemDisplay.ENCHANT_TAG_PARTS) {
                 continue;
             }
             int level;
@@ -1293,7 +1330,7 @@ public class CheckoutTab implements VaultTab {
             } catch (NumberFormatException e) {
                 continue;
             }
-            if (level < MIN_ENCHANT_LEVEL || level > MAX_ENCHANT_LEVEL) {
+            if (level < ItemDisplay.MIN_ENCHANT_LEVEL || level > ItemDisplay.MAX_ENCHANT_LEVEL) {
                 continue;
             }
             // Two separate gates, because parsing an id and having that id are
