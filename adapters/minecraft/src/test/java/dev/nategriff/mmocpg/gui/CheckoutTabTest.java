@@ -468,6 +468,30 @@ class CheckoutTabTest {
     }
 
     /**
+     * {@code Checkbox} never applies {@code AbstractWidget.WithInactiveMessage}'s
+     * disabled re-styling to its label — it overrides {@code extractContents} and
+     * renders its {@code textWidget} straight from the raw constructor message,
+     * never calling {@code getMessage()} — so an ineligible row has to be styled
+     * grey by hand, on the {@link Component} itself, or it renders identically to
+     * an eligible one. Pins {@link CheckoutTab#rowLabelComponent} doing exactly
+     * that, and doing it only for ineligible rows.
+     */
+    @Test
+    void anIneligibleRowsLabelIsStyledGrey() {
+        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored")),
+            List.of(verdict("a", true, null), verdict("b", false, "tier too high")));
+
+        Component eligibleLabel = CheckoutTab.rowLabelComponent(rows.get(0));
+        Component ineligibleLabel = CheckoutTab.rowLabelComponent(rows.get(1));
+
+        assertNull(eligibleLabel.getStyle().getColor(), "an eligible row keeps the default (unstyled) colour");
+        assertNotNull(ineligibleLabel.getStyle().getColor(), "an ineligible row's label must carry an explicit colour");
+        assertEquals(0xA0A0A0, ineligibleLabel.getStyle().getColor().getValue(),
+            "must match vanilla's own AbstractWidget.WithInactiveMessage.defaultInactiveMessage grey");
+    }
+
+    /**
      * The two fetches are separate requests, so a state change landing between
      * them can genuinely leave one list naming an id the other does not. Neither
      * direction may throw, and the unmatched item must fall to ineligible rather

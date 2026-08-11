@@ -65,15 +65,28 @@ import java.util.Set;
  * the reason the tick state lives in {@link #selectedIds} rather than on the
  * widgets: {@code Checkbox} has no setter for its own tick, and a row scrolled
  * out of view has its widget destroyed. An ineligible row still gets a checkbox,
- * built with {@code active = false} — verified against 26.2 rather than assumed,
- * since it is doing two jobs at once: {@code AbstractWidget.mouseClicked} returns
- * false before anything else when {@code !isActive()}, and {@code Checkbox}
- * inherits {@code AbstractWidget.WithInactiveMessage.getMessage()}, which
- * re-styles the same label grey while leaving its text alone. So one flag both
- * blocks the click and produces the disabled look, with no second widget shape to
- * maintain. {@link #setSelected} refuses ineligible ids anyway: the selection,
- * not the widget, is what {@link #startCheckout} reads, so the rule is enforced
- * where it is load-bearing rather than only where it is visible.
+ * built with {@code active = false} — verified against 26.2 rather than assumed:
+ * {@code AbstractWidget.mouseClicked} returns false before anything else when
+ * {@code !isActive()}, so the click really is blocked, and nothing more is
+ * needed for that half. The visual half is not free, though, despite {@code
+ * Checkbox} descending from {@code AbstractWidget.WithInactiveMessage}: {@code
+ * Checkbox} overrides {@code extractContents} entirely and renders {@code
+ * this.textWidget} — a {@code MultiLineTextWidget} built once, in the
+ * constructor, straight from the raw {@code message} passed to {@code
+ * Checkbox.builder} — instead of going through {@code AbstractButton.
+ * extractDefaultLabel}, so {@code getMessage()}, the one place {@code
+ * WithInactiveMessage}'s grey re-styling would apply, is never called for the
+ * label. The same override also picks its sprite from {@code selected}/{@code
+ * isFocused()} alone, so there is no disabled sprite either. So the label is
+ * styled grey here, by hand, in {@link #rowLabelComponent}: {@code 0xA0A0A0},
+ * the same colour {@code WithInactiveMessage.defaultInactiveMessage} paints a
+ * genuinely-disabled vanilla widget with, read out of 26.2's decompiled source
+ * rather than picked arbitrarily. That works because {@code MultiLineTextWidget}
+ * honours a {@link Component}'s own style regardless of the path that got it
+ * there — it just never reaches vanilla's own disabled-label path to apply one
+ * automatically. {@link #setSelected} refuses ineligible ids anyway: the
+ * selection, not the widget, is what {@link #startCheckout} reads, so the rule
+ * is enforced where it is load-bearing rather than only where it is visible.
  *
  * <h2>Why the claim issues a {@code /give} command instead of building an ItemStack</h2>
  *
@@ -232,6 +245,18 @@ public class CheckoutTab implements VaultTab {
      */
     private static final String NO_REASON_GIVEN = "not eligible";
     private static final String NO_VERDICT = "not offered for checkout right now";
+
+    /**
+     * The grey an ineligible row's label is painted, matching the colour vanilla's
+     * own {@code AbstractWidget.WithInactiveMessage.defaultInactiveMessage} paints
+     * a genuinely-disabled widget with: {@code Style.EMPTY.withColor(-6250336)},
+     * read out of 26.2's decompiled source, which is {@code 0xA0A0A0} in RGB (the
+     * leading {@code 0xFF} above is full alpha, harmless to keep since {@code
+     * Style.withColor(int)} only reads the low 24 bits). {@code Checkbox} does not
+     * apply that colour on its own — see the class javadoc — so {@link
+     * #rowLabelComponent} applies it directly to the label {@link Component}.
+     */
+    private static final int INELIGIBLE_LABEL_COLOR = 0xFFA0A0A0;
 
     /** {@code ItemEnchantments}'s {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}. */
     private static final int MIN_ENCHANT_LEVEL = 1;
@@ -617,15 +642,15 @@ public class CheckoutTab implements VaultTab {
         int y = ROW_START_Y;
         for (CheckoutRow row : visibleRows()) {
             String itemId = row.item().id();
-            Checkbox box = Checkbox.builder(Component.literal(rowLabel(row)), screen.font())
+            Checkbox box = Checkbox.builder(rowLabelComponent(row), screen.font())
                 .pos(ROW_X, y)
                 .selected(selectedIds.contains(itemId))
                 // Checkbox.onPress flips its own state first and hands the new
                 // value here, so this only has to record it.
                 .onValueChange((checkbox, selected) -> setSelected(itemId, selected))
                 .build();
-            // Blocks the click and greys the label in one flag — see the class
-            // javadoc for the 26.2 mechanics this relies on.
+            // Blocks the click. Does NOT grey the label — that's rowLabelComponent's
+            // job, above — see the class javadoc for why active alone can't do it.
             box.active = row.eligible();
             rowCheckboxes.add(box);
             screen.addRenderableWidget(box);
@@ -646,6 +671,21 @@ public class CheckoutTab implements VaultTab {
         VaultApiClient.CanonicalItem item = row.item();
         String base = String.format("%s (T%d) x%d", item.subcategory(), item.tier(), item.quantity());
         return row.eligible() ? base : base + " — " + row.reason();
+    }
+
+    /**
+     * The {@link Component} a row's checkbox is actually built with: {@link
+     * #rowLabel}, painted {@link #INELIGIBLE_LABEL_COLOR} when the row is
+     * ineligible. Split out from {@link #rowLabel} — which stays a plain
+     * {@link String} for {@code CheckoutTabTest}'s existing assertions — because
+     * {@code Checkbox} will not grey the label on its own; see the class javadoc
+     * for why that assumption doesn't hold in 26.2 and this method is what
+     * actually produces the disabled look.
+     */
+    static Component rowLabelComponent(CheckoutRow row) {
+        return row.eligible()
+            ? Component.literal(rowLabel(row))
+            : Component.literal(rowLabel(row)).withColor(INELIGIBLE_LABEL_COLOR);
     }
 
     /**
