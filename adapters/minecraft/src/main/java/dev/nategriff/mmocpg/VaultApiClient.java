@@ -41,8 +41,21 @@ public class VaultApiClient {
      * {@code cmd/vault/main.go} does not. So that negotiation can only ever
      * fail, and pinning removes it from the connection setup path entirely
      * rather than leaving it as one more thing that can stall a first request.
+     *
+     * <p>Shared across every {@code VaultApiClient} instance rather than built
+     * per-instance. Callers like {@code LinkManager.buildClient()} and
+     * {@code WalletHud.pollTick()} construct a fresh {@code VaultApiClient}
+     * on every call specifically so the bearer token stays current (see
+     * those classes' javadoc), but an {@code HttpClient} is a heavyweight
+     * object — its own selector thread, executor, and connection pool — and
+     * carries no per-instance state of its own (the token lives in the
+     * per-request header below, not here), so there is nothing per-instance
+     * about it to isolate. Making it {@code static} lets repeated
+     * reconstruction stay cheap and lets consecutive requests to the same
+     * host reuse a pooled connection instead of paying for a fresh TCP
+     * handshake every time.
      */
-    private final HttpClient http = HttpClient.newBuilder()
+    private static final HttpClient HTTP = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(CONNECT_TIMEOUT)
         .build();
@@ -86,7 +99,7 @@ public class VaultApiClient {
             : HttpRequest.BodyPublishers.ofString(gson.toJson(body));
         builder.method(method, publisher);
 
-        HttpResponse<String> resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> resp = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() >= 400) {
             throw new VaultApiException(resp.statusCode(), resp.body());
         }

@@ -217,7 +217,7 @@ class WalletHudTest {
     }
 
     /**
-     * {@code scheduleAtFixedRate} silently cancels a task that throws, so one
+     * {@code scheduleWithFixedDelay} silently cancels a task that throws, so one
      * unreachable-vault tick must not stop the HUD updating for the rest of the
      * session — the same requirement {@code CheckoutSessionKeeper}'s heartbeat has.
      */

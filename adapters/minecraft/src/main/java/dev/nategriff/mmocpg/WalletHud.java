@@ -169,7 +169,18 @@ public class WalletHud {
             t.setDaemon(true);
             return t;
         });
-        pollExecutor.scheduleAtFixedRate(
+        // scheduleWithFixedDelay, not scheduleAtFixedRate: the latter measures
+        // the next tick from a fixed clock schedule, so a single tick that
+        // blocks for its full 15s request timeout (an unreachable vault)
+        // leaves two more ticks already "due" the moment it returns, and they
+        // fire back-to-back — a burst against a vault that just demonstrated
+        // it's unhealthy, right when backoff is what you'd want instead.
+        // scheduleWithFixedDelay starts the next tick's delay from when the
+        // previous one actually finished, so a slow tick simply pushes the
+        // next one out rather than queuing a catch-up burst. Steady-state
+        // behaviour (a poll roughly every POLL_INTERVAL_SECONDS while the
+        // vault answers quickly) is unchanged.
+        pollExecutor.scheduleWithFixedDelay(
             this::pollTick,
             POLL_INTERVAL_SECONDS,
             POLL_INTERVAL_SECONDS,
@@ -183,8 +194,9 @@ public class WalletHud {
     /**
      * One poll: asks the vault for the balance and, if it answers, publishes it.
      *
-     * <p><b>This method must not throw.</b> {@code scheduleAtFixedRate} silently
-     * cancels all future executions of a task that throws, so a single transient
+     * <p><b>This method must not throw.</b> {@code scheduleWithFixedDelay}, like
+     * {@code scheduleAtFixedRate}, silently cancels all future executions of a
+     * task that throws, so a single transient
      * failure would freeze the HUD at whatever it last showed for the rest of the
      * session — the exact staleness this class exists to fix, reintroduced by its
      * own error handling. Hence the catch-all, and hence {@code debug} rather
