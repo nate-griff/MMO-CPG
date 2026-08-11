@@ -721,6 +721,63 @@ func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStor
 	return i, err
 }
 
+const getStoredItemByOwnerAndShape = `-- name: GetStoredItemByOwnerAndShape :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
+    AND COALESCE(material, '') = COALESCE(?, '')
+    AND stats_json = ? AND tags_json = ?
+    AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1
+`
+
+type GetStoredItemByOwnerAndShapeParams struct {
+	OwnerID     string         `json:"owner_id"`
+	Category    string         `json:"category"`
+	Subcategory string         `json:"subcategory"`
+	Tier        int64          `json:"tier"`
+	Material    sql.NullString `json:"material"`
+	StatsJson   string         `json:"stats_json"`
+	TagsJson    string         `json:"tags_json"`
+}
+
+// Finds an existing Stored row with the exact same
+// category/subcategory/tier/material/stats/tags to stack a new import of a
+// stackable-in-Minecraft item onto. Unlike GetStoredItemByOwnerAndOrigin
+// (shop purchases, which are byte-identical by construction), an imported
+// item carries real per-unit data and must be compared for genuine equality
+// before two rows can be safely merged.
+func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStoredItemByOwnerAndShapeParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndShape,
+		arg.OwnerID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Tier,
+		arg.Material,
+		arg.StatsJson,
+		arg.TagsJson,
+	)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'

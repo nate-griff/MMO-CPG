@@ -265,6 +265,20 @@ SELECT * FROM canonical_items
 WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
 LIMIT 1;
 
+-- name: GetStoredItemByOwnerAndShape :one
+-- Finds an existing Stored row with the exact same
+-- category/subcategory/tier/material/stats/tags to stack a new import of a
+-- stackable-in-Minecraft item onto. Unlike GetStoredItemByOwnerAndOrigin
+-- (shop purchases, which are byte-identical by construction), an imported
+-- item carries real per-unit data and must be compared for genuine equality
+-- before two rows can be safely merged.
+SELECT * FROM canonical_items
+WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
+    AND COALESCE(material, '') = COALESCE(?, '')
+    AND stats_json = ? AND tags_json = ?
+    AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1;
+
 -- name: UpdateCanonicalItemQuantity :one
 UPDATE canonical_items SET quantity = sqlc.arg(quantity) WHERE id = sqlc.arg(id) RETURNING *;
 

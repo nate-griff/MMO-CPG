@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -142,6 +143,39 @@ func (h *ItemsImportHandler) importOne(
 	if quantity < 1 {
 		quantity = 1
 	}
+
+	// Only resources Minecraft itself treats as stackable can merge: any
+	// native item with durability (mapping.MaxDurability set) is a tool,
+	// weapon, or armor piece, and vanilla gives those a max stack size of 1
+	// regardless of shape equality -- two "identical" swords are still two
+	// distinct physical items.
+	if !mapping.MaxDurability.Valid {
+		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
+			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
+			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
+		})
+		switch {
+		case err == nil:
+			updated, err := txQueries.UpdateCanonicalItemQuantity(ctx, db.UpdateCanonicalItemQuantityParams{
+				ID: existing.ID, Quantity: existing.Quantity + quantity,
+			})
+			if err != nil {
+				return models.CanonicalItem{}, nil, fmt.Errorf("failed to stack imported item: %w", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return models.CanonicalItem{}, nil, fmt.Errorf("failed to commit import: %w", err)
+			}
+			canonicalItem, err := models.CanonicalItemFromDB(updated)
+			if err != nil {
+				return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert stacked item: %w", err)
+			}
+			return canonicalItem, nil, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return models.CanonicalItem{}, nil, fmt.Errorf("failed to check for an existing stack: %w", err)
+		}
+		// sql.ErrNoRows: no matching Stored row yet, fall through to mint below.
+	}
+
 	row, err := txQueries.CreateCanonicalItem(ctx, db.CreateCanonicalItemParams{
 		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
