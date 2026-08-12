@@ -28,6 +28,17 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 		t.Fatalf("opening db: %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
+	// Mirror cmd/vault/main.go's connection setup, including
+	// SetMaxOpenConns(1) -- see reconcile.newTestQueries for why this isn't
+	// incidental: without it, this DB pool can open more than one physical
+	// connection under concurrent load, and concurrent writers each holding
+	// their own connection produce genuine SQLITE_BUSY ("database is
+	// locked") errors that the single-connection production config
+	// (via serialized access, not real parallelism) never sees. Tests that
+	// drive the router concurrently need to run under the same concurrency
+	// envelope the server actually runs in, or they can "find" bugs that
+	// only exist because the test itself under-constrained the pool.
+	sqlDB.SetMaxOpenConns(1)
 	if err := migrations.Run(sqlDB); err != nil {
 		t.Fatalf("running migrations: %v", err)
 	}
