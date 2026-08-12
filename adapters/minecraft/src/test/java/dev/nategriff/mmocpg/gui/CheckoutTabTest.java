@@ -169,9 +169,9 @@ class CheckoutTabTest {
     @Test
     void plainStackableItemGetsNoComponentBrackets() {
         String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:coal", null, 32, List.of()), enchantments);
+            sessionItem("minecraft:coal", null, 32, List.of()), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:coal 32", command);
+        assertEquals("give @s minecraft:coal 32", command);
     }
 
     /**
@@ -182,26 +182,26 @@ class CheckoutTabTest {
     @Test
     void damagedItemGetsAbsoluteDamageTaken() {
         String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:iron_sword", 0.5, 1, List.of()), enchantments);
+            sessionItem("minecraft:iron_sword", 0.5, 1, List.of()), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE / 2 + "] 1", command);
+        assertEquals("give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE / 2 + "] 1", command);
     }
 
     @Test
     void pristineItemGetsZeroDamage() {
         String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:iron_sword", 1.0, 1, List.of()), enchantments);
+            sessionItem("minecraft:iron_sword", 1.0, 1, List.of()), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=0] 1", command);
+        assertEquals("give @s minecraft:iron_sword[minecraft:damage=0] 1", command);
     }
 
     /** A non-damageable item has no damage component, so the fraction is dropped, not emitted as 0. */
     @Test
     void durabilityOnNonDamageableItemIsIgnored() {
         String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:coal", 0.5, 1, List.of()), enchantments);
+            sessionItem("minecraft:coal", 0.5, 1, List.of()), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:coal 1", command);
+        assertEquals("give @s minecraft:coal 1", command);
     }
 
     /**
@@ -213,19 +213,19 @@ class CheckoutTabTest {
     @Test
     void enchantedItemUsesBareIdToLevelMap() {
         String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")), enchantments);
+            sessionItem("minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
     }
 
     @Test
     void damagedAndEnchantedItemCarriesBothComponents() {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:iron_sword", 0.5, 1, List.of("enchant:sharpness:5", "enchant:unbreaking:3")),
-            enchantments);
+            enchantments, false);
 
         assertEquals(
-            "minecraft:give @s minecraft:iron_sword[minecraft:damage=125,"
+            "give @s minecraft:iron_sword[minecraft:damage=125,"
                 + "minecraft:enchantments={\"minecraft:sharpness\":5,\"minecraft:unbreaking\":3}] 1",
             command);
     }
@@ -233,16 +233,16 @@ class CheckoutTabTest {
     @Test
     void unknownNativeItemIdIsSkipped() {
         assertNull(CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:not_a_real_item", null, 1, List.of()), enchantments));
+            sessionItem("minecraft:not_a_real_item", null, 1, List.of()), enchantments, false));
     }
 
     @Test
     void malformedNativeItemIdIsSkipped() {
         assertNull(CheckoutTab.buildGiveCommand(
-            sessionItem("NOT AN ID", null, 1, List.of()), enchantments));
+            sessionItem("NOT AN ID", null, 1, List.of()), enchantments, false));
         assertNull(CheckoutTab.buildGiveCommand(
-            sessionItem(null, null, 1, List.of()), enchantments));
-        assertNull(CheckoutTab.buildGiveCommand(null, enchantments));
+            sessionItem(null, null, 1, List.of()), enchantments, false));
+        assertNull(CheckoutTab.buildGiveCommand(null, enchantments, false));
     }
 
     /**
@@ -255,9 +255,9 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:diamond_sword", null, 1,
                 List.of("enchant:not_a_real_enchantment:2", "enchant:sharpness:5")),
-            enchantments);
+            enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
     }
 
     /** {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}; 999 would fail the component parse. */
@@ -266,9 +266,9 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:diamond_sword", null, 1,
                 List.of("enchant:sharpness:999", "enchant:unbreaking:3")),
-            enchantments);
+            enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:unbreaking\":3}] 1", command);
+        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:unbreaking\":3}] 1", command);
     }
 
     /**
@@ -280,9 +280,9 @@ class CheckoutTabTest {
         String command = CheckoutTab.buildGiveCommand(
             sessionItem("minecraft:diamond_sword", null, 1,
                 List.of("enchant::5", "enchant:sharpness:not_a_number", "enchant:sharpness", "not_an_enchant_tag")),
-            enchantments);
+            enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:diamond_sword 1", command);
+        assertEquals("give @s minecraft:diamond_sword 1", command);
     }
 
     @Test
@@ -290,9 +290,9 @@ class CheckoutTabTest {
         VaultApiClient.CanonicalItem item = new VaultApiClient.CanonicalItem(
             "item-1", "Resource", "Coal", 1, null, null, 8, "CheckedOut");
         String command = CheckoutTab.buildGiveCommand(
-            new VaultApiClient.SessionItem(item, "minecraft:coal", null), enchantments);
+            new VaultApiClient.SessionItem(item, "minecraft:coal", null), enchantments, false);
 
-        assertEquals("minecraft:give @s minecraft:coal 8", command);
+        assertEquals("give @s minecraft:coal 8", command);
     }
 
     /** {@code GiveCommand} registers count as {@code integer(1)}, so 0 is not a legal count. */
@@ -312,11 +312,33 @@ class CheckoutTabTest {
      */
     @Test
     void damageIsClampedAtBothEnds() {
-        assertEquals("minecraft:give @s minecraft:iron_sword[minecraft:damage=0] 1", CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:iron_sword", 2.0, 1, List.of()), enchantments));
+        assertEquals("give @s minecraft:iron_sword[minecraft:damage=0] 1", CheckoutTab.buildGiveCommand(
+            sessionItem("minecraft:iron_sword", 2.0, 1, List.of()), enchantments, false));
         assertEquals(
-            "minecraft:give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE + "] 1",
-            CheckoutTab.buildGiveCommand(sessionItem("minecraft:iron_sword", -1.0, 1, List.of()), enchantments));
+            "give @s minecraft:iron_sword[minecraft:damage=" + IRON_SWORD_MAX_DAMAGE + "] 1",
+            CheckoutTab.buildGiveCommand(sessionItem("minecraft:iron_sword", -1.0, 1, List.of()), enchantments, false));
+    }
+
+    /**
+     * The opt-in path for a Bukkit-family server with a plugin shadowing
+     * {@code /give} (e.g. EssentialsX) — see issue #40 and {@code VaultConfig#load}.
+     * Vanilla-safe {@code false} is covered by every test above; this and the
+     * next test are the only two that exercise {@code true}.
+     */
+    @Test
+    void namespacedCommandsFlagPrefixesGiveWithMinecraft() {
+        String command = CheckoutTab.buildGiveCommand(
+            sessionItem("minecraft:coal", null, 32, List.of()), enchantments, true);
+
+        assertEquals("minecraft:give @s minecraft:coal 32", command);
+    }
+
+    @Test
+    void namespacedCommandsFlagDoesNotAffectItemArgumentComponents() {
+        String command = CheckoutTab.buildGiveCommand(
+            sessionItem("minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")), enchantments, true);
+
+        assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
     }
 
     // ==================================================================

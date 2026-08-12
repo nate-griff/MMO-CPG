@@ -131,11 +131,26 @@ public class InventoryScanner {
      * @param slotIndex a raw {@link Inventory} index as produced by
      *                  {@link #scanForImport}, translated to the command
      *                  argument's own slot-name scheme by {@link #commandSlotName}
+     * @param useNamespacedCommands see {@link dev.nategriff.mmocpg.VaultConfig#load}
+     *                              — {@code false} on vanilla, {@code true} only
+     *                              for a Bukkit-family server with a plugin
+     *                              shadowing {@code /item}
      */
-    public static void removeImportedStack(LocalPlayer player, int slotIndex) {
-        player.connection.sendCommand(
-            "minecraft:item replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air"
-        );
+    public static void removeImportedStack(LocalPlayer player, int slotIndex, boolean useNamespacedCommands) {
+        player.connection.sendCommand(buildRemoveCommand(slotIndex, useNamespacedCommands));
+    }
+
+    /**
+     * Builds {@link #removeImportedStack}'s command string without sending it,
+     * so its exact grammar is testable the same way {@code CheckoutTab.buildGiveCommand}
+     * is — the {@code minecraft:} prefix toggle is otherwise unverifiable
+     * without a live server. {@code minecraft:air} in the {@code with} argument
+     * is a resource-location item id, not a command name, so it stays
+     * namespaced unconditionally regardless of {@code useNamespacedCommands}.
+     */
+    static String buildRemoveCommand(int slotIndex, boolean useNamespacedCommands) {
+        String itemCommandName = useNamespacedCommands ? "minecraft:item" : "item";
+        return itemCommandName + " replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air";
     }
 
     /**

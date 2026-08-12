@@ -14,7 +14,7 @@ class VaultConfigTest {
 
     @Test
     void loadReturnsDefaultUrlWhenNoFileExists(@TempDir Path configDir) {
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals(DEFAULT_BASE_URL, baseUrl);
     }
 
@@ -33,7 +33,7 @@ class VaultConfigTest {
         Files.createDirectories(modDir);
         Files.writeString(modDir.resolve("vault-config.json"), "{\"baseUrl\":\"https://vault.example.com\"}");
 
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals("https://vault.example.com", baseUrl);
     }
 
@@ -43,7 +43,7 @@ class VaultConfigTest {
         Files.createDirectories(modDir);
         Files.writeString(modDir.resolve("vault-config.json"), "{ this is not valid json ");
 
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals(DEFAULT_BASE_URL, baseUrl);
     }
 
@@ -53,7 +53,7 @@ class VaultConfigTest {
         Files.createDirectories(modDir);
         Files.writeString(modDir.resolve("vault-config.json"), "{}");
 
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals(DEFAULT_BASE_URL, baseUrl);
     }
 
@@ -63,7 +63,7 @@ class VaultConfigTest {
         Files.createDirectories(modDir);
         Files.writeString(modDir.resolve("vault-config.json"), "{\"baseUrl\":\"   \"}");
 
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals(DEFAULT_BASE_URL, baseUrl);
     }
 
@@ -73,7 +73,7 @@ class VaultConfigTest {
         Files.createDirectories(modDir);
         Files.writeString(modDir.resolve("vault-config.json"), "{\"baseUrl\":null}");
 
-        String baseUrl = VaultConfig.load(configDir);
+        String baseUrl = VaultConfig.load(configDir).baseUrl();
         assertEquals(DEFAULT_BASE_URL, baseUrl);
     }
 
@@ -86,7 +86,52 @@ class VaultConfigTest {
 
         VaultConfig.load(configDir);
 
-        assertEquals("https://vault.example.com", VaultConfig.load(configDir));
+        assertEquals("https://vault.example.com", VaultConfig.load(configDir).baseUrl());
         assertTrue(Files.readString(configFile).contains("vault.example.com"));
+    }
+
+    // ==================================================================
+    // Issue #40: useNamespacedCommands opt-in.
+    // ==================================================================
+
+    @Test
+    void loadDefaultsUseNamespacedCommandsToFalseWhenNoFileExists(@TempDir Path configDir) {
+        assertFalse(VaultConfig.load(configDir).useNamespacedCommands());
+    }
+
+    @Test
+    void loadWritesDefaultConfigFileWithNamespacedCommandsFalse(@TempDir Path configDir) throws Exception {
+        VaultConfig.load(configDir);
+
+        Path configFile = configDir.resolve("mmocpg").resolve("vault-config.json");
+        assertTrue(Files.readString(configFile).contains("\"useNamespacedCommands\":false"));
+    }
+
+    @Test
+    void loadReturnsTrueWhenFileSetsUseNamespacedCommands(@TempDir Path configDir) throws Exception {
+        Path modDir = configDir.resolve("mmocpg");
+        Files.createDirectories(modDir);
+        Files.writeString(modDir.resolve("vault-config.json"),
+            "{\"baseUrl\":\"https://vault.example.com\",\"useNamespacedCommands\":true}");
+
+        assertTrue(VaultConfig.load(configDir).useNamespacedCommands());
+    }
+
+    @Test
+    void loadDefaultsUseNamespacedCommandsToFalseWhenKeyIsMissing(@TempDir Path configDir) throws Exception {
+        Path modDir = configDir.resolve("mmocpg");
+        Files.createDirectories(modDir);
+        Files.writeString(modDir.resolve("vault-config.json"), "{\"baseUrl\":\"https://vault.example.com\"}");
+
+        assertFalse(VaultConfig.load(configDir).useNamespacedCommands());
+    }
+
+    @Test
+    void loadDefaultsUseNamespacedCommandsToFalseWhenFileIsMalformedJson(@TempDir Path configDir) throws Exception {
+        Path modDir = configDir.resolve("mmocpg");
+        Files.createDirectories(modDir);
+        Files.writeString(modDir.resolve("vault-config.json"), "{ this is not valid json ");
+
+        assertFalse(VaultConfig.load(configDir).useNamespacedCommands());
     }
 }

@@ -56,6 +56,22 @@ class LinkManagerTest {
         assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
     }
 
+    // ==================================================================
+    // Issue #40: useNamespacedCommands opt-in.
+    // ==================================================================
+
+    @Test
+    void twoArgConstructorDefaultsUseNamespacedCommandsToFalse(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        assertFalse(manager.useNamespacedCommands());
+    }
+
+    @Test
+    void threeArgConstructorSetsUseNamespacedCommands(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080", true);
+        assertTrue(manager.useNamespacedCommands());
+    }
+
     @Test
     void loadSavedTokenReadsPersistedTokenAndSetsLinkedState(@TempDir Path configDir) throws Exception {
         Path modDir = configDir.resolve("mmocpg");

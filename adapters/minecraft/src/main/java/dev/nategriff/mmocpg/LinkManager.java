@@ -49,15 +49,27 @@ public class LinkManager {
 
     private final Path tokenFilePath;
     private final String baseUrl;
+    private final boolean useNamespacedCommands;
     private final Gson gson = new Gson();
     private volatile State state = State.NOT_LINKED;
     private volatile String currentToken;
     private volatile ScheduledExecutorService pollExecutor;
     private volatile int generation = 0;
 
+    /** Equivalent to {@link #LinkManager(Path, String, boolean)} with {@code useNamespacedCommands} false. */
     public LinkManager(Path configDir, String baseUrl) {
+        this(configDir, baseUrl, false);
+    }
+
+    public LinkManager(Path configDir, String baseUrl, boolean useNamespacedCommands) {
         this.tokenFilePath = configDir.resolve("mmocpg").resolve("adapter-token.json");
         this.baseUrl = baseUrl;
+        this.useNamespacedCommands = useNamespacedCommands;
+    }
+
+    /** See {@link VaultConfig#load}'s javadoc for what this flag means and when to set it. */
+    public boolean useNamespacedCommands() {
+        return useNamespacedCommands;
     }
 
     public State getState() {

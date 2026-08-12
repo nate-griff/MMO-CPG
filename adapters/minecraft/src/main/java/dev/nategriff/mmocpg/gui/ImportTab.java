@@ -443,7 +443,8 @@ public class ImportTab implements VaultTab {
             statusMessage = "No player in world — nothing to import.";
             return;
         }
-        importSelected(currentScreen.client(), slot -> InventoryScanner.removeImportedStack(player, slot));
+        boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
+        importSelected(currentScreen.client(), slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands));
     }
 
     /**

@@ -1158,7 +1158,7 @@ public class CheckoutTab implements VaultTab {
         int sent = 0;
         List<VaultApiClient.LiveItemState> claimedStates = new ArrayList<>();
         for (VaultApiClient.SessionItem sessionItem : items) {
-            String command = buildGiveCommand(sessionItem, enchantmentRegistry);
+            String command = buildGiveCommand(sessionItem, enchantmentRegistry, screen.linkManager().useNamespacedCommands());
             if (command == null) {
                 continue;
             }
@@ -1337,10 +1337,15 @@ public class CheckoutTab implements VaultTab {
      *                            dynamic registry the client only learns from the
      *                            server it is connected to — see
      *                            {@link #enchantmentsOverride}
+     * @param useNamespacedCommands see {@link dev.nategriff.mmocpg.VaultConfig#load}
+     *                              — {@code false} on vanilla, {@code true} only
+     *                              for a Bukkit-family server with a plugin
+     *                              shadowing {@code /give}
      */
     static String buildGiveCommand(
         VaultApiClient.SessionItem sessionItem,
-        Registry<Enchantment> enchantmentRegistry
+        Registry<Enchantment> enchantmentRegistry,
+        boolean useNamespacedCommands
     ) {
         if (sessionItem == null || sessionItem.nativeItemId() == null) {
             return null;
@@ -1373,7 +1378,8 @@ public class CheckoutTab implements VaultTab {
         if (!overrides.isEmpty()) {
             itemArgument.append('[').append(String.join(",", overrides)).append(']');
         }
-        return "minecraft:give @s " + itemArgument + " " + giveCount(sessionItem.item());
+        String giveCommandName = useNamespacedCommands ? "minecraft:give" : "give";
+        return giveCommandName + " @s " + itemArgument + " " + giveCount(sessionItem.item());
     }
 
     /**

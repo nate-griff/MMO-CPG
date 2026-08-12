@@ -755,10 +755,11 @@ public class ShopTab implements VaultTab {
             setInventorySellStatus("No player in world — nothing to sell.", true);
             return;
         }
+        boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
         sellFromInventory(
             currentScreen.client(),
             InventoryScanner.scanForImport(player),
-            slot -> InventoryScanner.removeImportedStack(player, slot),
+            slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands),
             button
         );
     }

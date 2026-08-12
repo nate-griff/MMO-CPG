@@ -15,7 +15,8 @@ public class MmoCpgMod implements ClientModInitializer {
     public void onInitializeClient() {
         LOGGER.info("MMO CPG vault mod initializing");
         Path configDir = FabricLoader.getInstance().getConfigDir();
-        LinkManager linkManager = new LinkManager(configDir, VaultConfig.load(configDir));
+        VaultConfig.Settings settings = VaultConfig.load(configDir);
+        LinkManager linkManager = new LinkManager(configDir, settings.baseUrl(), settings.useNamespacedCommands());
         linkManager.loadSavedToken();
         ModKeybindings.register(linkManager);
         VaultCommand.register(linkManager);
