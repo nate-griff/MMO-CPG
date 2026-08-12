@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -339,6 +340,34 @@ class CheckoutTabTest {
             sessionItem("minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")), enchantments, true);
 
         assertEquals("minecraft:give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+    }
+
+    // ==================================================================
+    // Issue #43: the post-claim world save can no longer go through
+    // `/save-all flush` — confirmed via decompiled `Commands.java` that
+    // SaveAllCommand is only registered for CommandSelection.DEDICATED,
+    // never CommandSelection.INTEGRATED, so it was unreachable from any
+    // singleplayer or LAN-hosted-singleplayer world regardless of
+    // permission level. requestWorldSave now calls straight into
+    // IntegratedServer.saveEverything instead (see its javadoc). That
+    // method needs a live game client to exercise meaningfully (a real
+    // Minecraft.getInstance() and a real IntegratedServer, neither of
+    // which exist in this headless suite — same boundary this class's
+    // own javadoc already draws for VaultScreen-dependent code), so the
+    // only slice testable here is the null-server guard.
+    // ==================================================================
+
+    /**
+     * {@code IntegratedServer.getSingleplayerServer()} is {@code @Nullable}
+     * even when {@code isLocalServer()} is true (confirmed via decompiled
+     * {@code Minecraft.java}); this pins that {@code
+     * saveIntegratedServer} treats that as a harmless no-op rather than a
+     * crash, since a claim must never fail because the crash-safety save
+     * mitigation couldn't run.
+     */
+    @Test
+    void saveIntegratedServerIsANoOpWhenThereIsNoServer() {
+        assertDoesNotThrow(() -> CheckoutTab.saveIntegratedServer(null));
     }
 
     // ==================================================================

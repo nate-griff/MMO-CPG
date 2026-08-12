@@ -10,6 +10,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -1188,7 +1189,7 @@ public class CheckoutTab implements VaultTab {
         // Consumed — see requestWorldSave's javadoc for why this specific
         // ordering, and for the honest limits of what it does and doesn't fix.
         if (sent > 0) {
-            requestWorldSave(player);
+            requestWorldSave();
         }
 
         // Always attempt to close the session, even when sent == 0 (every item was
@@ -1205,8 +1206,9 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * Forces an immediate, flushed world save via {@code /save-all flush}, sent
-     * before {@link #closeSession} rather than after.
+     * Forces an immediate, flushed world save by calling straight into the
+     * integrated server's own {@code saveEverything}, sent before {@link
+     * #closeSession} rather than after.
      *
      * <p>This exists for a specific, reported failure: {@code give}'s effect on
      * the world only survives a crash if it has already been written to disk.
@@ -1216,45 +1218,76 @@ public class CheckoutTab implements VaultTab {
      * call returns. A crash landing between an unset claim and the next
      * autosave used to mean the item was gone from the world save (never
      * persisted) <em>and</em> already {@code Consumed} server-side: a genuine
-     * double loss, not just a duplication risk. Sending this first, before the
+     * double loss, not just a duplication risk. Doing this first, before the
      * vault is told anything is Consumed, means that if a crash does land in
      * that window, the world has already been asked to save the given items
      * before the vault gives up its copy.
      *
      * <p>This is a mitigation, not a guarantee, and is deliberately scoped as
      * one — see GitHub issue #20 for the fuller design discussion this was
-     * intentionally kept out of. {@code sendCommand} is fire-and-forget, the
-     * same as every other command this class sends, so there is still no
-     * confirmation the save actually finished before {@link #closeSession}
-     * runs right after it; closing that gap for real would mean either
-     * blocking on a save-complete signal (this mod has no reliable one — the
-     * chat feedback {@code save-all} sends back is exactly the kind of
-     * string-matching this codebase avoids everywhere else) or building actual
-     * two-phase-commit semantics between the vault and the world save, which
-     * is out of scope for a Phase 1 stability pass. What this narrows the risk
-     * window down to is "however long {@code save-all flush} takes to
-     * complete for one small singleplayer world" — typically well under a
-     * second — instead of "up to a full autosave interval," which is the
-     * concrete improvement this issue asked for. Note this synchronously
-     * stalls the integrated server's own thread (not the render thread — no
-     * repeat of issue #27) for that duration, so a brief tick hitch right
-     * after Claim is expected and is this fix working, not a regression.
+     * intentionally kept out of. Full transactional safety between the vault
+     * and the world save (two-phase-commit semantics) is out of scope for a
+     * Phase 1 stability pass. What this narrows the risk window down to is
+     * "however long a flushed save takes to complete for one small
+     * singleplayer world" — typically well under a second — instead of "up to
+     * a full autosave interval," which is the concrete improvement this issue
+     * asked for.
      *
-     * <p>This specifically works because {@code /give} writes to the
-     * player's own data file ({@code playerdata/<uuid>.dat}), and {@code
-     * MinecraftServer.saveEverything} saves player data before it saves
-     * chunks — confirmed via decompiled source. A command that only forced a
-     * chunk save would not have covered what this fix exists to protect.
+     * <p><b>Why this doesn't go through the {@code /save-all flush} command
+     * anymore (see GitHub issue #43):</b> that was this method's original
+     * mechanism, and it can <em>never</em> work on an integrated server —
+     * confirmed via the real decompiled {@code Commands.java} constructor.
+     * {@code SaveAllCommand.register} (along with {@code save-off}/{@code
+     * save-on}/{@code stop}/{@code whitelist}/{@code ban}/{@code op}/{@code
+     * deop}/{@code transfer}/{@code perf}) is only invoked when {@code
+     * CommandSelection.includeDedicated} is true, and {@code MinecraftServer}
+     * always builds its dispatcher with {@code CommandSelection.INTEGRATED}
+     * whenever {@code isDedicatedServer()} is false — which {@link
+     * IntegratedServer#isDedicatedServer()} hardcodes to {@code false}
+     * unconditionally, LAN-published or not. So {@code save-all} is never
+     * registered in singleplayer's or LAN-hosted-singleplayer's Brigadier
+     * command tree at all, regardless of permission level or "Allow Cheats"
+     * state; sending it always produced "Unknown command" — exactly what was
+     * reported. This is not a race, a permission gap, or a one-off testing
+     * artifact: it is 100% reproducible, by vanilla design, in every
+     * singleplayer world there is. (It does work on a real dedicated server,
+     * which is why earlier live testing on a hosted/dedicated server saw it
+     * succeed — dedicated servers build with {@code
+     * CommandSelection.DEDICATED}, which does include it.)
      *
-     * <p>{@code save-all} requires permission level 4 ({@code
+     * <p>The fix calls {@code MinecraftServer.saveEverything} directly on the
+     * {@link IntegratedServer} instance living in this same JVM — the exact
+     * method {@code SaveAllCommand} itself calls server-side, just invoked
+     * straight as a Java call instead of round-tripping through a command
+     * dispatcher that was never going to contain this node. Bypassing the
+     * dispatcher also means the old level-4-permission gate ({@code
      * Commands.LEVEL_OWNERS}, confirmed via decompiled {@code
-     * SaveAllCommand.java}) rather than {@code give}/{@code item}'s level 2 —
-     * a stricter gate than the rest of this mod relies on. A singleplayer
-     * world with cheats enabled grants the local player every permission
-     * level, the same gate that already makes {@code give} work, so this does
-     * not add a new permission requirement in practice; on a dedicated server
-     * it would need a level-4 op specifically, one tier above what claiming
-     * already needs.
+     * SaveAllCommand.java}) no longer applies — this call needs no permission
+     * check at all, which is arguably more correct: a crash-safety mitigation
+     * for item loss should not have depended on the player having cheats
+     * enabled in the first place. This specifically still covers what it
+     * needs to because {@code /give} writes to the player's own data file
+     * ({@code playerdata/<uuid>.dat}), and {@code saveEverything} saves player
+     * data before it saves chunks — confirmed via decompiled source.
+     *
+     * <p>Calling {@code MinecraftServer.executeBlocking} also closes a gap
+     * the old fire-and-forget {@code sendCommand} approach could not: it
+     * genuinely blocks the calling (client) thread until the server thread
+     * finishes running the save, via a plain {@code
+     * CompletableFuture.join()} (confirmed via decompiled {@code
+     * BlockableEventLoop.executeBlocking} — safe to call from a thread other
+     * than the server's own; the two loops are distinct threads in the same
+     * process, and this is the same mechanism vanilla's own {@code
+     * IntegratedServer.halt} uses to reach into the server from the client
+     * thread). That means, unlike before, {@link #closeSession} now runs only
+     * after the save has actually completed — real confirmation, not an
+     * assumption. The tradeoff is that this method now blocks the GUI/render
+     * thread for however long the flushed save takes (still well under a
+     * second for one small world) rather than only stalling the server's own
+     * thread — a brief visible hitch right after Claim is expected and is
+     * this fix working, not a regression (no repeat of issue #27, since this
+     * is a bounded, one-shot block tied to a user-initiated action, not an
+     * unbounded synchronous network call on every frame).
      *
      * <p>Only fires in singleplayer ({@code Minecraft.isLocalServer()} —
      * confirmed via decompiled source to track exactly "connected to our own
@@ -1264,16 +1297,36 @@ public class CheckoutTab implements VaultTab {
      * server down with it. On a real dedicated/hosted server the client
      * disconnecting has no effect on the server's own independent save
      * schedule, so there is nothing this call protects against there — and
-     * live multiplayer testing confirmed it costs something real instead: a
-     * visible lag spike, plus a startling (if harmless) visual glitch where
-     * claimed items briefly render as both in-inventory and dropped on the
-     * ground until the save finishes. See GitHub issue #35.
+     * live multiplayer testing confirmed the old command-based version cost
+     * something real instead: a visible lag spike, plus a startling (if
+     * harmless) visual glitch where claimed items briefly render as both
+     * in-inventory and dropped on the ground until the save finishes. See
+     * GitHub issue #35.
      */
-    private static void requestWorldSave(LocalPlayer player) {
-        if (!Minecraft.getInstance().isLocalServer()) {
+    private static void requestWorldSave() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (!minecraft.isLocalServer()) {
             return;
         }
-        player.connection.sendCommand("save-all flush");
+        saveIntegratedServer(minecraft.getSingleplayerServer());
+    }
+
+    /**
+     * Split out from {@link #requestWorldSave} purely so the null-server guard
+     * is testable without a running game client. {@code Minecraft.getInstance()}
+     * is a real singleton that is {@code null} outside a booted client, so
+     * nothing upstream of this call (including the {@code isLocalServer()}
+     * check) can run in this module's headless test suite — this is the one
+     * piece of the mechanism that can, and it is the cheap-insurance branch
+     * described in {@link #requestWorldSave}'s javadoc: {@code
+     * getSingleplayerServer()} is {@code @Nullable} even when {@code
+     * isLocalServer()} is true, and this must not throw if that ever happens.
+     */
+    static void saveIntegratedServer(IntegratedServer server) {
+        if (server == null) {
+            return;
+        }
+        server.executeBlocking(() -> server.saveEverything(true, true, true));
     }
 
     /**
