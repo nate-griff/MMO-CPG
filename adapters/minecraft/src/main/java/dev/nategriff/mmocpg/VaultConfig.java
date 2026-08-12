@@ -34,6 +34,7 @@ public final class VaultConfig {
      */
     public record Settings(String baseUrl, boolean useNamespacedCommands) {}
 
+    /** {@code Boolean}, not {@code boolean}: a missing key must be distinguishable (as null) from an explicit {@code false}. */
     private record ConfigFile(String baseUrl, Boolean useNamespacedCommands) {}
 
     private VaultConfig() {
