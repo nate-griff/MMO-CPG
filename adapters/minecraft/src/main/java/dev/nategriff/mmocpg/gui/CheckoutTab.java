@@ -4,6 +4,8 @@ import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ItemDisplay;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.StringSplitter;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
@@ -88,6 +90,22 @@ import java.util.Set;
  * automatically. {@link #setSelected} refuses ineligible ids anyway: the
  * selection, not the widget, is what {@link #startCheckout} reads, so the rule
  * is enforced where it is load-bearing rather than only where it is visible.
+ *
+ * <p>Left uncapped, a {@code Checkbox.builder} call sizes itself to the label's
+ * full natural width — {@code Checkbox.Builder}'s own {@code maxWidth} field
+ * defaults to {@code getDefaultWidth(message, font)}, read out of 26.2's
+ * decompiled bytecode — which is exactly wrong once {@link ItemDisplay#name}
+ * (issue #24) can hand a row a name far longer than the {@code subcategory}
+ * this used to print: the row would simply grow past the edge of the screen,
+ * taking the trailing {@code (T<n>) x<qty>} and eligibility reason with it.
+ * {@link #buildRows} bounds both the label text and the widget itself to the
+ * row's real available width — see {@link #labelMaxWidth} and the
+ * {@code .maxWidth(rowWidth)} call there for why it needs both: {@code
+ * Checkbox} wraps an over-width label onto a second line rather than clipping
+ * or ellipsising it (its {@code textWidget} is a two-row {@code
+ * MultiLineTextWidget}), so a {@code maxWidth} bound on its own would still
+ * risk pushing the trailing fields onto a line the player has to notice is
+ * there rather than keeping them visible on the first.
  *
  * <h2>Why the claim issues a {@code /give} command instead of building an ItemStack</h2>
  *
@@ -208,6 +226,16 @@ public class CheckoutTab implements VaultTab {
      */
     private static final int ROW_HEIGHT = 20;
     private static final int ROW_X = 20;
+    /**
+     * Pixel gap {@code Checkbox} leaves between its box sprite and the start of
+     * its label — {@code Checkbox.SPACING}, a private constant, read as {@code
+     * 4} out of 26.2's decompiled bytecode ({@code getDefaultWidth} computes
+     * {@code getBoxSize(font) + 4 + font.width(message)}). Needed here because
+     * {@link #labelMaxWidth} has to reserve the same box-plus-gap space
+     * {@code Checkbox} itself will, or a label truncated to the row's full
+     * available width would still make the checkbox wider than the row.
+     */
+    private static final int CHECKBOX_LABEL_SPACING = 4;
 
     /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
     private static final int CONTROL_Y = 42;
@@ -650,11 +678,32 @@ public class CheckoutTab implements VaultTab {
         }
         rowCheckboxes.clear();
 
+        // Bounds both the label text (truncated with an ellipsis, so the
+        // trailing tier/quantity/reason survive) and the checkbox widget itself
+        // (.maxWidth below) to the row's actual available width — see the
+        // class javadoc's note on why a bare Checkbox.builder call with no
+        // width bound is exactly the bug this fixes. Computed once per build
+        // rather than per row: neither the font nor the screen width changes
+        // between rows.
+        Font font = screen.font();
+        StringSplitter splitter = font.getSplitter();
+        int rowWidth = rowMaxWidth(screen.width);
+        int labelWidth = labelMaxWidth(screen.width, font);
+
         int y = ROW_START_Y;
         for (CheckoutRow row : visibleRows()) {
             String itemId = row.item().id();
-            Checkbox box = Checkbox.builder(rowLabelComponent(row), screen.font())
+            Checkbox box = Checkbox.builder(rowLabelComponent(row, splitter, labelWidth), font)
                 .pos(ROW_X, y)
+                // A pre-truncated label already fits within labelWidth, so this
+                // is a backstop against Checkbox's own default sizing (which,
+                // uncapped, grows to the label's full natural width — see the
+                // class javadoc) rather than the thing doing the truncating:
+                // Checkbox wraps an over-width label across up to two lines
+                // instead of clipping or ellipsising it, which would push the
+                // trailing fields onto a second line the player may never
+                // scroll to, not keep them visible the way an ellipsis does.
+                .maxWidth(rowWidth)
                 .selected(selectedIds.contains(itemId))
                 // Checkbox.onPress flips its own state first and hands the new
                 // value here, so this only has to record it.
@@ -691,6 +740,37 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
+     * {@link #rowLabel(CheckoutRow)}, with the name truncated (ellipsised, via
+     * {@link RowText#truncate}) when the full row would not fit in {@code
+     * maxWidth} pixels — so {@code (T<n>) x<qty>} and, on an ineligible row,
+     * the trailing {@code — <reason>}, never get pushed off screen by a long
+     * {@link ItemDisplay#name} (issue #24 made those far longer than the bare
+     * {@code subcategory} this used to print). Matters more here than on
+     * {@link MyVaultTab}: the trailing text is a checkbox {@link Component}
+     * label, not hand-drawn text with nothing else claiming the row, and
+     * {@code Checkbox} wraps rather than clips an over-length label (see
+     * {@link #buildRows}) — a label this method leaves too wide can push the
+     * suffix onto a second, invisible line instead of merely running off the
+     * right edge.
+     *
+     * <p>The suffix is built and measured first and never itself truncated,
+     * the same split {@link MyVaultTab#rowLabel(
+     * dev.nategriff.mmocpg.VaultApiClient.CanonicalItem, StringSplitter, int)}
+     * makes: it is short, fixed-shape, and the one part of the row that must
+     * survive; what is left over after it is the name's budget.
+     *
+     * <p>Package-private so {@code CheckoutTabTest} can assert truncation
+     * against a hand-built {@link StringSplitter} without a live game.
+     */
+    static String rowLabel(CheckoutRow row, StringSplitter splitter, int maxWidth) {
+        VaultApiClient.CanonicalItem item = row.item();
+        String suffix = String.format(" (T%d) x%d", item.tier(), item.quantity())
+            + (row.eligible() ? "" : " — " + row.reason());
+        int nameBudget = maxWidth - (int) Math.ceil(splitter.stringWidth(suffix));
+        return RowText.truncate(splitter, ItemDisplay.name(item), nameBudget) + suffix;
+    }
+
+    /**
      * The {@link Component} a row's checkbox is actually built with: {@link
      * #rowLabel}, painted {@link #INELIGIBLE_LABEL_COLOR} when the row is
      * ineligible. Split out from {@link #rowLabel} — which stays a plain
@@ -703,6 +783,37 @@ public class CheckoutTab implements VaultTab {
         return row.eligible()
             ? Component.literal(rowLabel(row))
             : Component.literal(rowLabel(row)).withColor(INELIGIBLE_LABEL_COLOR);
+    }
+
+    /** {@link #rowLabelComponent(CheckoutRow)}, built from the width-bounded {@link #rowLabel(CheckoutRow, StringSplitter, int)}. */
+    static Component rowLabelComponent(CheckoutRow row, StringSplitter splitter, int maxWidth) {
+        String label = rowLabel(row, splitter, maxWidth);
+        return row.eligible() ? Component.literal(label) : Component.literal(label).withColor(INELIGIBLE_LABEL_COLOR);
+    }
+
+    /**
+     * Pixel budget available for a whole row — checkbox box, gap and label —
+     * before it reaches whatever sits at the right edge of the screen. Bounded
+     * by {@link ScrollWindow#left}, the same scrollbar-gutter reference point
+     * {@link #startButtonRight()} and {@link #tierHelpRight()} below are
+     * already measured against, and the one {@code CheckoutTabTest} polices
+     * for those widgets at the narrowest GUI-scaled width.
+     */
+    static int rowMaxWidth(int screenWidth) {
+        return ScrollWindow.left(screenWidth) - ROW_X;
+    }
+
+    /**
+     * Pixel budget left for the label {@link Component} itself once {@link
+     * #rowMaxWidth}'s row budget has paid for the checkbox's own box sprite
+     * and the gap {@link #CHECKBOX_LABEL_SPACING} leaves before the label
+     * starts — see {@link Checkbox#getBoxSize} and this class's own
+     * {@link #CHECKBOX_LABEL_SPACING}, both read out of 26.2's decompiled
+     * {@code Checkbox.getDefaultWidth}, which computes a checkbox's natural
+     * width as exactly {@code getBoxSize(font) + 4 + font.width(message)}.
+     */
+    static int labelMaxWidth(int screenWidth, Font font) {
+        return rowMaxWidth(screenWidth) - Checkbox.getBoxSize(font) - CHECKBOX_LABEL_SPACING;
     }
 
     /**

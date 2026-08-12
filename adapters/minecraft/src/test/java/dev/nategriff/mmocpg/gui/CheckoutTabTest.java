@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.StringSplitter;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderSet;
@@ -493,6 +494,81 @@ class CheckoutTabTest {
             List.of(vaultItem("a", "Stored")), List.of(verdict("a", false, "tier too high")));
 
         assertEquals("Iron Sword (T10) x1 — tier too high", CheckoutTab.rowLabel(rows.getFirst()));
+    }
+
+    // ------------------------------------------------------------------
+    // Width-bounded rows: a long ItemDisplay name must not push the tier,
+    // quantity or eligibility reason off the row — the checkbox label this
+    // becomes wraps rather than clips an over-length string (see the class
+    // javadoc), so a name left untruncated could push the suffix onto a
+    // second, invisible line instead of merely running off the edge. See
+    // RowTextTest for the truncation algorithm itself; these pin the
+    // integration, at the narrowest GUI-scaled width this codebase already
+    // treats as its floor.
+    // ------------------------------------------------------------------
+
+    /**
+     * A real {@link StringSplitter}, not a fake of it, driven by a
+     * hand-written {@code WidthProvider} rather than a live font — see
+     * {@code RowTextTest}'s class javadoc for why that is a faithful stand-in:
+     * {@code Font.plainSubstrByWidth}/{@code Font.width} are themselves
+     * nothing but thin wrappers over exactly this splitter, confirmed against
+     * 26.2's decompiled bytecode.
+     */
+    private static final int CHAR_WIDTH = 6;
+    private static final StringSplitter FIXED_WIDTH_SPLITTER =
+        new StringSplitter((codePoint, style) -> CHAR_WIDTH);
+
+    /**
+     * The reviewer's own fixture: this exact string measured to roughly
+     * 350-390px including the checkbox/padding overhead — past both the
+     * 310px scrollbar-gutter boundary this tab's own layout tests police for
+     * widgets, and past a 320px screen entirely. Pins that the name gets
+     * truncated and the {@code (T<n>) x<qty>} that follows it survives whole.
+     */
+    @Test
+    void aLongNameIsTruncatedButTierAndQuantitySurviveAtTheNarrowestGuiScaledWidth() {
+        VaultApiClient.CanonicalItem fullyEnchanted = new VaultApiClient.CanonicalItem(
+            "a", "Weapon", "Sword", 10, "Netherite",
+            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
+        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
+            List.of(fullyEnchanted), List.of(verdict("a", true, null))).getFirst();
+        int maxWidth = CheckoutTab.rowMaxWidth(320);
+
+        String label = CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth);
+
+        assertTrue(label.endsWith(" (T10) x1"), "the tier/quantity suffix must survive whole: " + label);
+        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
+        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
+            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
+    }
+
+    /** The eligibility reason is the other field that must never be the one that gets clipped. */
+    @Test
+    void anIneligibleRowsReasonSurvivesTruncationAtTheNarrowestGuiScaledWidth() {
+        VaultApiClient.CanonicalItem fullyEnchanted = new VaultApiClient.CanonicalItem(
+            "a", "Weapon", "Sword", 10, "Netherite",
+            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
+        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
+            List.of(fullyEnchanted), List.of(verdict("a", false, "tier too high"))).getFirst();
+        int maxWidth = CheckoutTab.rowMaxWidth(320);
+
+        String label = CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth);
+
+        assertTrue(label.endsWith(" (T10) x1 — tier too high"), "the reason must survive whole: " + label);
+        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
+        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
+            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
+    }
+
+    /** A name short enough to already fit must render exactly as it always has — truncation is a fallback, not a rewrite. */
+    @Test
+    void aShortNameIsUntouchedEvenAtTheNarrowestGuiScaledWidth() {
+        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
+            List.of(vaultItem("a", "Stored")), List.of(verdict("a", true, null))).getFirst();
+        int maxWidth = CheckoutTab.rowMaxWidth(320);
+
+        assertEquals(CheckoutTab.rowLabel(row), CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth));
     }
 
     /**

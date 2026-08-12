@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.ItemDisplay;
 import dev.nategriff.mmocpg.VaultApiClient;
+import net.minecraft.client.StringSplitter;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
@@ -120,9 +121,17 @@ public class MyVaultTab implements VaultTab {
         // One row of the budget goes to the "...and N more" line when there is one.
         int shown = truncated ? capacity - 1 : items.size();
 
+        // The row is hand-drawn text with no width-clamping widget under it, so
+        // this tab has to bound the name itself. Same right-edge reference point
+        // CheckoutTab and this tab's own control-line tests already use — see
+        // rowMaxWidth's javadoc for why it is the scrollbar gutter rather than the
+        // raw screen edge even though this tab draws no scrollbar of its own.
+        StringSplitter splitter = currentScreen.font().getSplitter();
+        int maxWidth = rowMaxWidth(currentScreen.width);
         int y = ROW_START_Y;
         for (int i = 0; i < shown; i++) {
-            graphics.text(currentScreen.font(), Component.literal(rowLabel(items.get(i))), ROW_X, y, COLOR_TEXT);
+            graphics.text(currentScreen.font(),
+                Component.literal(rowLabel(items.get(i), splitter, maxWidth)), ROW_X, y, COLOR_TEXT);
             y += ROW_HEIGHT;
         }
         if (truncated) {
@@ -149,6 +158,52 @@ public class MyVaultTab implements VaultTab {
     static String rowLabel(VaultApiClient.CanonicalItem item) {
         return String.format("%s (T%d) x%d [%s]",
             ItemDisplay.name(item), item.tier(), item.quantity(), item.vaultState());
+    }
+
+    /**
+     * {@link #rowLabel(VaultApiClient.CanonicalItem)}, with the name truncated
+     * (ellipsised, via {@link RowText#truncate}) when the full row would not
+     * fit in {@code maxWidth} pixels — so the {@code (T<n>) x<qty> [state]}
+     * suffix, which comes after the name and is the part a player must always
+     * be able to read, never gets pushed off the edge of the screen by a long
+     * {@link ItemDisplay#name} (issue #24 made those far longer than the bare
+     * {@code subcategory} this used to print, e.g. {@code "Enchanted Netherite
+     * Sword (Sharpness V, Unbreaking III)"}).
+     *
+     * <p>The suffix is built and measured first and never itself truncated —
+     * it is short and fixed-shape, unlike the name, and it is the one part of
+     * the row {@link #renderExtra} cannot afford to lose. What is left over
+     * after it is the name's budget.
+     *
+     * <p>Package-private so {@code MyVaultTabTest} can assert truncation
+     * against a hand-built {@link StringSplitter}, the same seam
+     * {@link RowText} exists to provide without needing a live game.
+     */
+    static String rowLabel(VaultApiClient.CanonicalItem item, StringSplitter splitter, int maxWidth) {
+        String suffix = String.format(" (T%d) x%d [%s]", item.tier(), item.quantity(), item.vaultState());
+        int nameBudget = maxWidth - (int) Math.ceil(splitter.stringWidth(suffix));
+        return RowText.truncate(splitter, ItemDisplay.name(item), nameBudget) + suffix;
+    }
+
+    /**
+     * Pixel budget a row's text has to fit in before it starts running into
+     * whatever sits at the right edge of the screen.
+     *
+     * <p>Bounded by {@link ScrollWindow#left}, not the raw screen width, even
+     * though this tab draws no scrollbar of its own (see the class javadoc):
+     * it is the same right-edge reference point {@link #tierHelpRight()} and
+     * {@code CheckoutTab}'s row budget are already measured against, so a row
+     * here stays clear of the gutter a scrollbar would occupy if this tab ever
+     * grew one, rather than running all the way to the screen edge only this
+     * tab would be allowed to touch.
+     *
+     * <p>Package-private, not {@code private}, so {@code MyVaultTabTest} can
+     * compute the same budget {@link #renderExtra} does rather than
+     * duplicating the arithmetic — the same reason {@link #rowStartY()} and
+     * {@link #tierHelpRight()} below are exposed.
+     */
+    static int rowMaxWidth(int screenWidth) {
+        return ScrollWindow.left(screenWidth) - ROW_X;
     }
 
     /**

@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
+import net.minecraft.client.StringSplitter;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.server.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,6 +61,58 @@ class MyVaultTabTest {
     void aRowWithNoMaterialOrTagsStillRenders() {
         assertEquals("Sword (T10) x1 [Stored]",
             MyVaultTab.rowLabel(item("Sword", null, null, 1, "Stored")));
+    }
+
+    // ------------------------------------------------------------------
+    // Width-bounded rows: a long ItemDisplay name must not push the tier,
+    // quantity or vault state off the row. See RowTextTest for the truncation
+    // algorithm itself; these pin the integration — that MyVaultTab reserves
+    // the suffix's width before truncating the name, at the narrowest
+    // GUI-scaled width this codebase already treats as its floor.
+    // ------------------------------------------------------------------
+
+    /**
+     * A real {@link StringSplitter}, not a fake of it, driven by a
+     * hand-written {@code WidthProvider} rather than a live font — see
+     * {@code RowTextTest}'s class javadoc for why that is a faithful stand-in
+     * and not a shortcut: {@code Font.plainSubstrByWidth}/{@code Font.width}
+     * are themselves nothing but thin wrappers over exactly this splitter,
+     * confirmed against 26.2's decompiled bytecode.
+     */
+    private static final int CHAR_WIDTH = 6;
+    private static final StringSplitter FIXED_WIDTH_SPLITTER =
+        new StringSplitter((codePoint, style) -> CHAR_WIDTH);
+
+    /**
+     * The finding this fix answers: a fully-enchanted item's {@link
+     * dev.nategriff.mmocpg.ItemDisplay#name} is long enough to overflow a row
+     * even at the narrowest GUI-scaled width ({@code ScrollWindow.left(320)}),
+     * and the tier/quantity/vault-state suffix — the one thing a name alone
+     * cannot say — sits after the name and so is exactly what gets clipped
+     * first with no bound in place. Pins that the suffix survives whole and
+     * the whole row actually fits in the budget it was truncated against.
+     */
+    @Test
+    void aLongNameIsTruncatedButTierCountAndVaultStateSurviveAtTheNarrowestGuiScaledWidth() {
+        VaultApiClient.CanonicalItem fullyEnchanted = item("Sword", "Netherite",
+            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
+        int maxWidth = MyVaultTab.rowMaxWidth(320);
+
+        String label = MyVaultTab.rowLabel(fullyEnchanted, FIXED_WIDTH_SPLITTER, maxWidth);
+
+        assertTrue(label.endsWith(" (T10) x1 [Stored]"), "the suffix must survive whole: " + label);
+        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
+        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
+            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
+    }
+
+    /** A name short enough to already fit must render exactly as it always has — truncation is a fallback, not a rewrite. */
+    @Test
+    void aShortNameIsUntouchedEvenAtTheNarrowestGuiScaledWidth() {
+        VaultApiClient.CanonicalItem plain = item("Coal", null, List.of(), 64, "Locked");
+        int maxWidth = MyVaultTab.rowMaxWidth(320);
+
+        assertEquals(MyVaultTab.rowLabel(plain), MyVaultTab.rowLabel(plain, FIXED_WIDTH_SPLITTER, maxWidth));
     }
 
     /**
