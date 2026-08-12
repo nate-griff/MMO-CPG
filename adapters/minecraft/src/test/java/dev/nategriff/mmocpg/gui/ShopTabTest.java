@@ -1041,4 +1041,164 @@ class ShopTabTest {
         assertFalse(tab.inventorySellIsError(),
             "the inventory sell error flag must be cleared on rebuild");
     }
+
+    // ---------------------------------------------------------------------
+    // Shared trade-executor contention (issue #46). In production, ShopTab's
+    // no-arg constructor wires both dispatchTrade (the row buttons) and
+    // dispatchInventorySellStack (the "Sell inventory" loop) to the same
+    // static TRADE_EXECUTOR -- exactly what `background` stands in for here,
+    // since every test in this class hands the same ManualExecutor to both
+    // sell/buy and sellFromInventory. The live report was "an individual
+    // Sell/Buy times out after a Sell inventory run", with a wireshark trace
+    // that actually showed a fast, correct 400 rather than a timeout for one
+    // such click -- and a separate report of the game appearing to freeze
+    // while spam-selling a row until the vault ran out of that item. These
+    // tests use the fake executors to pin down what actually happens in both
+    // scenarios, rather than theorizing from the class javadoc's shared-
+    // executor reasoning alone.
+    // ---------------------------------------------------------------------
+
+    /**
+     * The contention hypothesis, made precise. {@link #dispatchInventorySellStack}
+     * only ever has one of its own tasks on {@code tradeExecutor} at a time --
+     * stack {@code i + 1} is dispatched from inside the render-thread
+     * continuation that reconciles stack {@code i}, not eagerly -- so a row
+     * trade dispatched while a 20-stack run is under way cannot be sitting
+     * behind more than the one stack currently queued/running: stacks 1-19
+     * are simply not on the executor yet to queue behind. This is the
+     * opposite of "waits behind the entire backlog" and is provable purely
+     * from dispatch order on the fake executor, without needing real time to
+     * pass.
+     */
+    @Test
+    void aRowTradeQueuedDuringABulkSellRunWaitsBehindOnlyTheCurrentStackNotTheWholeBacklog() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        List<InventoryScanner.ScannedStack> manyStacks = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            manyStacks.add(stack(i, COAL_ITEM, 1));
+        }
+        tab.sellFromInventory(client, manyStacks, new RemovedSlots(), inventorySellButton(), r -> { });
+
+        // Stack 0 is the only bulk-sell request queued so far.
+        assertEquals(1, background.pendingCount());
+
+        // A row Sell lands right now -- "an individual sell during/shortly
+        // after a Sell inventory run", the scenario from the report.
+        AtomicInteger sellHits = acceptAt("/api/shop/minecraft/sell");
+        Button rowButton = tradeButton();
+        tab.sell(client, "Iron", rowButton);
+
+        // If the row trade queued behind the run's entire remaining
+        // backlog, there would need to be ~20 tasks ahead of it. There are
+        // exactly two: stack 0 (already queued before the click) and the
+        // row trade itself. Stacks 1-19 are not on the executor at all yet.
+        assertEquals(2, background.pendingCount(),
+            "only the one currently in-flight bulk stack sits ahead of the row trade -- not the other 19");
+
+        background.runNext(); // stack 0's HTTP call
+        assertEquals(1, sellDirectRequests.size());
+        assertEquals(0, sellHits.get(), "the row trade has not run yet -- it was second in the FIFO queue");
+
+        background.runNext(); // the row trade's HTTP call, ahead of stack 1
+        assertEquals(1, sellHits.get(), "the row trade got through right behind the one stack that was ahead of it");
+        assertEquals(1, sellDirectRequests.size(),
+            "stack 1 still has not been dispatched -- it waits on stack 0's render-thread turn, not on the row trade");
+
+        // Nothing is left stuck: draining the rest reconciles the row trade
+        // and finishes the bulk run normally, regardless of the interleaving
+        // above.
+        drainInventorySell();
+
+        assertTrue(rowButton.active, "the row trade must still come back re-enabled despite the contention");
+        assertEquals("Sold 1 Iron.", tab.statusMessage());
+        assertEquals(20, sellDirectRequests.size(), "the bulk run still sells every stack once drained");
+
+        // And the row's in-flight tracking was actually cleared, not just
+        // the button re-enabled by coincidence: a second click dispatches a
+        // fresh request rather than being silently ignored as still in flight.
+        tab.sell(client, "Iron", rowButton);
+        assertEquals(1, background.pendingCount(), "a later click on the same row must be able to dispatch again");
+    }
+
+    /**
+     * The other half of the contention question: does a row trade's
+     * {@code inFlight} entry or button ever fail to clean up when it had to
+     * wait behind a bulk-sell stack, which would look like a permanent
+     * freeze rather than a bounded queueing delay? Traces
+     * {@link ShopTab#dispatchTrade} end to end for a click issued while a
+     * bulk stack is mid-flight: the completion callback in {@code dispatchTrade}
+     * runs unconditionally after its try/catch (success, rejection, or
+     * transport failure all reach {@code finishTrade}), so there is no path
+     * from a queued-behind-bulk-sell row trade that leaves it disabled
+     * forever.
+     */
+    @Test
+    void aRowTradeThatWaitedBehindABulkStackStillFullyReconciles() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 1), stack(1, COAL_ITEM, 1)),
+            new RemovedSlots(), inventorySellButton(), r -> { });
+
+        // Queue a row trade right behind the in-flight first stack.
+        rejectWith("/api/shop/minecraft/sell", 400, "insufficient quantity in vault");
+        Button rowButton = tradeButton();
+        tab.sell(client, "Iron", rowButton);
+        assertFalse(rowButton.active, "disabled immediately on click, before anything has actually run");
+
+        drainInventorySell();
+
+        assertTrue(rowButton.active, "a rejected trade that had to wait behind a bulk stack must still re-enable");
+        assertTrue(tab.statusIsError());
+        assertTrue(tab.statusMessage().contains("insufficient quantity in vault"), tab.statusMessage());
+    }
+
+    /**
+     * The second report folded into #46: a freeze when spam-selling a row
+     * until the vault has none of that item left. The vault's real
+     * {@code Sell} handler (vault/internal/api/shop.go) answers "nothing
+     * left to sell" as a plain, fast 400 -- {@code GetStoredItemByOwnerAndSubcategory}
+     * plus a quantity comparison, no loop, no lock held across requests --
+     * so this stands that shape up against the fake executors: several
+     * successful sells, then the vault starts saying no. Each click must
+     * still dispatch, resolve, and re-enable independently; if a request's
+     * {@code inFlight} state ever failed to clear, the click after it could
+     * not dispatch at all, which is exactly the "click does nothing, looks
+     * frozen" symptom the report describes.
+     */
+    @Test
+    void sellingARowRepeatedlyUntilTheVaultRunsOutOfItResolvesEachClickPromptlyAndNeverSticks() {
+        AtomicInteger sellCount = new AtomicInteger();
+        server.createContext("/api/shop/minecraft/sell", exchange -> {
+            int n = sellCount.incrementAndGet();
+            int status = n <= 2 ? 200 : 400;
+            byte[] payload = (status == 200 ? "{\"balance\":10}" : "insufficient quantity in vault")
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+
+        for (int i = 0; i < 4; i++) {
+            Button button = tradeButton();
+            tab.sell(client, COAL, button);
+            // If a previous click's inFlight entry had leaked, this click
+            // would be silently dropped (dispatchTrade's inFlight.add guard)
+            // rather than reaching the executor at all.
+            assertEquals(1, background.pendingCount(), "click " + i + " must dispatch a fresh request");
+
+            background.runNext();
+            assertEquals(1, renderThread.pendingCount());
+            renderThread.runNext();
+
+            assertTrue(button.active, "click " + i + " must leave the row retryable either way");
+            if (i < 2) {
+                assertFalse(tab.statusIsError(), "click " + i + " should have succeeded (vault still had stock)");
+            } else {
+                assertTrue(tab.statusIsError(), "click " + i + " should be the vault's insufficient-quantity refusal");
+                assertTrue(tab.statusMessage().contains("insufficient quantity in vault"), tab.statusMessage());
+            }
+        }
+        assertEquals(4, sellCount.get(),
+            "all four clicks reached the vault -- none was ever left stuck behind an earlier one");
+    }
 }

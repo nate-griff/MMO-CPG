@@ -875,10 +875,12 @@ public class ShopTab implements VaultTab {
      * <h2>Why this no longer runs on the render thread, and why still one at a time</h2>
      *
      * <p>This used to run synchronously, inline in the button's click handler
-     * (issue #41): {@code VaultApiClient}'s 3s connect / 15s total timeout was
-     * paid, per stack, on the render thread, so an inventory of N stacks and an
-     * unreachable vault could freeze the whole game — not just this screen —
-     * for up to N times that. Each stack's HTTP call now runs on
+     * (issue #41): {@code VaultApiClient}'s connect and total request timeouts
+     * (3s / {@code REQUEST_TIMEOUT}, see its javadoc — widened from 15s to 30s
+     * by issue #46 once a real, non-localhost deployment showed 15s was tight)
+     * were paid, per stack, on the render thread, so an inventory of N stacks
+     * and an unreachable vault could freeze the whole game — not just this
+     * screen — for up to N times that. Each stack's HTTP call now runs on
      * {@link #tradeExecutor}, the same background thread {@link #dispatchTrade}
      * uses for the row trades above, and only the outcome is marshalled back to
      * {@link #renderThreadExecutor}: the same split, for the same reason.

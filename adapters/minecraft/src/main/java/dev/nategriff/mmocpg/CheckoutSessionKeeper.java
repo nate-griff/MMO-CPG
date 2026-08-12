@@ -233,14 +233,22 @@ public class CheckoutSessionKeeper {
      * budget rather than inline, because the wait has to be bounded. The failure
      * mode that motivates this is a vault that has accepted the TCP connection
      * and then gone silent: {@code VaultApiClient}'s 3s connect timeout does not
-     * apply to it (the connect succeeded), so the 15s per-request timeout is what
-     * would end it, twice over if the lookup is what hangs and again if the
-     * reconcile does. Half a minute of frozen client on the way out of a world is
-     * indistinguishable from a crash. {@value #DISCONNECT_BUDGET_SECONDS} seconds
-     * is three orders of magnitude above a healthy localhost round trip and still
-     * above the connect timeout, so it never cuts short a call that was going to
-     * succeed; when it does fire, the abandon sweeper remains the fallback, which
-     * is the same safety net that covers an outright unreachable vault.
+     * apply to it (the connect succeeded), so {@code VaultApiClient.REQUEST_TIMEOUT}
+     * is what would end it, twice over if the lookup is what hangs and again if
+     * the reconcile does — a full minute of frozen client on the way out of a
+     * world (issue #46 widened that budget from 15s to 30s once a real,
+     * non-localhost deployment showed 15s was tight; see its javadoc), which is
+     * indistinguishable from a crash either way. {@value #DISCONNECT_BUDGET_SECONDS}
+     * seconds is three orders of magnitude above a healthy localhost round trip
+     * and still above the connect timeout, so it never cuts short a call that was
+     * going to succeed *on localhost*; when it does fire, the abandon sweeper
+     * remains the fallback, which is the same safety net that covers an outright
+     * unreachable vault. Issue #46 also found the vault is not always localhost
+     * in practice (a reverse-proxied deployment with no connection reuse) — if a
+     * disconnect-time reconcile is ever seen relying on the sweeper fallback more
+     * than expected against such a deployment, this 5s figure, not just
+     * {@code VaultApiClient}'s timeouts, is the other place sized against a
+     * "localhost" assumption that may need revisiting.
      *
      * <p>The one-shot executor is created per disconnect rather than shared with
      * the heartbeat's, so a heartbeat tick already blocked on that same silent

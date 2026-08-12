@@ -171,7 +171,8 @@ public class WalletHud {
         });
         // scheduleWithFixedDelay, not scheduleAtFixedRate: the latter measures
         // the next tick from a fixed clock schedule, so a single tick that
-        // blocks for its full 15s request timeout (an unreachable vault)
+        // blocks for its full request timeout (VaultApiClient.REQUEST_TIMEOUT,
+        // an unreachable vault)
         // leaves two more ticks already "due" the moment it returns, and they
         // fire back-to-back — a burst against a vault that just demonstrated
         // it's unhealthy, right when backoff is what you'd want instead.

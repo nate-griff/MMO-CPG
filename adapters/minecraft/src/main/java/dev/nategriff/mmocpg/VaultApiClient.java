@@ -20,14 +20,54 @@ import java.util.Map;
  */
 public class VaultApiClient {
     /**
-     * Deliberately short. The vault is a localhost process, so a TCP connect
-     * that has not completed in this long is not "slow", it is stuck — and the
-     * old 10s budget was long enough that a stuck connect looked to a player
-     * like the game had hung rather than like a request had failed. Callers on
-     * the render thread must still not block on this (see {@code ShopTab}), but
+     * Deliberately short. This budget was originally sized on the assumption
+     * that the vault is a localhost process, so a TCP connect that has not
+     * completed in this long is not "slow", it is stuck — and the old 10s
+     * budget was long enough that a stuck connect looked to a player like the
+     * game had hung rather than like a request had failed. Callers on the
+     * render thread must still not block on this (see {@code ShopTab}), but
      * failing fast keeps any future recurrence visible instead of silent.
+     *
+     * <p>Issue #46 found that assumption does not hold for every deployment:
+     * a live playtest ran the vault behind a reverse proxy on a real domain
+     * (not localhost), with the captured traffic showing every request
+     * carrying {@code Connection: close} — a fresh TCP (and, on the public
+     * leg, TLS) handshake per request rather than the pooled connection this
+     * class's {@code HTTP} field javadoc assumes. That report's exact
+     * `"Sell failed: request timed out"` text was confirmed (by reproducing
+     * the JDK's own exception locally) to come from {@link #REQUEST_TIMEOUT}
+     * being exceeded, not this one, so this value was left alone — but the
+     * same "not localhost" reality applies here too, and a future report
+     * whose text is `"...: HTTP connect timed out"` instead should treat this
+     * javadoc's premise as the first thing to revisit, not the last.
      */
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
+
+    /**
+     * The budget for a whole request/response round trip, applied via
+     * {@link HttpRequest.Builder#timeout} in {@link #request}. Originally 15s,
+     * under the same "the vault is a localhost process" assumption
+     * {@link #CONNECT_TIMEOUT} documents. Issue #46's live report — row
+     * Sell/Buy failing with the JDK's verbatim {@code HttpTimeoutException}
+     * message, `"request timed out"` — was reproduced against a real,
+     * non-localhost deployment: the vault behind a reverse proxy, with
+     * {@code Connection: close} on every request (a fresh handshake each
+     * time, not the reused connection this class otherwise assumes) and its
+     * one SQLite connection ({@code SetMaxOpenConns(1)},
+     * {@code cmd/vault/main.go:42}) occasionally shared with the 60s abandon
+     * sweeper ({@code StartAbandonSweeper}, {@code cmd/vault/main.go:83}).
+     * Neither this class's own fake-HTTP tests nor {@code ShopTabTest}'s
+     * zero-latency fake executors can reproduce that real-network cost, so
+     * this was widened rather than left tight against an assumption the
+     * evidence no longer supports — 15s was plausibly clipping requests that
+     * were merely slow, not actually hung. This does not turn a real hang
+     * into a longer freeze: {@code ShopTab.dispatchTrade} already shows a
+     * pending status line and disables the row the instant a trade is
+     * clicked (before this budget starts), so the player is never left with
+     * <em>no</em> indication something is happening while it runs — just a
+     * longer window before a genuinely stuck request is reported as failed.
+     */
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
     private final String baseUrl;
     private final String bearerToken; // null before linking completes
@@ -98,7 +138,7 @@ public class VaultApiClient {
     private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
             .header("Content-Type", "application/json")
-            .timeout(Duration.ofSeconds(15));
+            .timeout(REQUEST_TIMEOUT);
         if (bearerToken != null) {
             builder.header("Authorization", "Bearer " + bearerToken);
         }
