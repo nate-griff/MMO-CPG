@@ -27,7 +27,9 @@ docs/
   CODEOWNERS            approval requirements (currently: @nate-griff for everything)
   PULL_REQUEST_TEMPLATE.md
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
-  workflows/             CI (ci.yml) and tagged-release (release.yml)
+  workflows/             per-area CI (ci-vault.yml, ci-dashboard.yml, ci-minecraft.yml,
+                         each path-filtered to only run on changes to its own area) and
+                         tagged-release (release.yml)
 ```
 
 The wiki (Vision, Architecture, Roadmap, Decisions, Games, Economy) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.

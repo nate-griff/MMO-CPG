@@ -60,7 +60,7 @@ jobs:
         with:
           distribution: temurin
           # adapters/minecraft/build.gradle pins JavaCompile.options.release = 25
-          # (MC 26.2 requires Java 25+), matching ci.yml's minecraft job.
+          # (MC 26.2 requires Java 25+), matching ci-minecraft.yml's minecraft job.
           java-version: 25
 
       - run: ./gradlew build
