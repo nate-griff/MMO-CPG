@@ -574,6 +574,19 @@ class ShopTabTest {
         assertEquals(0, listingHits.get(), "changing the quantity must not call getShopListing");
     }
 
+    /**
+     * The helper that renderExtra uses to multiply per-unit prices by the selected quantity.
+     * This tests the multiplication directly without needing a live screen.
+     */
+    @Test
+    void totalPriceMultipliesUnitPriceByQuantity() {
+        assertEquals(5, ShopTab.totalPrice(5, 1), "x1 quantity leaves the price unchanged");
+        assertEquals(80, ShopTab.totalPrice(5, 16), "x16 multiplies the price");
+        assertEquals(320, ShopTab.totalPrice(5, 64), "x64 multiplies the price");
+        assertEquals(0, ShopTab.totalPrice(0, 64), "zero unit price stays zero");
+        assertEquals(0, ShopTab.totalPrice(5, 0), "zero quantity gives zero total");
+    }
+
     // ---------------------------------------------------------------------
     // Sell from inventory (issue #28's second half, made non-blocking by
     // issue #41). Unlike the row buttons above, this walks the player's

@@ -562,6 +562,15 @@ public class ShopTab implements VaultTab {
         return inventorySellButtonLeft() + INVENTORY_SELL_BUTTON_WIDTH;
     }
 
+    /**
+     * Multiplies a per-unit price by the selected quantity.
+     * Package-private so tests can verify the multiplication without a live screen.
+     * Both operands are {@code long} to match the trade API and avoid narrowing.
+     */
+    static long totalPrice(long unitPrice, long quantity) {
+        return unitPrice * quantity;
+    }
+
     /** Right edge of the last quantity toggle. */
     static int quantitySelectorRight() {
         return SELL_BUTTON_X
@@ -1246,9 +1255,11 @@ public class ShopTab implements VaultTab {
 
         int y = ROW_START_Y;
         for (VaultApiClient.ShopListing listing : visibleListings()) {
+            long totalSellPrice = totalPrice(listing.sellPrice(), selectedQuantity);
+            long totalBuyPrice = totalPrice(listing.buyPrice(), selectedQuantity);
             String row = listing.subcategory()
-                + " — sell " + listing.sellPrice()
-                + " / buy " + listing.buyPrice();
+                + " — sell " + totalSellPrice
+                + " / buy " + totalBuyPrice;
             graphics.text(currentScreen.font(), Component.literal(row), LABEL_X, y + LABEL_Y_OFFSET, COLOR_TEXT);
             y += ROW_HEIGHT;
         }
