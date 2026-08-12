@@ -1015,4 +1015,30 @@ class ShopTabTest {
         assertTrue(ShopTab.quantitySelectorBottom() <= ShopTab.rowStartY(),
             "the whole selector line must sit above the first listing row");
     }
+
+    /**
+     * The inventory sell status message must be cleared on rebuild, the same way
+     * the row trade status is. Before the fix for issue #45, this would fail:
+     * layoutForTests (standing in for build()) did not clear inventorySellStatus
+     * and inventorySellIsError, so a status from a previous run would persist
+     * forever across tab switches and screen reopens.
+     */
+    @Test
+    void inventorySellStatusIsClearedOnRebuild() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
+
+        assertFalse(tab.inventorySellStatus().isEmpty(), "the run must have set the status");
+        assertFalse(tab.inventorySellIsError(), "this run succeeded without abort");
+
+        // Simulate a rebuild by calling layoutForTests, which mirrors what build()
+        // does with the listing and window size. The status should be cleared.
+        tab.layoutForTests(listings(3), 3);
+
+        assertEquals("", tab.inventorySellStatus(),
+            "the inventory sell status must be cleared on rebuild");
+        assertFalse(tab.inventorySellIsError(),
+            "the inventory sell error flag must be cleared on rebuild");
+    }
 }

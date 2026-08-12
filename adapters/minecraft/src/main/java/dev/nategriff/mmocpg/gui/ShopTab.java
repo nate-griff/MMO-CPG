@@ -490,6 +490,8 @@ public class ShopTab implements VaultTab {
             // screen re-layout, so a stale failure would otherwise outlive it.
             statusMessage = "";
             statusIsError = false;
+            inventorySellStatus = "";
+            inventorySellIsError = false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             listings = List.of();
@@ -1238,12 +1240,20 @@ public class ShopTab implements VaultTab {
      * {@link #resetSharedStateForTests}. Also resets {@link #selectedQuantity},
      * mirroring the reset {@link #build} does, so a test standing in for "the
      * tab was rebuilt" sees the same quantity reset a real rebuild would cause.
+     * Also clears the status fields ({@link #statusMessage}, {@link
+     * #statusIsError}, {@link #inventorySellStatus}, and {@link
+     * #inventorySellIsError}), since a rebuild clears those on a successful
+     * listing fetch just as the real {@link #build} does.
      */
     void layoutForTests(List<VaultApiClient.ShopListing> listings, int visibleCount) {
         this.listings = listings;
         this.visibleCount = visibleCount;
         this.scrollOffset = 0;
         this.selectedQuantity = QUANTITY_OPTIONS[0];
+        statusMessage = "";
+        statusIsError = false;
+        inventorySellStatus = "";
+        inventorySellIsError = false;
     }
 
     @Override
