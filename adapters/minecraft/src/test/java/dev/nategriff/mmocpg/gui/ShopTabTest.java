@@ -31,6 +31,7 @@ import java.util.function.IntConsumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -574,14 +575,20 @@ class ShopTabTest {
     }
 
     // ---------------------------------------------------------------------
-    // Sell from inventory (issue #28's second half). Unlike the row buttons
-    // above, this walks the player's inventory and sells each stack outright,
-    // so the property under test is not "did the button come back" but "was
-    // exactly the set of stacks the vault paid for the set that got destroyed".
-    // Driven through ShopTab#sellFromInventory, the package-private seam that
-    // takes the already-scanned stacks and a slot remover rather than a
-    // LocalPlayer — a unit test can build a ScannedStack (it is a record over
-    // an int and an ImportItem) but cannot build a player.
+    // Sell from inventory (issue #28's second half, made non-blocking by
+    // issue #41). Unlike the row buttons above, this walks the player's
+    // inventory and sells each stack outright, so the property under test is
+    // not just "did the button come back" but "was exactly the set of stacks
+    // the vault paid for the set that got destroyed" — and, since #41, "did
+    // the render thread ever wait on the vault to find that out".
+    // ShopTab#sellFromInventory is the package-private seam that takes the
+    // already-scanned stacks and a slot remover rather than a LocalPlayer — a
+    // unit test can build a ScannedStack (it is a record over an int and an
+    // ImportItem) but cannot build a player. It now runs the loop across the
+    // same fake trade/render-thread executors the row trades above use, one
+    // stack at a time, so most of these tests drive it to completion via
+    // sellFromInventoryToCompletion below rather than reading a synchronous
+    // return value.
     // ---------------------------------------------------------------------
 
     private static final String SELL_DIRECT_PATH = "/api/shop/minecraft/sell-direct";
@@ -643,6 +650,108 @@ class ShopTabTest {
     }
 
     /**
+     * Drains {@code background} and {@code renderThread} alternately until both
+     * are empty. {@code sellFromInventory}'s loop dispatches its next stack only
+     * from inside the render-thread continuation that just reconciled the
+     * previous one (see its javadoc's "why still one at a time" section), so at
+     * every point in this loop at most one of the two queues has anything
+     * pending — this is itself a check of that property, not just a way to
+     * finish the run.
+     */
+    private void drainInventorySell() {
+        while (background.pendingCount() > 0 || renderThread.pendingCount() > 0) {
+            if (background.pendingCount() > 0) {
+                background.runNext();
+            } else {
+                renderThread.runNext();
+            }
+        }
+    }
+
+    /**
+     * Runs {@code targetTab.sellFromInventory} on {@code targetClient} to
+     * completion against the fake executors and returns the result the
+     * completion callback received — the replacement for the synchronous
+     * return value {@code sellFromInventory} used to hand back directly, before
+     * issue #41 moved its loop off the render thread.
+     */
+    private ShopTab.InventorySellResult sellFromInventoryToCompletion(
+        ShopTab targetTab,
+        VaultApiClient targetClient,
+        List<InventoryScanner.ScannedStack> scanned,
+        IntConsumer removeStack,
+        Button button
+    ) {
+        AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
+        targetTab.sellFromInventory(targetClient, scanned, removeStack, button, result::set);
+        drainInventorySell();
+        return result.get();
+    }
+
+    private ShopTab.InventorySellResult sellFromInventoryToCompletion(
+        List<InventoryScanner.ScannedStack> scanned, IntConsumer removeStack, Button button
+    ) {
+        return sellFromInventoryToCompletion(tab, client, scanned, removeStack, button);
+    }
+
+    /**
+     * The regression issue #41 is for for the inventory run specifically: the
+     * click handler must hand back control — and disable the button — with the
+     * first stack's request not yet sent, the same property
+     * {@code sellDisablesTheRowAndReturnsBeforeTheVaultIsCalled} checks for a
+     * row trade. Before this fix the whole loop ran inline, so this assertion
+     * would have been unreachable: the HTTP call would already have happened
+     * by the time {@code sellFromInventory} returned.
+     */
+    @Test
+    void sellFromInventoryReturnsBeforeTheVaultIsCalledForTheFirstStack() {
+        AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
+        RemovedSlots removed = new RemovedSlots();
+        Button button = inventorySellButton();
+
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(0, hits.get(), "the vault must not be called on the render thread");
+        assertFalse(button.active, "the button must be disabled for the run's whole duration, not just after a sale");
+        assertEquals(1, background.pendingCount(), "the first stack's request must be queued for the trade executor");
+        assertEquals(0, renderThread.pendingCount());
+        assertTrue(removed.slots.isEmpty(), "nothing may be removed before the vault confirms it");
+    }
+
+    /**
+     * The other half of "not optional" in {@code sellFromInventory}'s javadoc:
+     * the loop must never have more than one stack's request outstanding at
+     * once. Three sellable stacks queued should still produce exactly one
+     * pending background task at a time, with the next one appearing only
+     * after the render thread has reconciled (and, here, removed) the one
+     * before it.
+     */
+    @Test
+    void sellFromInventoryDispatchesOnlyOneStackAtATime() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+        Button button = inventorySellButton();
+
+        tab.sellFromInventory(client, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, COAL_ITEM, 5),
+            stack(2, COAL_ITEM, 5)
+        ), removed, button, r -> { });
+
+        assertEquals(1, background.pendingCount(), "only the first stack's request may be outstanding");
+        background.runNext();
+        assertEquals(0, background.pendingCount(),
+            "the second stack must not be dispatched before the first is reconciled");
+        assertEquals(1, renderThread.pendingCount());
+
+        renderThread.runNext();
+
+        assertEquals(List.of(0), removed.slots, "the first stack's removal must land before the second is dispatched");
+        assertEquals(1, background.pendingCount(), "reconciling the first stack dispatches exactly the second, not more");
+        assertEquals(1, sellDirectRequests.size());
+    }
+
+    /**
      * The property the whole one-request-per-stack design exists for: the vault
      * paid for two of these three stacks, so exactly those two slots may be
      * emptied. Removing the refused one would destroy an item nobody bought.
@@ -653,7 +762,7 @@ class ShopTabTest {
         RemovedSlots removed = new RemovedSlots();
         Button button = inventorySellButton();
 
-        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
             stack(0, COAL_ITEM, 12),
             stack(1, SWORD_ITEM, 1),
             stack(7, COAL_ITEM, 30)
@@ -677,7 +786,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
         RemovedSlots removed = new RemovedSlots();
 
-        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
             stack(0, SWORD_ITEM, 1),
             stack(1, COAL_ITEM, 5),
             stack(2, COAL_ITEM, 5)
@@ -700,7 +809,7 @@ class ShopTabTest {
         sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
         RemovedSlots removed = new RemovedSlots();
 
-        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
             stack(0, COAL_ITEM, 5),
             stack(1, SWORD_ITEM, 1),
             stack(2, COAL_ITEM, 5)
@@ -729,7 +838,7 @@ class ShopTabTest {
         RemovedSlots removed = new RemovedSlots();
         Button button = inventorySellButton();
 
-        ShopTab.InventorySellResult result = tab.sellFromInventory(unreachable, List.of(
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(tab, unreachable, List.of(
             stack(0, COAL_ITEM, 5),
             stack(1, COAL_ITEM, 5)
         ), removed, button);
@@ -755,7 +864,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
         Button button = inventorySellButton();
 
-        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), button);
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), button);
 
         assertFalse(button.active, "a run that removed stacks must not be immediately repeatable");
     }
@@ -763,6 +872,10 @@ class ShopTabTest {
     /**
      * ...and the converse: a run that sold nothing removed nothing, so the
      * client's inventory view is exactly what it was and retrying costs nothing.
+     * This also covers the guard added by issue #41: the button is disabled
+     * pre-emptively for the run's whole duration now (not just after a sale),
+     * so a run that ends up selling nothing must hand it back explicitly rather
+     * than simply never having touched it.
      */
     @Test
     void aRunThatSoldNothingLeavesTheButtonEnabled() {
@@ -770,7 +883,7 @@ class ShopTabTest {
         Button button = inventorySellButton();
 
         ShopTab.InventorySellResult result =
-            tab.sellFromInventory(client, List.of(stack(0, SWORD_ITEM, 1)), new RemovedSlots(), button);
+            sellFromInventoryToCompletion(List.of(stack(0, SWORD_ITEM, 1)), new RemovedSlots(), button);
 
         assertEquals(0, result.soldCount());
         assertEquals(1, result.skippedCount());
@@ -782,7 +895,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
         Button button = inventorySellButton();
 
-        ShopTab.InventorySellResult result = tab.sellFromInventory(client, List.of(), new RemovedSlots(), button);
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(), new RemovedSlots(), button);
 
         assertEquals(0, sellDirectRequests.size());
         assertEquals(0, result.soldCount());
@@ -802,7 +915,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
 
         tab.selectQuantity(16);
-        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 7)), new RemovedSlots(), inventorySellButton());
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 7)), new RemovedSlots(), inventorySellButton());
 
         assertEquals(1, sellDirectRequests.size());
         assertTrue(sellDirectRequests.getFirst().contains("\"quantity\":7"),
@@ -826,10 +939,51 @@ class ShopTabTest {
         renderThread.runNext();
         assertEquals("Sold 1 Coal.", tab.statusMessage());
 
-        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
 
         assertEquals("Sold 1 Coal.", tab.statusMessage(), "the row trade's result must survive an inventory run");
         assertFalse(tab.inventorySellStatus().isEmpty(), "and the inventory run must report separately");
+    }
+
+    /**
+     * The cross-instance analogue of {@code secondInstanceSeesAnInFlightTradeStartedByAnEarlierInstance}
+     * above, for the inventory run. Before issue #41 this run was synchronous,
+     * so the click handler could not return until it was over — no second
+     * click, from this instance or a later one, could ever land mid-run. Now
+     * that the loop spans render-thread turns, a screen close/reopen mid-run
+     * would otherwise hand the player a fresh {@code ShopTab} with a fresh,
+     * enabled "Sell inventory" button that knows nothing about the still-
+     * running earlier request, and a click there would re-scan and re-offer
+     * stacks the first run has not finished reconciling yet — paying twice for
+     * one stack. This asserts the guard: a fresh instance must see the
+     * in-flight run and refuse to start a second one.
+     */
+    @Test
+    void secondInstanceCannotStartASellFromInventoryRunWhileAnEarlierOneIsInFlight() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        Button firstButton = inventorySellButton();
+        Button secondButton = inventorySellButton();
+
+        AtomicReference<ShopTab.InventorySellResult> firstResult = new AtomicReference<>();
+        tab.sellFromInventory(client, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, COAL_ITEM, 5)
+        ), new RemovedSlots(), firstButton, firstResult::set);
+
+        ShopTab reopened = new ShopTab(background, renderThread);
+        AtomicReference<ShopTab.InventorySellResult> secondResult = new AtomicReference<>();
+        reopened.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)),
+            new RemovedSlots(), secondButton, secondResult::set);
+
+        assertEquals(1, background.pendingCount(),
+            "a fresh ShopTab standing in for a screen reopen must not start a second run while one is outstanding");
+        assertNull(secondResult.get(), "the second, refused call must never complete a run of its own");
+
+        drainInventorySell();
+
+        assertEquals(2, firstResult.get().soldCount(), "the original run must still complete normally");
+        assertEquals(2, sellDirectRequests.size(), "only the first run's two stacks should ever have reached the vault");
+        assertNull(secondResult.get());
     }
 
     /**

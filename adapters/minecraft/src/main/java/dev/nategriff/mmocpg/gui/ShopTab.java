@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 
 /**
@@ -55,7 +56,11 @@ import java.util.function.IntConsumer;
  * the same shape {@link dev.nategriff.mmocpg.LinkManager} uses for its poll
  * loop. Nothing else moved: the listing fetch still blocks, because it happens
  * on tab open rather than on a repeatable in-play action, and making it async
- * would mean building the row widgets from a callback.
+ * would mean building the row widgets from a callback. The sell-from-inventory
+ * run added by issue #28 needed the same treatment for the same reason once it
+ * turned out to loop the blocking call rather than make it once (issue #41) —
+ * see the Selling from inventory section below for the one respect in which
+ * that loop's shape differs from a single trade.
  *
  * <h2>Threading and the stale-widget problem</h2>
  *
@@ -202,9 +207,10 @@ import java.util.function.IntConsumer;
  * selling something you were carrying meant importing it first and then
  * selling the vault row it became. {@link #sellFromInventory} carries the
  * reasoning for the loop itself (one request per stack, remove only what the
- * vault confirmed, 400 means skip and anything else means stop). Three things
- * about it belong here, because they are about this class rather than that
- * method:
+ * vault confirmed, 400 means skip and anything else means stop) and for why it
+ * runs the same off-render-thread way the row trades above it do — see its own
+ * javadoc for both. Three things about it belong here, because they are about
+ * this class rather than that method:
  *
  * <ul>
  *   <li><b>It is one button, not a per-row control.</b> The rows are shop
@@ -220,18 +226,30 @@ import java.util.function.IntConsumer;
  *       the removal it triggers empties a slot rather than decrementing it —
  *       a partial sale would hand the vault 16 of a 64 stack and then destroy
  *       the other 48.</li>
- *   <li><b>Its status line and its button state are per-instance</b>, unlike
- *       {@link #statusMessage}, {@link #inFlight} and {@link #tradeButtons}.
- *       Those are static because a row trade is dispatched to a background
- *       thread and its callback can land after the {@code ShopTab} that
- *       started it is gone, so the state it reconciles has to outlive the
- *       instance. This run has no such window: it is synchronous, so it is
- *       over before the click handler returns and there is nothing outstanding
- *       for a later instance to find. What it leaves behind — a disabled
- *       button — is deliberately scoped to the current layout, since a
- *       {@code build()} is exactly the "you have had time to notice the result"
- *       signal that makes another run safe, and a static flag would have no
- *       event to clear it on.</li>
+ *   <li><b>Its status line, its in-flight flag and its current-button
+ *       reference are all static</b> — {@link #inventorySellStatus},
+ *       {@link #inventorySellIsError}, {@link #inventorySellInFlight} and
+ *       {@link #currentInventorySellButton} — the same set of concerns as
+ *       {@link #statusMessage}, {@link #inFlight} and {@link #tradeButtons}
+ *       above, and for the same reason. Before issue #41 this run was
+ *       synchronous: the click handler did not return until the whole
+ *       inventory had been walked, so there was no window in which a second
+ *       click — from this instance or a later one — could ever reach {@link
+ *       #sellFromInventory} while a run was outstanding, and per-instance
+ *       fields were enough. Moving the loop off the render thread removed
+ *       that incidental protection, so it has to be explicit now: a run can
+ *       be genuinely in progress when the screen closes and reopens, and the
+ *       fresh {@code ShopTab} that reopen hands the player must still see it
+ *       — both to keep its own "Sell inventory" button disabled for the
+ *       duration (re-scanning an inventory a still-running earlier request
+ *       has not finished reconciling is the same "pay the player twice"
+ *       hazard {@link #finishInventorySell}'s "sold something" branch already
+ *       guards against after the fact) and so the eventual status line lands
+ *       somewhere a player can actually see it. A {@code build()} is still
+ *       what re-arms the button after a run that sold something, exactly as
+ *       before; what changed is that {@link #buildInventorySellButton} now
+ *       also has to check whether a run is genuinely still outstanding,
+ *       rather than assuming it never could be.</li>
  * </ul>
  *
  * <p>The button shares the quantity selector's line rather than taking one of
@@ -362,6 +380,42 @@ public class ShopTab implements VaultTab {
      */
     private static final Map<String, Button> tradeButtons = new HashMap<>();
 
+    /**
+     * Whether a sell-from-inventory run is currently outstanding. Static, not
+     * per-instance — see the class javadoc's Selling from inventory section.
+     * In short: this run used to be synchronous, so the click handler could
+     * not return until it was over and no second click could ever land
+     * mid-run; now that the loop spans render-thread turns that protection has
+     * to be explicit, and it has to survive a screen close/reopen the same way
+     * {@link #inFlight} does, so a fresh instance's freshly built button does
+     * not start enabled while an earlier instance's run is still working
+     * through the inventory.
+     */
+    private static boolean inventorySellInFlight;
+
+    /**
+     * The current "Sell inventory" button, replaced by every {@link
+     * #buildInventorySellButton} the same way {@link #tradeButtons} tracks the
+     * row buttons — so {@link #finishInventorySell} re-enables (or relabels)
+     * whichever button is actually on screen when a run ends, not a stale one
+     * a rebuild since the click already took off it. Null until the first
+     * {@link #build}, which is why every reader falls back to a captured
+     * button reference instead.
+     */
+    private static Button currentInventorySellButton;
+
+    /**
+     * The result of the last sell-from-inventory run, reported on its own line
+     * under the rows. Static, like {@link #statusMessage} beside it and for
+     * the same reason: the run that sets these now finishes on a
+     * render-thread continuation that can land after the {@code ShopTab} that
+     * started it is gone (a screen close/reopen mid-run), and the message has
+     * to reach whichever instance is live when that happens rather than the
+     * one that no longer exists.
+     */
+    private static String inventorySellStatus = "";
+    private static boolean inventorySellIsError;
+
     private final Executor tradeExecutor;
     private final Executor renderThreadExecutor;
 
@@ -397,15 +451,6 @@ public class ShopTab implements VaultTab {
 
     /** The quantity toggle buttons currently on screen, so {@link #selectQuantity} can rebuild them. */
     private final List<Button> quantityButtons = new ArrayList<>();
-
-    /**
-     * Result of the last sell-from-inventory run, reported on its own line
-     * under the rows. Plain instance fields, unlike the static
-     * {@link #statusMessage} beside them — see the class javadoc's Selling from
-     * inventory section for why this one has nothing to survive.
-     */
-    private String inventorySellStatus = "";
-    private boolean inventorySellIsError;
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
@@ -465,14 +510,21 @@ public class ShopTab implements VaultTab {
 
     /**
      * The one control that trades physical inventory rather than vault
-     * contents. Added straight from {@link #build} and never rebuilt: unlike
-     * the quantity toggles and the rows, nothing about its label or bounds
-     * depends on state a scroll or a quantity change can move, and the one
-     * thing that <em>does</em> change it — being disabled after a run that
-     * removed stacks — is meant to last until the next {@code build()}.
+     * contents. Rebuilt on every {@link #build} — like the quantity toggles and
+     * the rows, and unlike before this fix. Two things can now leave a "Sell
+     * inventory" button disabled: {@link #inventorySellInFlight} (a run is
+     * genuinely still outstanding) and a run that sold something (waiting on
+     * the player to notice, per the class javadoc). A rebuild — whether the
+     * same instance's tab switch/resize or a fresh instance after a screen
+     * close/reopen — has to reflect whichever of those is currently true
+     * rather than assume the button always starts enabled. There is no stale
+     * button to explicitly remove first, unlike {@link #buildRows} and
+     * {@link #buildQuantitySelector}: {@code VaultScreen.rebuildWidgets}
+     * clears the whole widget set before {@code build} runs, so the old one is
+     * already gone by the time this is called.
      */
     private void buildInventorySellButton(VaultScreen screen) {
-        screen.addRenderableWidget(Button.builder(
+        Button button = Button.builder(
             Component.literal("Sell inventory"),
             // Button.OnPress hands back the button that was pressed, which is
             // how runInventorySell disables it after a run that sold something,
@@ -483,7 +535,13 @@ public class ShopTab implements VaultTab {
             QUANTITY_SELECTOR_Y,
             INVENTORY_SELL_BUTTON_WIDTH,
             QUANTITY_BUTTON_HEIGHT
-        ).build());
+        ).build();
+        // A run dispatched before this rebuild is still outstanding, so the
+        // fresh button must come back disabled rather than clickable again —
+        // see inventorySellInFlight.
+        button.active = !inventorySellInFlight;
+        currentInventorySellButton = button;
+        screen.addRenderableWidget(button);
     }
 
     /**
@@ -765,8 +823,24 @@ public class ShopTab implements VaultTab {
     }
 
     /**
-     * Sells each scanned stack outright, removing only the ones the vault
-     * confirms it bought.
+     * Production entry point: fires the run and has nothing further to do with
+     * how it finishes. The status line and the button state the player sees
+     * are both applied from inside the run itself, on the render thread, by
+     * the time a result would be available — see the five-argument overload
+     * below, which this delegates to with a no-op completion callback.
+     */
+    void sellFromInventory(
+        VaultApiClient client,
+        List<InventoryScanner.ScannedStack> scanned,
+        IntConsumer removeStack,
+        Button button
+    ) {
+        sellFromInventory(client, scanned, removeStack, button, result -> { });
+    }
+
+    /**
+     * Sells each scanned stack outright, one request at a time, removing only
+     * the ones the vault confirms it bought.
      *
      * <h2>Why one request per stack</h2>
      *
@@ -785,8 +859,40 @@ public class ShopTab implements VaultTab {
      * the run moves on. Anything else means the vault itself is unhappy, and
      * the run stops there rather than repeating the failure once per occupied
      * inventory slot — {@code VaultApiClient}'s 3s connect timeout would
-     * otherwise be paid once per stack for a single unreachable vault, which
-     * is the freeze this whole tab was rewritten to avoid.
+     * otherwise be paid once per stack for a single unreachable vault.
+     *
+     * <h2>Why this no longer runs on the render thread, and why still one at a time</h2>
+     *
+     * <p>This used to run synchronously, inline in the button's click handler
+     * (issue #41): {@code VaultApiClient}'s 3s connect / 15s total timeout was
+     * paid, per stack, on the render thread, so an inventory of N stacks and an
+     * unreachable vault could freeze the whole game — not just this screen —
+     * for up to N times that. Each stack's HTTP call now runs on
+     * {@link #tradeExecutor}, the same background thread {@link #dispatchTrade}
+     * uses for the row trades above, and only the outcome is marshalled back to
+     * {@link #renderThreadExecutor}: the same split, for the same reason.
+     *
+     * <p>What differs from {@code dispatchTrade} is that this is a
+     * <em>loop</em> of such calls rather than one, and the loop has to stay
+     * sequential — this is not an optimisation left on the table, it is load-
+     * bearing. The next stack's request is dispatched only from inside the
+     * render-thread continuation that just finished reconciling the previous
+     * one, after that stack's removal (if any) has already gone out. Firing
+     * every stack's request at once would bring back exactly the ambiguity
+     * the "one request per stack" section above exists to rule out — several
+     * responses racing back in an order that need not match the slots they
+     * came from, with nothing left to say which refusal belonged to which
+     * stack — for a saving that does not matter here: unlike the frozen render
+     * thread this replaces, a background thread quietly working through a
+     * queue is not something the player is staring at.
+     *
+     * <p>{@code removeStack.accept(...)} still only runs after its stack's
+     * response has come back positive, and still only on the render thread:
+     * {@code InventoryScanner.removeImportedStack} talks to the player's
+     * connection, which is not safe off-thread, exactly as before this fix.
+     * The HTTP call moved off the render thread because that half was what was
+     * blocking it; the removal did not move, because it was never the blocking
+     * half and is not safe to move.
      *
      * <p>The whole stack always sells. {@link #selectedQuantity} is
      * deliberately not consulted: it describes a vault-stored trade, and a
@@ -794,62 +900,139 @@ public class ShopTab implements VaultTab {
      * {@code removeImportedStack} — which empties a slot, not a count — would
      * then destroy for free.
      *
+     * <p>The button is now disabled for the run's entire duration, not just
+     * after a successful sale, and {@link #inventorySellInFlight} guards
+     * against a second run starting — including from a fresh {@code ShopTab}
+     * handed to the player by a screen close/reopen mid-run — while one is
+     * still outstanding. See the class javadoc's Selling from inventory
+     * section for why that guard has to be static, the same way {@link
+     * #inFlight} is for the row trades.
+     *
      * <p>Package-private, taking already-scanned stacks and a slot remover
      * rather than a {@code LocalPlayer}, so {@code ShopTabTest} can drive it:
      * a {@code ScannedStack} is a record over an int and a DTO, but a player
      * needs a running game. Same testability seam as the two-executor
-     * constructor and {@link #layoutForTests}.
-     *
-     * <p>This runs synchronously on the render thread, unlike the row trades
-     * above. It has to: {@code removeImportedStack} talks to the player's
-     * connection, which is not safe off-thread, and interleaving N sells with
-     * N removals across two threads would buy a much worse problem than the
-     * pause it avoids. {@link ImportTab} makes the same call for the same loop.
+     * constructor and {@link #layoutForTests}. {@code onComplete} is the seam
+     * a synchronous return value used to be, back when this method could
+     * finish before returning to its caller: production has nothing to do
+     * with the result (see the four-argument overload above), but a test
+     * driving the fake executors needs some way to observe what a finished run
+     * looked like once it has drained them.
      */
-    InventorySellResult sellFromInventory(
+    void sellFromInventory(
         VaultApiClient client,
         List<InventoryScanner.ScannedStack> scanned,
         IntConsumer removeStack,
-        Button button
+        Button button,
+        Consumer<InventorySellResult> onComplete
     ) {
+        if (inventorySellInFlight) {
+            // Not reachable by clicking: buildInventorySellButton leaves the
+            // button disabled for as long as this is true, mirroring
+            // dispatchTrade's inFlight guard on the row buttons. Here as the
+            // enforcement of that invariant rather than a hope about it.
+            return;
+        }
         if (scanned.isEmpty()) {
             setInventorySellStatus("Nothing in your inventory to sell.", false);
-            return new InventorySellResult(0, 0, null);
+            onComplete.accept(new InventorySellResult(0, 0, null));
+            return;
         }
+        inventorySellInFlight = true;
+        button.active = false;
+        dispatchInventorySellStack(client, scanned, 0, removeStack, button, 0, 0, onComplete);
+    }
 
-        int soldCount = 0;
-        int skippedCount = 0;
-        String abortReason = null;
-
-        for (InventoryScanner.ScannedStack stack : scanned) {
+    /**
+     * Sells {@code scanned.get(index)} on {@link #tradeExecutor}, then
+     * reconciles the answer on {@link #renderThreadExecutor} and — if the run
+     * is not over — dispatches {@code index + 1} from inside that same
+     * continuation. This is what keeps the loop to one outstanding request at
+     * a time: there is no path from here that starts a request before the
+     * previous one's render-thread reconciliation, including its removal if
+     * it sold, has already happened.
+     *
+     * <p>Reads as recursion but never grows the call stack: each branch ends
+     * by handing the next step to an {@link Executor}, which enqueues rather
+     * than running the task inline, so the stack unwinds between stacks
+     * regardless of how many the run has to get through.
+     */
+    private void dispatchInventorySellStack(
+        VaultApiClient client,
+        List<InventoryScanner.ScannedStack> scanned,
+        int index,
+        IntConsumer removeStack,
+        Button button,
+        int soldCount,
+        int skippedCount,
+        Consumer<InventorySellResult> onComplete
+    ) {
+        if (index >= scanned.size()) {
+            finishInventorySell(button, soldCount, skippedCount, null, onComplete);
+            return;
+        }
+        InventoryScanner.ScannedStack stack = scanned.get(index);
+        tradeExecutor.execute(() -> {
+            boolean sold = false;
+            String abortReason = null;
             try {
                 client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
                 // The vault answered 200 for this one stack and no other, so
                 // the slot it came from is unambiguously the one that was paid
                 // for. Nothing to reconcile.
-                soldCount++;
-                removeStack.accept(stack.slotIndex());
+                sold = true;
             } catch (VaultApiClient.VaultApiException e) {
                 if (e.statusCode != 400) {
                     abortReason = String.valueOf(e.getMessage());
-                    break;
                 }
-                // An expected refusal. The stack stays exactly where it is —
-                // never remove on anything but a confirmed sale.
-                skippedCount++;
+                // else: an expected refusal. The stack stays exactly where it
+                // is — never remove on anything but a confirmed sale.
             } catch (InterruptedException e) {
                 // Re-assert rather than swallow, matching the rest of this
                 // package: whatever owns this thread's interruption policy
-                // still needs the flag. This is the render thread, so that
-                // matters more here than on the trade executor.
+                // still needs the flag. This thread is the shared trade
+                // executor's, so leaving the flag set is what lets it wind
+                // down properly — see dispatchTrade's identical comment.
                 Thread.currentThread().interrupt();
                 abortReason = "interrupted";
-                break;
             } catch (Exception e) {
                 abortReason = String.valueOf(e.getMessage());
-                break;
             }
-        }
+
+            boolean finalSold = sold;
+            String finalAbortReason = abortReason;
+            renderThreadExecutor.execute(() -> {
+                if (finalSold) {
+                    removeStack.accept(stack.slotIndex());
+                    dispatchInventorySellStack(client, scanned, index + 1, removeStack, button,
+                        soldCount + 1, skippedCount, onComplete);
+                } else if (finalAbortReason == null) {
+                    dispatchInventorySellStack(client, scanned, index + 1, removeStack, button,
+                        soldCount, skippedCount + 1, onComplete);
+                } else {
+                    finishInventorySell(button, soldCount, skippedCount, finalAbortReason, onComplete);
+                }
+            });
+        });
+    }
+
+    /**
+     * Runs on the render thread exactly once per run, after the last stack
+     * whether that stack succeeded, was skipped, or the run aborted — see
+     * {@link #dispatchInventorySellStack}. Applies the same status-line and
+     * button-state rules the old synchronous version applied inline at the end
+     * of its loop; only the fact that this now runs from a posted continuation
+     * rather than before the click handler returns has changed, not what it
+     * does.
+     */
+    private void finishInventorySell(
+        Button button,
+        int soldCount,
+        int skippedCount,
+        String abortReason,
+        Consumer<InventorySellResult> onComplete
+    ) {
+        inventorySellInFlight = false;
 
         StringBuilder status = new StringBuilder()
             .append("Sold ").append(soldCount).append(" stack(s) from your inventory, ")
@@ -859,22 +1042,39 @@ public class ShopTab implements VaultTab {
         }
         setInventorySellStatus(status.toString(), abortReason != null);
 
+        // currentInventorySellButton wins over the captured button for the
+        // reason finishTrade prefers tradeButtons over its own captured
+        // reference: a rebuild since the click replaces the widget, and
+        // touching the replaced one would leave the visible button stuck. It
+        // is only null in a test that never called build(), where the
+        // captured button is the only one that exists.
+        Button live = currentInventorySellButton != null ? currentInventorySellButton : button;
         if (soldCount > 0) {
             // At least one removal command went out, and per
             // InventoryScanner.removeImportedStack that send is fire-and-
             // forget: there is no way from here to know the server has applied
-            // it. A second click now would re-scan a client-side inventory that
+            // it. A second run now would re-scan a client-side inventory that
             // may still show the sold stacks and sell them again — paying the
             // player twice for one stack before the first removal even lands.
-            // Disabling is the guard; switching tabs away and back calls
-            // build(), which hands back a fresh, enabled button.
-            button.active = false;
-            button.setMessage(Component.literal("Sold — reopen tab"));
+            // Staying disabled is the guard; switching tabs away and back
+            // calls build(), which hands back a fresh, enabled button — the
+            // "you have had time to notice the result" signal that makes
+            // another run safe.
+            live.active = false;
+            live.setMessage(Component.literal("Sold — reopen tab"));
+        } else {
+            // Nothing was removed, so the inventory a retry would scan is
+            // exactly what it was before this click. Unlike the branch above,
+            // this run pre-emptively disabled the button back in
+            // sellFromInventory (see inventorySellInFlight), so — unlike the
+            // old synchronous version, which simply never touched an already-
+            // enabled button here — it has to be handed back explicitly.
+            live.active = true;
         }
-        return new InventorySellResult(soldCount, skippedCount, abortReason);
+        onComplete.accept(new InventorySellResult(soldCount, skippedCount, abortReason));
     }
 
-    private void setInventorySellStatus(String message, boolean isError) {
+    private static void setInventorySellStatus(String message, boolean isError) {
         inventorySellStatus = message;
         inventorySellIsError = isError;
     }
@@ -991,6 +1191,10 @@ public class ShopTab implements VaultTab {
         tradeButtons.clear();
         statusMessage = "";
         statusIsError = false;
+        inventorySellInFlight = false;
+        currentInventorySellButton = null;
+        inventorySellStatus = "";
+        inventorySellIsError = false;
     }
 
     /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
