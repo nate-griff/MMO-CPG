@@ -8,7 +8,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Planning complete, implementation not yet started.** See the [Roadmap](../../wiki/Roadmap) for the phased build-out — currently entering **Phase 0 (Foundation)**: repo scaffold, vault service skeleton, and the core schemas.
+**Phase 1 (Minecraft: vault round-trip) is substantially built and stabilized.** `v0.1.0-beta` has been tagged and released; [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19) is open, pending a live in-game + CI testing pass before merge. See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
 ## Learn more — start with the wiki
 

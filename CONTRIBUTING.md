@@ -32,7 +32,7 @@ Read the [wiki](../../wiki) first, especially **Vision**, **Architecture**, and 
 
 ## Coding standards
 
-No implementation exists yet (see Roadmap Phase 0), so there's no style guide to point to yet. Once the vault service and first adapter land, this section will be updated with the actual conventions (formatting, test requirements, commit style) — until then, match the style of whatever code is already in the area you're touching.
+No formal style guide exists. The vault service (Go), web dashboard (React), and Minecraft adapter (Java/Fabric) have all landed with their own test suites (`go test ./...`, `npm test`, `./gradlew test`) — match the conventions already established in whatever area you're touching rather than inventing new ones.
 
 ## Communication
 
