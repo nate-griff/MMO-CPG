@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 
 	"github.com/alexedwards/scs/v2"
@@ -22,13 +23,35 @@ type ShopHandler struct {
 	DB       *sql.DB
 }
 
+// shopListingResponse's NativeItemID is issue #57's addition: the mod-side
+// row Sell button needs to go from "this row is Coal" to "look for
+// minecraft:coal in the player's inventory" when selling from Inventory
+// rather than Vault (see ShopTab.java's sell-source toggle), and the client
+// has no catalog of its own to do that translation. omitempty matches the
+// graceful-degradation contract below: a listing with no resolvable mapping
+// simply has no key in the JSON at all, rather than an empty string that a
+// careless caller might treat as a real (if odd) native item id.
 type shopListingResponse struct {
-	Category    string `json:"category"`
-	Subcategory string `json:"subcategory"`
-	SellPrice   int64  `json:"sellPrice"`
-	BuyPrice    int64  `json:"buyPrice"`
+	Category     string `json:"category"`
+	Subcategory  string `json:"subcategory"`
+	SellPrice    int64  `json:"sellPrice"`
+	BuyPrice     int64  `json:"buyPrice"`
+	NativeItemID string `json:"nativeItemId,omitempty"`
 }
 
+// List includes each listing's native item id, resolved the same way Buy's
+// minted items and the claim flow's loadSessionItems (sessions.go) resolve
+// one: catalog.ReverseLookup(gameID, category, subcategory, material) with
+// an empty material, matching the NULL material on every seeded
+// material/building-block game_item_mappings row (see Buy's own doc comment
+// for why that empty material is correct for a shop-priced subcategory).
+//
+// A ReverseLookup miss -- or any other lookup error -- is logged and the
+// field left unset rather than failing the whole request, the same
+// "omit this one entry, don't break the list" treatment loadSessionItems
+// gives an unmapped checked-out item. Nothing about a shop's price list
+// should be unreachable because one row's catalog mapping is missing or
+// briefly broken (e.g. mid-edit via AdminCatalogHandler.Replace).
 func (h *ShopHandler) List(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	rows, err := h.Queries.ListShopListings(r.Context(), gameID)
@@ -38,7 +61,13 @@ func (h *ShopHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := make([]shopListingResponse, 0, len(rows))
 	for _, row := range rows {
-		resp = append(resp, shopListingResponse{Category: row.Category, Subcategory: row.Subcategory, SellPrice: row.SellPrice, BuyPrice: row.BuyPrice})
+		listing := shopListingResponse{Category: row.Category, Subcategory: row.Subcategory, SellPrice: row.SellPrice, BuyPrice: row.BuyPrice}
+		if mapping, err := catalog.ReverseLookup(r.Context(), h.Queries, gameID, row.Category, row.Subcategory, ""); err == nil {
+			listing.NativeItemID = mapping.NativeItemID
+		} else {
+			log.Printf("shop listing %s/%s/%s: no catalog mapping, omitting nativeItemId: %v", gameID, row.Category, row.Subcategory, err)
+		}
+		resp = append(resp, listing)
 	}
 	writeJSON(w, resp)
 }

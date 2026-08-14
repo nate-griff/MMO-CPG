@@ -30,6 +30,86 @@ func TestShopListReturnsSeededListings(t *testing.T) {
 	}
 }
 
+// findListing returns the entry for subcategory, or nil if the response
+// contains no such row -- a t.Fatal in the caller reads better than a nil
+// dereference two lines down when a seed changes out from under a test.
+func findListing(listings []shopListingResponse, subcategory string) *shopListingResponse {
+	for i := range listings {
+		if listings[i].Subcategory == subcategory {
+			return &listings[i]
+		}
+	}
+	return nil
+}
+
+func getShopListings(t *testing.T, router http.Handler) []shopListingResponse {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/shop/minecraft", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got []shopListingResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+	}
+	return got
+}
+
+// TestShopListIncludesNativeItemIdForAMappedSubcategory is issue #57's core
+// addition: the mod's Inventory sell-source mode needs a row's native item
+// id to filter the player's inventory scan down to the right item, and this
+// is the field that carries it. Coal's Task 1 seed data has a NULL-material
+// game_item_mappings row (minecraft:coal), so this exercises the exact
+// ReverseLookup call List now makes and pins its result the same way
+// TestBuyThenClaimBackResolvesNativeItemID pins the claim-back path's.
+func TestShopListIncludesNativeItemIdForAMappedSubcategory(t *testing.T) {
+	router, _, _, _ := newTestRouter(t)
+	listings := getShopListings(t, router)
+
+	coal := findListing(listings, "Coal")
+	if coal == nil {
+		t.Fatal("expected a Coal listing in the seeded shop data")
+	}
+	if coal.NativeItemID != "minecraft:coal" {
+		t.Fatalf("expected Coal's native item id to be minecraft:coal, got %q", coal.NativeItemID)
+	}
+}
+
+// TestShopListOmitsNativeItemIdForAnUnmappedSubcategory covers the
+// degrade-gracefully half of the brief: a shop listing whose subcategory the
+// catalog has no mapping for (an admin priced something before seeding its
+// game_item_mappings row, or edited the catalog out from under it) must
+// still come back in the list -- with an empty native item id, not a 500 for
+// the whole request. No such row exists in the Task 1 seed (every priced
+// subcategory has a matching NULL-material mapping), so this inserts one
+// directly to create the gap.
+func TestShopListOmitsNativeItemIdForAnUnmappedSubcategory(t *testing.T) {
+	router, _, _, sqlDB := newTestRouter(t)
+	if _, err := sqlDB.Exec(
+		`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES ('extra-listing', 'minecraft', 'Material', 'MysteryOre', 1, 2)`,
+	); err != nil {
+		t.Fatalf("seeding an unmapped shop listing: %v", err)
+	}
+
+	listings := getShopListings(t, router)
+
+	mystery := findListing(listings, "MysteryOre")
+	if mystery == nil {
+		t.Fatal("expected the unmapped listing to still appear in the list")
+	}
+	if mystery.NativeItemID != "" {
+		t.Fatalf("expected an unmapped subcategory to have an empty native item id, got %q", mystery.NativeItemID)
+	}
+	// And the rest of the list must be unaffected -- one bad mapping must not
+	// take other, perfectly mapped listings down with it.
+	coal := findListing(listings, "Coal")
+	if coal == nil || coal.NativeItemID != "minecraft:coal" {
+		t.Fatalf("expected Coal's listing to be unaffected by MysteryOre's missing mapping, got %+v", coal)
+	}
+}
+
 func TestSellRequiresStoredItemAndCreditsWallet(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
