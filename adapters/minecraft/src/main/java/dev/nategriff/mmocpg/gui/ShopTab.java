@@ -38,29 +38,43 @@ import java.util.function.IntConsumer;
  * client-authority problems that shape {@code CheckoutTab} and
  * {@code InventoryScanner} apply, and there is no command to send.
  *
- * <h2>Why the trades are the one thing on this screen that runs off-thread</h2>
+ * <h2>Why the render thread no longer waits on any of this tab's vault calls</h2>
  *
- * <p>{@link MyVaultTab}, {@link LinkTab} and this tab's own listing fetch in
- * {@link #build} all make their vault call synchronously on the render thread —
- * the accepted Phase 1 tradeoff, since they run once when a tab is opened and
- * the vault is a localhost process. The Buy/Sell handlers used to do the same,
- * and that turned out to be a different proposition: a trade the vault
- * legitimately <em>rejects</em> (not enough coin to buy, nothing vault-side to
- * sell) is the common case during play, and blocking the render thread for the
- * round trip means the whole game — not just this screen — stops drawing until
- * it returns. A playtester saw ~10s of that per click and read it, correctly,
- * as the game freezing.
+ * <p>The Buy/Sell handlers were the first thing here to move off the render
+ * thread (issue #41): a trade the vault legitimately <em>rejects</em> (not
+ * enough coin to buy, nothing vault-side to sell) is the common case during
+ * play, and blocking the render thread for the round trip means the whole
+ * game — not just this screen — stops drawing until it returns. A playtester
+ * saw ~10s of that per click and read it, correctly, as the game freezing.
  *
- * <p>So the HTTP call runs on {@link #TRADE_EXECUTOR} and only the resulting
- * state change is marshalled back with {@code Minecraft.getInstance().execute},
- * the same shape {@link dev.nategriff.mmocpg.LinkManager} uses for its poll
- * loop. Nothing else moved: the listing fetch still blocks, because it happens
- * on tab open rather than on a repeatable in-play action, and making it async
- * would mean building the row widgets from a callback. The sell-from-inventory
- * run added by issue #28 needed the same treatment for the same reason once it
- * turned out to loop the blocking call rather than make it once (issue #41) —
- * see the Selling from inventory section below for the one respect in which
- * that loop's shape differs from a single trade.
+ * <p>The listing fetch in {@link #build} stayed synchronous when #41 shipped
+ * — "the accepted Phase 1 tradeoff" at the time, alongside {@link
+ * MyVaultTab}'s and {@link LinkTab}'s own vault calls, on the theory that it
+ * runs once when a tab is opened rather than on a repeatable in-play action.
+ * A later live re-test (issue #46's second pass) found that theory did not
+ * hold: {@code VaultScreen.switchTo} runs {@code rebuildWidgets()} — and with
+ * it, {@link #build} — synchronously from a tab button's own click handler
+ * (see its javadoc), so a vault that was merely slow to answer froze the
+ * whole game on every single tab open or switch, not just once. {@link
+ * #fetchListing} is what {@link #build} now calls instead of fetching the
+ * listing inline; see its own javadoc for the mechanics, and the "Why a
+ * rebuild mid-fetch cannot corrupt the row buttons" section below for how it
+ * avoids the same stale-widget hazard the trade handlers already had to
+ * solve. {@link MyVaultTab} needed the identical conversion in the same pass
+ * — {@code LinkTab} did not, since it makes no vault call in {@link
+ * VaultTab#build} at all.
+ *
+ * <p>So the HTTP call for a trade runs on {@link #TRADE_EXECUTOR} and the
+ * HTTP call for the listing runs on {@link #fetchExecutor} — deliberately
+ * different executors; see {@link BuildFetchExecutor}'s javadoc for why —
+ * and only the resulting state change is marshalled back with {@code
+ * Minecraft.getInstance().execute}, the same shape {@link
+ * dev.nategriff.mmocpg.LinkManager} uses for its poll loop. The
+ * sell-from-inventory run added by issue #28 needed the trade-handler
+ * treatment for the same reason once it turned out to loop the blocking call
+ * rather than make it once (issue #41) — see the Selling from inventory
+ * section below for the one respect in which that loop's shape differs from
+ * a single trade.
  *
  * <h2>Threading and the stale-widget problem</h2>
  *
@@ -141,6 +155,52 @@ import java.util.function.IntConsumer;
  * touches them — every read and write is still render-thread-only, exactly
  * as before; only the object that owns the fields changed, not the
  * threading discipline around them.
+ *
+ * <h2>Why a rebuild mid-fetch cannot corrupt the row buttons</h2>
+ *
+ * <p>{@link #fetchListing} has a stale-widget problem of its own, distinct
+ * from the trade handlers' one above and not solved by the same mechanism.
+ * {@link #build} calls {@link #fetchListing} again on every tab switch and
+ * screen re-layout, on the <em>same</em> instance — a fresh {@code ShopTab}
+ * only appears after the whole screen is closed and reopened, exactly as for
+ * the trade handlers. So a player who switches away and back to Shop before
+ * an earlier listing fetch has landed leaves two requests outstanding
+ * against one instance, and unlike a trade there is a concrete corruption a
+ * late arrival could cause: {@link #applyListing} calls {@link #buildRows},
+ * which would either apply a listing set the player has already navigated
+ * away from, or — worse — add a second set of row buttons on top of
+ * whatever the current (later) build already put on screen, since {@link
+ * #buildRows}' own removal loop only clears {@link #rowButtons} as of
+ * <em>its own</em> call, not as of some other, unrelated call that happens
+ * to run later.
+ *
+ * <p>{@link #buildGeneration} is what rules that out: {@link #fetchListing}
+ * bumps it and captures the new value into the background task's closure,
+ * and {@link #applyListing} discards its answer if that value no longer
+ * matches the field by the time it lands — the same generation-counter shape
+ * {@link dev.nategriff.mmocpg.LinkManager} uses for its own poll loop, and
+ * for an analogous reason: like a poll task that already has its HTTP
+ * response in hand, a fetch here cannot be reliably cancelled once
+ * dispatched, so the guard has to be "don't apply a stale answer" rather
+ * than "never let a stale request finish".
+ *
+ * <p>Unlike {@link #inFlight}/{@link #tradeButtons} above, {@link
+ * #buildGeneration} does not need to be {@code static} or survive a screen
+ * close/reopen. Those are static because a trade has a real side effect a
+ * duplicate request could repeat, so a fresh instance has to inherit
+ * "what's still outstanding" from the one it replaced. The listing fetch is
+ * a plain, idempotent {@code GET}: a fresh {@code ShopTab} handed to the
+ * player by a screen close/reopen has nothing to inherit, and simply
+ * dispatching its own independent fetch is exactly the right behaviour. So
+ * {@link #buildGeneration} only ever has to answer "is this instance's own
+ * most recent fetch," which a plain, per-instance {@code int} already does —
+ * and there is no screen-closed case to special-case separately either:
+ * {@link #applyListing} only ever touches this instance's own fields and,
+ * once the generation check passes, {@link #screen} — the same screen
+ * {@link #build} was called with, since this instance is never handed a
+ * different one. If that screen has since closed, adding widgets to it is
+ * inert for exactly the reason case 1 above is: nothing in any render or
+ * input path still points at it.
  *
  * <h2>Scrolling</h2>
  *
@@ -323,6 +383,8 @@ public class ShopTab implements VaultTab {
     private static final String SELL_KEY_PREFIX = "sell:";
     private static final String BUY_KEY_PREFIX = "buy:";
 
+    private static final String LOADING_MESSAGE = "Loading shop listings...";
+
     /**
      * Shared by every {@code ShopTab} for the life of the process — see the class
      * javadoc for why this is static rather than per-instance or per-build. Its
@@ -420,6 +482,38 @@ public class ShopTab implements VaultTab {
     private final Executor renderThreadExecutor;
 
     /**
+     * Where {@link #fetchListing} dispatches the listing fetch — {@link
+     * BuildFetchExecutor#EXECUTOR} in production, deliberately not {@link
+     * #TRADE_EXECUTOR}; see that class's javadoc and the class javadoc's "Why
+     * the render thread no longer waits on any of this tab's vault calls"
+     * section for why the two are kept separate. The completion still
+     * marshals back through {@link #renderThreadExecutor}: posting to the
+     * render thread is the same operation regardless of which background
+     * executor triggered it, so there is no need for a second render-thread
+     * field alongside the one the trade handlers already have.
+     */
+    private final Executor fetchExecutor;
+
+    /**
+     * Set the instant {@link #fetchListing} dispatches and cleared the
+     * instant its (non-stale) answer lands — see {@link #applyListing}.
+     * Checked first in {@link #renderExtra}, ahead of the rows and the status
+     * lines, so a tab switch shows this rather than the previous build's
+     * (now-cleared) listing.
+     */
+    private boolean listingsLoading;
+
+    /**
+     * Bumped by every {@link #fetchListing} call and captured into the
+     * closure it dispatches; {@link #applyListing} compares its own captured
+     * value against the current field to tell a superseded fetch from the
+     * live one. See the class javadoc's "Why a rebuild mid-fetch cannot
+     * corrupt the row buttons" section for why a plain, per-instance field is
+     * enough here, unlike {@link #inFlight}.
+     */
+    private int buildGeneration;
+
+    /**
      * How many listings {@link #build} actually created buttons for. Stored rather
      * than recomputed in {@link #renderExtra} so the labels can never drift out of
      * step with the buttons they annotate.
@@ -456,7 +550,7 @@ public class ShopTab implements VaultTab {
     private VaultScreen screen;
 
     public ShopTab() {
-        this(TRADE_EXECUTOR, RENDER_THREAD);
+        this(TRADE_EXECUTOR, RENDER_THREAD, BuildFetchExecutor.EXECUTOR);
     }
 
     /**
@@ -466,10 +560,27 @@ public class ShopTab implements VaultTab {
      * concession {@link CheckoutTab#buildGiveCommand} takes, and for the same
      * reason — this is logic whose correctness is otherwise only observable by
      * playing the game.
+     *
+     * <p>Defaults {@link #fetchExecutor} to {@code tradeExecutor} — i.e. the
+     * same fake queue as the trade calls this constructor already existed to
+     * test. That collapses, for a test, exactly the isolation production
+     * keeps the two executors apart for (see {@link BuildFetchExecutor}'s
+     * javadoc), but nothing this constructor's existing callers assert
+     * depends on that isolation: {@code ManualExecutor} is a plain FIFO
+     * queue, and the ordering/count assertions those tests make hold
+     * regardless of whether trades and the listing fetch happen to share one
+     * queue or use two. A test that specifically wants the fetch on its own
+     * queue can use the three-executor constructor below instead.
      */
     ShopTab(Executor tradeExecutor, Executor renderThreadExecutor) {
+        this(tradeExecutor, renderThreadExecutor, tradeExecutor);
+    }
+
+    /** Full control over all three executors, for tests that need the listing fetch isolated from trade dispatch. */
+    ShopTab(Executor tradeExecutor, Executor renderThreadExecutor, Executor fetchExecutor) {
         this.tradeExecutor = tradeExecutor;
         this.renderThreadExecutor = renderThreadExecutor;
+        this.fetchExecutor = fetchExecutor;
     }
 
     @Override
@@ -484,30 +595,108 @@ public class ShopTab implements VaultTab {
         // quantity — see the class javadoc's Quantity selector section for why
         // this is safe to reset, unlike inFlight/tradeButtons.
         selectedQuantity = QUANTITY_OPTIONS[0];
-        try {
-            listings = screen.client().getShopListing(GAME_ID);
-            // Cleared on every success: build() re-runs on each tab switch and
-            // screen re-layout, so a stale failure would otherwise outlive it.
+        // The listing itself, and everything drawn from it, is stale until
+        // fetchListing's answer lands — see applyListing. Reset up front so a
+        // rebuild never briefly shows a listing (or a status line) that
+        // belongs to whichever fetch was outstanding, or already answered,
+        // before this call.
+        listings = List.of();
+        visibleCount = 0;
+        scrollOffset = 0;
+        rowButtons.clear();
+        tradeButtons.clear();
+        statusMessage = "";
+        statusIsError = false;
+        inventorySellStatus = "";
+        inventorySellIsError = false;
+        // Neither depends on the listing, so both are built immediately —
+        // the player gets a working quantity toggle and "Sell inventory"
+        // button the instant the tab opens, rather than waiting on the
+        // fetch below for controls that have nothing to do with it.
+        buildQuantitySelector(screen);
+        buildInventorySellButton(screen);
+        fetchListing(screen.client());
+    }
+
+    /**
+     * Dispatches the vault call {@link #build} used to make synchronously
+     * before issue #46's second pass: fetches the shop's listing on {@link
+     * #fetchExecutor} and, once the answer is in, applies it via {@link
+     * #applyListing} on {@link #renderThreadExecutor} — the same
+     * background-call/render-thread-continuation split {@link #dispatchTrade}
+     * uses for the row trades.
+     *
+     * <p>{@code myGeneration} is what keeps a rebuild mid-fetch from
+     * corrupting the row buttons — see the class javadoc's "Why a rebuild
+     * mid-fetch cannot corrupt the row buttons" section for the full
+     * reasoning, including why this does not need to be {@code static} the
+     * way {@link #inFlight}/{@link #tradeButtons} are.
+     *
+     * <p>Package-private so {@code ShopTabTest} can drive it without a live
+     * screen — same seam {@link #sell}/{@link #buy} provide for the trade
+     * calls.
+     */
+    void fetchListing(VaultApiClient client) {
+        int myGeneration = ++buildGeneration;
+        listingsLoading = true;
+        fetchExecutor.execute(() -> {
+            List<VaultApiClient.ShopListing> fetched = null;
+            String failure = null;
+            try {
+                fetched = client.getShopListing(GAME_ID);
+            } catch (InterruptedException e) {
+                // Re-assert rather than swallow, matching dispatchTrade's
+                // identical comment — this thread is the shared fetch
+                // executor's, so leaving the flag set is what lets it wind
+                // down properly.
+                Thread.currentThread().interrupt();
+                failure = "Failed to load shop (interrupted).";
+            } catch (Exception e) {
+                failure = "Failed to load shop: " + e.getMessage();
+            }
+            List<VaultApiClient.ShopListing> finalFetched = fetched;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> applyListing(myGeneration, finalFetched, finalFailure));
+        });
+    }
+
+    /**
+     * Runs on the render thread. Applies a finished listing fetch — unless
+     * {@link #build} (via {@link #fetchListing}) has since run again, in
+     * which case {@code myGeneration} no longer matches {@link
+     * #buildGeneration} and this answer is discarded as superseded; see the
+     * class javadoc's "Why a rebuild mid-fetch cannot corrupt the row
+     * buttons" section.
+     */
+    private void applyListing(int myGeneration, List<VaultApiClient.ShopListing> fetched, String failure) {
+        if (myGeneration != buildGeneration) {
+            return;
+        }
+        listingsLoading = false;
+        if (failure != null) {
+            listings = List.of();
+            setStatus(failure, true);
+        } else {
+            listings = fetched;
+            // Cleared on every success: a stale failure from an earlier tab
+            // open would otherwise outlive it.
             statusMessage = "";
             statusIsError = false;
-            inventorySellStatus = "";
-            inventorySellIsError = false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            listings = List.of();
-            setStatus("Failed to load shop (interrupted).", true);
-        } catch (Exception e) {
-            listings = List.of();
-            setStatus("Failed to load shop: " + e.getMessage(), true);
         }
 
-        visibleCount = Math.min(listings.size(), rowCapacity(screen.height));
+        VaultScreen currentScreen = this.screen;
+        // rowCapacity needs a real screen's height; a test that calls
+        // fetchListing directly (screen still null) gets "show everything"
+        // instead, so tests can assert against the fetched listings the same
+        // way layoutForTests already lets them.
+        int capacity = currentScreen != null ? rowCapacity(currentScreen.height) : listings.size();
+        visibleCount = Math.min(listings.size(), capacity);
         // A re-layout that shrank the window (or a shop that came back shorter)
         // must not leave the view parked past the end of the list.
         scrollOffset = clampScroll(scrollOffset, listings.size(), visibleCount);
-        buildQuantitySelector(screen);
-        buildInventorySellButton(screen);
-        buildRows(screen);
+        if (currentScreen != null) {
+            buildRows(currentScreen);
+        }
     }
 
     /**
@@ -645,9 +834,10 @@ public class ShopTab implements VaultTab {
 
     /**
      * Replaces the row buttons with the ones the current {@link #scrollOffset}
-     * calls for. Called from {@link #build} — where the removals are no-ops,
-     * since the screen cleared its widget set before calling it — and from every
-     * scroll that moves the window, where they are not.
+     * calls for. Called from {@link #applyListing} — where the removals are
+     * usually no-ops, since the screen cleared its widget set before {@link
+     * #build} kicked off the fetch that led here — and from every scroll that
+     * moves the window, where they are not.
      */
     private void buildRows(VaultScreen screen) {
         for (Button stale : rowButtons) {
@@ -1230,6 +1420,11 @@ public class ShopTab implements VaultTab {
         return selectedQuantity;
     }
 
+    /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
+    boolean listingsLoading() {
+        return listingsLoading;
+    }
+
     /**
      * Test-only stand-in for {@link #build}: puts a listing set and a window size
      * on this tab without a {@link VaultScreen}, which a unit test cannot
@@ -1244,14 +1439,16 @@ public class ShopTab implements VaultTab {
      * tab was rebuilt" sees the same quantity reset a real rebuild would cause.
      * Also clears the status fields ({@link #statusMessage}, {@link
      * #statusIsError}, {@link #inventorySellStatus}, and {@link
-     * #inventorySellIsError}), since a rebuild clears those on a successful
-     * listing fetch just as the real {@link #build} does.
+     * #inventorySellIsError}) and {@link #listingsLoading}, since a rebuild
+     * clears those on a successful listing fetch just as the real {@link
+     * #build}/{@link #applyListing} do.
      */
     void layoutForTests(List<VaultApiClient.ShopListing> listings, int visibleCount) {
         this.listings = listings;
         this.visibleCount = visibleCount;
         this.scrollOffset = 0;
         this.selectedQuantity = QUANTITY_OPTIONS[0];
+        this.listingsLoading = false;
         statusMessage = "";
         statusIsError = false;
         inventorySellStatus = "";
@@ -1262,6 +1459,16 @@ public class ShopTab implements VaultTab {
     public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
+            return;
+        }
+        if (listingsLoading) {
+            // listings/visibleCount are both reset to empty for the duration
+            // (see build()), so without this branch the loop and the "no
+            // listings" status line below would draw an empty shop rather
+            // than a loading one — indistinguishable from a genuinely empty
+            // shop, which is exactly the "looks stale/broken" state issue
+            // #46's second pass asks build() not to leave the player in.
+            graphics.text(currentScreen.font(), Component.literal(LOADING_MESSAGE), SELL_BUTTON_X, ROW_START_Y, COLOR_MUTED);
             return;
         }
 

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Executor;
 
 /**
  * Starts a checkout from in-game and pulls its items back into the world.
@@ -198,6 +199,104 @@ import java.util.Set;
  * left out of the reported list on purpose: {@code Reconcile} returns every session
  * item it was <em>not</em> told about to {@code Stored}, which is exactly right for
  * something that never reached the player.
+ *
+ * <h2>Why {@link #build} no longer blocks the render thread (issue #46, second pass)</h2>
+ *
+ * <p>{@link #build} used to make its vault calls — the active-session lookup,
+ * then either {@link #loadSessionDetail} or the two-call {@link #fetchRows}
+ * — synchronously, on the render thread, the same "accepted Phase 1
+ * tradeoff" {@link MyVaultTab} and {@link ShopTab}'s listing fetch made. That
+ * stopped being acceptable once a live re-test confirmed {@code
+ * VaultScreen.switchTo} runs {@code rebuildWidgets()} — and with it, {@link
+ * #build} — synchronously from a tab button's own click handler: a vault slow
+ * to answer (or simply not up yet) froze the entire game, not just this tab,
+ * for up to {@code VaultApiClient}'s connect-plus-request timeout every time
+ * the player switched to Checkout.
+ *
+ * <p>{@link #refreshSession} is what {@link #build} now calls instead. It
+ * runs the whole lookup sequence on {@link #fetchExecutor} as one background
+ * task — all three possible vault calls, since which ones are needed depends
+ * on the previous one's answer — and applies whatever it settles on back on
+ * {@link #renderThreadExecutor} via {@link #applyOutcome}, the same
+ * background-call/render-thread-continuation split {@code
+ * ShopTab.dispatchTrade} uses for its trades. {@link #fetchOutcome} and the
+ * private methods it calls are pure data: they take a {@link VaultApiClient}
+ * and return an {@link Outcome}, touching no widget and no {@link
+ * VaultScreen}, which is what makes them safe to run off-thread at all.
+ * {@link #applyOutcome} is the only place an {@code Outcome} is turned into
+ * the fields and widgets the rest of this class already knew how to build —
+ * {@link #layoutSelection}, {@link #buildControls}, {@link #buildRows} and
+ * {@link #addClaimButton} are all reused exactly as they were, just called
+ * from a render-thread continuation instead of from {@link #build} directly.
+ *
+ * <p>Deliberately <em>not</em> touched: {@link #startCheckout} (the Start
+ * Checkout button) and {@link #claim} (the Claim button), including the
+ * {@link #loadSessionDetail} call {@code startCheckout} makes to read a
+ * freshly created session back. Both still run synchronously on the render
+ * thread, exactly as before. That is a scope decision, not an oversight —
+ * see issue #46's brief: those two sit next to the real item-giving safety
+ * invariants this class's javadoc spends most of its length on (the
+ * {@code /give} command, the world-save-before-reconcile ordering, the
+ * always-disable-after-claim rule), and folding them into this same pass
+ * would risk changing behaviour those invariants depend on rather than only
+ * fixing the freeze. They are marked out of scope for a reason, and are left
+ * for a separate, careful pass of their own. This is also why {@link
+ * #fetchSessionDetailOutcome} below is a deliberately independent copy of
+ * {@link #loadSessionDetail}'s logic rather than a shared helper: {@code
+ * startCheckout} still calls {@link #loadSessionDetail} directly, and
+ * factoring the two together would couple a change meant only for {@link
+ * #build}'s path into the one method this pass is explicitly not supposed to
+ * touch.
+ *
+ * <h2>Why a rebuild mid-fetch cannot corrupt what is shown</h2>
+ *
+ * <p>{@link #build} calls {@link #refreshSession} again on every tab switch
+ * and screen re-layout, on the <em>same</em> {@code CheckoutTab} instance — a
+ * fresh instance only appears after the whole vault screen is closed and
+ * reopened, per {@code VaultScreen}'s constructor. So a player who switches
+ * away and back to this tab before an earlier fetch has landed leaves two
+ * requests outstanding against one instance, and whichever answers
+ * <em>last</em> is not automatically the one that should win: if the earlier
+ * request happens to land after the later one already has, applying it would
+ * silently replace fresher state with stale, and — since {@link
+ * #applyOutcome} adds widgets — potentially add a second set of checkboxes or
+ * a second Claim button on top of what the current build already put on
+ * screen.
+ *
+ * <p>{@link #buildGeneration} is what rules that out. {@link #refreshSession}
+ * bumps it and captures the new value into the background task's closure;
+ * {@link #applyOutcome} compares its captured value against the field when
+ * its answer lands and discards the answer if they no longer match — the
+ * same generation-counter shape {@link dev.nategriff.mmocpg.LinkManager} uses
+ * for its own poll loop, and for an analogous reason: like a poll task that
+ * has already received its HTTP response and is about to write shared state,
+ * a fetch here cannot be reliably cancelled once dispatched (there is no
+ * cheap way to abort an in-flight {@code HttpClient.send}), so the guard has
+ * to be "don't apply a stale answer" rather than "never let a stale request
+ * finish".
+ *
+ * <p>Unlike {@code LinkManager}'s {@code generation} — and unlike {@code
+ * ShopTab}'s {@code inFlight}/{@code tradeButtons} — this does not need to be
+ * {@code static} or shared across instances. Both of those exist because the
+ * state a stale task could clobber is shared or has a real-world side effect
+ * a duplicate could repeat (a link flow's saved token; a trade the vault has
+ * no idempotency key to deduplicate). {@link #refreshSession} dispatches a
+ * read-only lookup with no such effect: a fresh {@code CheckoutTab} handed to
+ * the player by a screen close/reopen has nothing to inherit from the
+ * instance it replaced, and simply making its own independent request is the
+ * right behaviour. So {@link #buildGeneration} only ever has to answer "is
+ * this instance's own most recent fetch," which a plain, per-instance
+ * {@code int} already does.
+ *
+ * <p>There is also no screen-closed case to special-case here the way {@code
+ * ShopTab.dispatchTrade}'s completion callback has to. {@link #applyOutcome}
+ * only ever touches this instance's own fields and, when the generation check
+ * passes, the {@link VaultScreen} stashed in {@link #screen} — the same
+ * screen {@link #build} was called with, since (per the paragraph above) this
+ * instance is never handed a different one. If that screen has since been
+ * closed, adding a widget to it is inert for exactly the reason {@code
+ * ShopTab}'s class javadoc gives for its own case 1: nothing in any render or
+ * input path still points at it.
  */
 public class CheckoutTab implements VaultTab {
     /** The only game in Phase 1 — see the spec's Scope, and {@code CheckoutView.tsx}'s own constant. */
@@ -294,10 +393,14 @@ public class CheckoutTab implements VaultTab {
     private static final int MIN_GIVE_COUNT = 1;
 
     /**
-     * Not {@code volatile}, for {@link ImportTab}'s reason: every write happens in
-     * {@link #build} or in the button's {@code onPress}, the only read is in
-     * {@link #renderExtra}, and all three run on the render thread because the
-     * fetch and the sends below are fully synchronous.
+     * Not {@code volatile}, for {@link ImportTab}'s reason: every write happens on
+     * the render thread — from {@link #applyOutcome}, the button handlers'
+     * {@code onPress}, or {@link #build} itself — and the only read is in
+     * {@link #renderExtra}. {@link #build}'s own fetch moved off the render
+     * thread in issue #46's second pass (see the class javadoc), but every write
+     * this field sees still happens through a render-thread continuation
+     * ({@link #applyOutcome}), so there is still no second thread to establish
+     * an edge with.
      */
     private String statusMessage = "";
 
@@ -308,13 +411,38 @@ public class CheckoutTab implements VaultTab {
      */
     private VaultApiClient.SessionResponse sessionDetail;
 
+    /**
+     * Set the instant {@link #refreshSession} dispatches and cleared the
+     * instant its (non-stale) answer lands — see {@link #applyOutcome}.
+     * Checked first in {@link #renderExtra}, ahead of {@link #showingSelection}
+     * and {@link #statusMessage}, since neither view is known yet while this
+     * is true: which one {@link #renderExtra} should even attempt to draw is
+     * itself part of the answer being waited on.
+     */
+    private boolean loading;
+
+    /**
+     * Bumped by every {@link #refreshSession} call and captured into the
+     * closure it dispatches; {@link #applyOutcome} compares its own captured
+     * value against the current field to tell a superseded fetch from the
+     * live one. See the class javadoc's "Why a rebuild mid-fetch cannot
+     * corrupt what is shown" section for why a plain, per-instance field is
+     * enough here, unlike {@code ShopTab.inFlight}.
+     */
+    private int buildGeneration;
+
+    private final Executor fetchExecutor;
+    private final Executor renderThreadExecutor;
+
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
 
     // ------------------------------------------------------------------
     // Selection view state. All render-thread-only, for the reason
-    // statusMessage above is: every fetch and send this tab makes is
-    // synchronous, so there is no second thread to establish an edge with.
+    // statusMessage above is: every write happens on the render thread
+    // (applyOutcome, a checkbox's onValueChange, or the button handlers
+    // below), so there is no second thread to establish an edge with, even
+    // though the fetch that eventually calls applyOutcome runs off it.
     // ------------------------------------------------------------------
 
     /**
@@ -369,16 +497,37 @@ public class CheckoutTab implements VaultTab {
      */
     private Button tierHelpButton;
 
+    public CheckoutTab() {
+        this(BuildFetchExecutor.EXECUTOR, BuildFetchExecutor.RENDER_THREAD);
+    }
+
+    /**
+     * Package-private seam for {@code CheckoutTabTest}: the real fetch
+     * executor is a background thread and the real render-thread executor
+     * needs a running game, neither of which a unit test can step through.
+     * Same testability concession {@code ShopTab}'s two-executor constructor
+     * takes, for the same reason.
+     */
+    CheckoutTab(Executor fetchExecutor, Executor renderThreadExecutor) {
+        this.fetchExecutor = fetchExecutor;
+        this.renderThreadExecutor = renderThreadExecutor;
+    }
+
     @Override
     public String label() {
         return "Checkout";
     }
 
     /**
-     * Asks whether there is a session to claim, and shows whichever of the two
-     * views the answer calls for — see the class javadoc. A 404 from the
+     * Shows an immediate loading state and hands off to {@link
+     * #refreshSession}, which asks whether there is a session to claim and,
+     * once that answer (and whichever further call it implies) is in, shows
+     * whichever of the two views it calls for — see the class javadoc's "Why
+     * {@link #build} no longer blocks the render thread" section, and {@link
+     * #fetchOutcome} for the routing logic itself. A 404 from the
      * active-session lookup is the ordinary "nothing checked out yet" answer
-     * rather than a failure, and is what routes into {@link #buildSelection}.
+     * rather than a failure, and is what routes into {@link
+     * #fetchSelectionOutcome}.
      *
      * <p>The claim side takes two calls, not one, because no single vault route
      * answers both questions.
@@ -402,62 +551,250 @@ public class CheckoutTab implements VaultTab {
         this.screen = screen;
         // The screen cleared its widget set before calling this, so every widget
         // reference held here is already off the screen. Dropping them now means
-        // buildRows' removal loop only ever has real work to do on the scroll
-        // path, and that a build which bails out below cannot leave
-        // refreshStartButton writing to a button nothing renders.
+        // a rebuild that turns out to need refreshStartButton (once the fetch
+        // below lands and, if it lands on the selection view, buildControls
+        // creates a fresh startButton) is never confused by a stale one.
         rowCheckboxes.clear();
         startButton = null;
         tierHelpButton = null;
-        showingSelection = false;
-        sessionDetail = null;
+        refreshSession(screen.client());
+    }
 
+    /**
+     * Dispatches the fetch {@link #build} used to make synchronously before
+     * issue #46's second pass — see the class javadoc's "Why {@link #build}
+     * no longer blocks the render thread" section for the full reasoning.
+     * Resolves the whole lookup ({@link #fetchOutcome}) on {@link
+     * #fetchExecutor} as one background task, then applies whatever it
+     * settled on via {@link #applyOutcome} on {@link #renderThreadExecutor}.
+     *
+     * <p>The three possible vault calls run as one background task rather
+     * than as separate render-thread round trips (contrast {@code
+     * ShopTab.dispatchInventorySellStack}, whose loop deliberately re-enters
+     * the render thread between calls to remove an item that already sold):
+     * nothing in this lookup has a per-step, render-thread-only side effect
+     * to interleave with the next call, so there is nothing gained by
+     * splitting the sequence up and every reason to keep the render thread
+     * out of it until there is an actual answer to show.
+     *
+     * <p>Sets {@link #loading} and a neutral status line immediately, before
+     * dispatching — the loading state a player switching to (or opening)
+     * this tab needs to see right away, per the brief this pass was written
+     * against — rather than leaving that to {@link #build}, so a test
+     * driving this method directly (bypassing {@link #build}'s {@link
+     * VaultScreen} requirement) observes the same immediate state a real tab
+     * open would.
+     *
+     * <p>Package-private so {@code CheckoutTabTest} can drive it without a
+     * live screen — same seam {@link #startCheckout} and {@link #fetchRows}
+     * already provide.
+     */
+    void refreshSession(VaultApiClient client) {
+        int myGeneration = ++buildGeneration;
+        loading = true;
+        statusMessage = "Checking your vault...";
+        fetchExecutor.execute(() -> {
+            Outcome outcome = fetchOutcome(client);
+            renderThreadExecutor.execute(() -> applyOutcome(myGeneration, outcome));
+        });
+    }
+
+    /**
+     * Everything {@link #build} used to decide synchronously — which view to
+     * show and what it should say — computed off the render thread. Pure:
+     * takes a {@link VaultApiClient} and returns an {@link Outcome}, touching
+     * no widget and no {@link VaultScreen}, mirroring exactly what the old
+     * synchronous {@link #build} used to do inline, so {@link #applyOutcome}
+     * has nothing left to decide, only to apply.
+     */
+    private static Outcome fetchOutcome(VaultApiClient client) {
         VaultApiClient.SessionResponse active;
         try {
-            active = screen.client().getActiveSession(GAME_ID);
+            active = client.getActiveSession(GAME_ID);
         } catch (VaultApiClient.VaultApiException e) {
             if (e.statusCode == 404) {
-                // No session yet, which is the ordinary state — this is where the
-                // player starts one, rather than being sent to the dashboard.
-                buildSelection(screen);
-                return;
+                // No session yet, which is the ordinary state — this is where
+                // the player starts one, rather than being sent to the
+                // dashboard.
+                return fetchSelectionOutcome(client);
             }
-            statusMessage = "Failed to check for a session: " + e.getMessage();
-            return;
+            return Outcome.claimSide(null, false, "Failed to check for a session: " + e.getMessage());
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching MyVaultTab/ShopTab —
             // whatever owns this thread's interruption policy still needs it.
+            // This thread is the shared fetch executor's, so leaving the flag
+            // set is what lets it wind down properly.
             Thread.currentThread().interrupt();
-            statusMessage = "Failed to check for a session (interrupted).";
-            return;
+            return Outcome.claimSide(null, false, "Failed to check for a session (interrupted).");
         } catch (Exception e) {
-            statusMessage = "Failed to check for a session: " + e.getMessage();
-            return;
+            return Outcome.claimSide(null, false, "Failed to check for a session: " + e.getMessage());
         }
 
         // A 2xx with an unusable body still has to be caught here: Gson hands back
         // null for an empty body and leaves any absent field null, so neither the
         // envelope nor its id is assumed present just because the call did not throw.
         if (active == null || active.id() == null || active.id().isEmpty()) {
-            statusMessage = "Active session lookup returned no session id.";
+            return Outcome.claimSide(null, false, "Active session lookup returned no session id.");
+        }
+        return fetchSessionDetailOutcome(client, active.id());
+    }
+
+    /**
+     * Off-render-thread twin of {@link #loadSessionDetail}: the same vault
+     * call and the same three-way outcome, but returned as an {@link
+     * Outcome} instead of written straight to {@link #sessionDetail}/{@link
+     * #statusMessage}, so {@link #fetchOutcome} can call it from {@link
+     * #fetchExecutor}'s background thread.
+     *
+     * <p>Deliberately independent of {@link #loadSessionDetail} rather than
+     * sharing a helper with it — see the class javadoc's "Why {@link #build}
+     * no longer blocks the render thread" section for why: {@link
+     * #loadSessionDetail} is also called from {@link #startCheckout}, which
+     * this pass leaves running synchronously on the render thread on purpose,
+     * and coupling the two would risk a change meant only for {@link
+     * #build}'s path leaking into the one this pass is explicitly not
+     * supposed to touch.
+     */
+    private static Outcome fetchSessionDetailOutcome(VaultApiClient client, String sessionId) {
+        VaultApiClient.SessionResponse detail;
+        try {
+            detail = client.getSession(sessionId);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Outcome.claimSide(null, false, "Failed to load session details (interrupted).");
+        } catch (Exception e) {
+            return Outcome.claimSide(null, false, "Failed to load session details: " + e.getMessage());
+        }
+
+        List<VaultApiClient.SessionItem> items = sessionItemsOf(detail);
+        if (items.isEmpty()) {
+            // An empty tab is indistinguishable from a broken one during the
+            // manual checkpoint, so say which this is.
+            return Outcome.claimSide(detail, false, "Active session, but it holds no items.");
+        }
+        return Outcome.claimSide(detail, true, "Active session with " + items.size() + " item(s).");
+    }
+
+    /**
+     * Off-render-thread version of what the old synchronous {@link #build}'s
+     * no-active-session branch used to do inline: the same two-call {@link
+     * #fetchRows} and the same status wording, returned as an {@link Outcome}
+     * rather than written straight to fields.
+     */
+    private static Outcome fetchSelectionOutcome(VaultApiClient client) {
+        List<CheckoutRow> fetched;
+        try {
+            fetched = fetchRows(client);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Outcome.selectionFailed("No active checkout. Failed to load your vault items (interrupted).");
+        } catch (Exception e) {
+            return Outcome.selectionFailed("No active checkout. Failed to load your vault items: " + e.getMessage());
+        }
+
+        String message = fetched.isEmpty()
+            ? "No active checkout, and your vault holds nothing that can be checked out."
+            : "No active checkout — tick the items you want and start one.";
+        return Outcome.selectionSide(fetched, message);
+    }
+
+    /**
+     * What {@link #fetchOutcome} settled on, carrying everything {@link
+     * #applyOutcome} needs to reproduce the exact view the old synchronous
+     * {@link #build} used to construct inline. {@code rows} is {@code null}
+     * exactly when the selection fetch itself failed — the one case that used
+     * to leave the tab with a bare status line and no controls at all — which
+     * distinguishes it from an empty-but-successful fetch (an empty, non-null
+     * list), where {@link #buildControls}/{@link #buildRows} still run so the
+     * player at least sees the (empty) selection view rather than nothing.
+     */
+    private record Outcome(
+        boolean selection, List<CheckoutRow> rows,
+        VaultApiClient.SessionResponse sessionDetail, boolean claimable, String statusMessage
+    ) {
+        /** The claim-ish branch: either a Claim button (claimable) or just a status line. */
+        static Outcome claimSide(VaultApiClient.SessionResponse sessionDetail, boolean claimable, String statusMessage) {
+            return new Outcome(false, null, sessionDetail, claimable, statusMessage);
+        }
+
+        /** The selection branch, with rows to show (possibly none). */
+        static Outcome selectionSide(List<CheckoutRow> rows, String statusMessage) {
+            return new Outcome(true, rows, null, false, statusMessage);
+        }
+
+        /** The selection branch, but the fetch itself failed — no rows, no controls. */
+        static Outcome selectionFailed(String statusMessage) {
+            return new Outcome(true, null, null, false, statusMessage);
+        }
+    }
+
+    /**
+     * Runs on the render thread. Turns a finished {@link #fetchOutcome} into
+     * the fields and widgets {@link #build} used to construct directly —
+     * unless {@link #build} (via {@link #refreshSession}) has since run
+     * again, in which case {@code myGeneration} no longer matches {@link
+     * #buildGeneration} and this answer is discarded as superseded. See the
+     * class javadoc's "Why a rebuild mid-fetch cannot corrupt what is shown"
+     * section for why that comparison is enough on its own, with no
+     * screen-closed case to special-case separately.
+     */
+    private void applyOutcome(int myGeneration, Outcome outcome) {
+        if (myGeneration != buildGeneration) {
+            return;
+        }
+        loading = false;
+        statusMessage = outcome.statusMessage();
+        VaultScreen currentScreen = this.screen;
+
+        if (outcome.selection()) {
+            List<CheckoutRow> fetchedRows = outcome.rows();
+            if (fetchedRows == null) {
+                // The selection fetch itself failed: nothing to tick, no
+                // controls to offer — matches the old synchronous build()'s
+                // own catch branches, which left the tab with a bare status
+                // line and no widgets either.
+                layoutSelection(List.of(), 0);
+                return;
+            }
+            // rowCapacity needs a real screen's height; a test that calls
+            // refreshSession directly (screen still null) gets "show
+            // everything" instead, the same test-mode fallback ShopTab's own
+            // layoutForTests uses in place of a live screen's dimensions.
+            int capacity = currentScreen != null ? rowCapacity(currentScreen.height) : fetchedRows.size();
+            layoutSelection(fetchedRows, capacity);
+            if (currentScreen != null) {
+                buildControls(currentScreen);
+                buildRows(currentScreen);
+            }
             return;
         }
 
-        if (loadSessionDetail(screen.client(), active.id())) {
-            addClaimButton(screen);
+        showingSelection = false;
+        sessionDetail = outcome.sessionDetail();
+        if (outcome.claimable() && currentScreen != null) {
+            addClaimButton(currentScreen);
         }
     }
 
     /**
      * Loads a session's items and describes what it holds in the status line.
+     * Still called synchronously, on the render thread, from {@link
+     * #startCheckout}'s button-click handler — see the class javadoc's "Why
+     * {@link #build} no longer blocks the render thread" section for why this
+     * one is deliberately left as-is rather than folded into {@link
+     * #fetchSessionDetailOutcome}'s async twin.
      *
-     * <p>Factored out of {@link #build} because {@link #startCheckout} needs
-     * exactly the same thing: the create response carries only
-     * {@code {"id", "gameId", "status"}}, the same item-less envelope the
-     * active-session lookup returns, so a freshly created session has to be read
-     * back through {@code GET /api/sessions/{id}} before there is anything to
-     * claim. Sharing this is what makes the post-create view genuinely the same
-     * view a rebuild would produce, rather than a second one that has to be kept
-     * in step by hand.
+     * <p>Factored out of the old synchronous {@link #build} because {@link
+     * #startCheckout} needs exactly the same thing: the create response
+     * carries only {@code {"id", "gameId", "status"}}, the same item-less
+     * envelope the active-session lookup returns, so a freshly created
+     * session has to be read back through {@code GET /api/sessions/{id}}
+     * before there is anything to claim. Sharing this with what {@link
+     * #build} used to do directly is what made the post-create view
+     * genuinely the same view a rebuild would produce, rather than a second
+     * one that had to be kept in step by hand — {@link
+     * #fetchSessionDetailOutcome} now plays that same role for {@link
+     * #build}'s own (async) path.
      *
      * @return whether the session is claimable, i.e. whether the caller should
      *         put a Claim button on the screen
@@ -524,9 +861,9 @@ public class CheckoutTab implements VaultTab {
      * read {@code Sword (T10) x1} instead of a UUID.
      *
      * <p>Static and throwing rather than swallowing, so {@code CheckoutTabTest}
-     * can drive it straight against a fake vault; {@link #buildSelection} is the
-     * one production caller and is where the failure is turned into a status
-     * line.
+     * can drive it straight against a fake vault; {@link #fetchSelectionOutcome}
+     * is the one production caller and is where the failure is turned into a
+     * status line.
      */
     static List<CheckoutRow> fetchRows(VaultApiClient client) throws IOException, InterruptedException {
         return joinRows(client.getMyItems(), client.getEligibility(GAME_ID));
@@ -593,38 +930,11 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * The no-active-session branch of {@link #build}: fetch, join, lay out and
-     * add the widgets.
-     */
-    private void buildSelection(VaultScreen screen) {
-        List<CheckoutRow> fetched;
-        try {
-            fetched = fetchRows(screen.client());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            layoutSelection(List.of(), 0);
-            statusMessage = "No active checkout. Failed to load your vault items (interrupted).";
-            return;
-        } catch (Exception e) {
-            layoutSelection(List.of(), 0);
-            statusMessage = "No active checkout. Failed to load your vault items: " + e.getMessage();
-            return;
-        }
-
-        layoutSelection(fetched, rowCapacity(screen.height));
-        statusMessage = fetched.isEmpty()
-            ? "No active checkout, and your vault holds nothing that can be checked out."
-            : "No active checkout — tick the items you want and start one.";
-        buildControls(screen);
-        buildRows(screen);
-    }
-
-    /**
      * Puts a joined item list on the tab: nothing ticked, window back at the
-     * top, no lock. The half of {@link #buildSelection} that needs no screen,
-     * which is what lets {@code CheckoutTabTest} drive the real code path —
-     * same seam {@link ImportTab#layout} provides, and like it, on the
-     * production path too.
+     * top, no lock. The half of the selection view's build-out that needs no
+     * screen (see {@link #applyOutcome}), which is what lets {@code
+     * CheckoutTabTest} drive the real code path — same seam {@link
+     * ImportTab#layout} provides, and like it, on the production path too.
      */
     void layoutSelection(List<CheckoutRow> rows, int rowCapacity) {
         this.rows = List.copyOf(rows);
@@ -664,9 +974,10 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * Replaces the row checkboxes with the ones the current {@link #scrollOffset}
-     * calls for. Called from {@link #buildSelection} — where the removals are
-     * no-ops, since the screen cleared its widget set before calling it — and
-     * from every scroll, where they are not.
+     * calls for. Called from {@link #applyOutcome} — where the removals are
+     * usually no-ops, since the screen cleared its widget set before {@link
+     * #build} kicked off the fetch that led here — and from every scroll,
+     * where they are not.
      *
      * <p>Rebuilt rather than relabelled or re-ticked for {@link ImportTab}'s two
      * reasons: a checkbox <em>is</em> its item, since the item id is baked into
@@ -1094,6 +1405,10 @@ public class CheckoutTab implements VaultTab {
 
     boolean showingSelection() {
         return showingSelection;
+    }
+
+    boolean loading() {
+        return loading;
     }
 
     /** Whether {@link #build} or {@link #startCheckout} would have put a Claim button up. */
@@ -1561,10 +1876,20 @@ public class CheckoutTab implements VaultTab {
 
     /** Gson leaves an omitted array null, so neither the session nor its list is trusted. */
     private List<VaultApiClient.SessionItem> sessionItems() {
-        if (sessionDetail == null || sessionDetail.items() == null) {
+        return sessionItemsOf(sessionDetail);
+    }
+
+    /**
+     * Static twin of {@link #sessionItems} that reads a passed-in {@code
+     * SessionResponse} instead of {@link #sessionDetail}, so {@link
+     * #fetchSessionDetailOutcome} can call it from the background thread
+     * without touching this instance at all.
+     */
+    private static List<VaultApiClient.SessionItem> sessionItemsOf(VaultApiClient.SessionResponse detail) {
+        if (detail == null || detail.items() == null) {
             return List.of();
         }
-        return sessionDetail.items();
+        return detail.items();
     }
 
     @Override
@@ -1573,23 +1898,44 @@ public class CheckoutTab implements VaultTab {
         if (currentScreen == null) {
             return;
         }
+        if (loading) {
+            // Neither view is known yet, and on a rebuild (a tab switch away
+            // and back, a resize) showingSelection/rows may still hold the
+            // *previous* fetch's answer until applyOutcome overwrites them —
+            // rendering through either branch below during that window would
+            // show a stale, checkbox-less scrollbar or a claim view for a
+            // session that may no longer be the active one. The centred
+            // layout is reused here (rather than renderSelection's) since it
+            // is the more neutral of the two: the selection view's rows have
+            // nothing to scroll yet either way.
+            renderCenteredStatus(graphics, currentScreen);
+            return;
+        }
         if (showingSelection) {
             renderSelection(graphics, currentScreen);
             return;
         }
+        renderCenteredStatus(graphics, currentScreen);
+    }
+
+    /**
+     * The claim view's chrome, and — since issue #46's second pass — the
+     * loading state too: a status line centred under where the Claim button
+     * sits (or would sit). Word-wrapped for LinkTab/ImportTab's reason: the
+     * failure branches put a whole {@code VaultApiException} message
+     * ("vault API error 500: <body>") in here, which would otherwise run off
+     * both edges.
+     */
+    private void renderCenteredStatus(GuiGraphicsExtractor graphics, VaultScreen screen) {
         if (statusMessage.isEmpty()) {
             return;
         }
-        // Centred under where the Claim button sits. Word-wrapped for
-        // LinkTab/ImportTab's reason: the failure branches put a whole
-        // VaultApiException message ("vault API error 500: <body>") in here,
-        // which would otherwise run off both edges.
-        int wrapWidth = statusWrapWidth(currentScreen.width);
+        int wrapWidth = statusWrapWidth(screen.width);
         graphics.textWithWordWrap(
-            currentScreen.font(),
+            screen.font(),
             Component.literal(statusMessage),
-            currentScreen.width / 2 - wrapWidth / 2,
-            currentScreen.height / 2 + STATUS_Y_OFFSET,
+            screen.width / 2 - wrapWidth / 2,
+            screen.height / 2 + STATUS_Y_OFFSET,
             wrapWidth,
             OPAQUE_WHITE
         );

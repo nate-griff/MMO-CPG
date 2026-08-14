@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 import java.util.List;
+import java.util.concurrent.Executor;
 
 /**
  * Read-only listing of everything the vault currently holds for this player.
@@ -25,14 +26,35 @@ import java.util.List;
  * {@link ImportTab} and {@link CheckoutTab} put their controls on, which is why
  * {@link #ROW_START_Y} moved down to match theirs rather than the rows being
  * left where they were and the button squeezed into the 10px gap under the tab
- * bar.
+ * bar. Unlike the item listing below it, this button needs no data from the
+ * vault, so it is still added synchronously in {@link #build} rather than
+ * waiting on {@link #fetchItems}.
  *
- * <p>The fetch is a blocking HTTP call made from {@link #build} on the render
- * thread — the accepted Phase 1 tradeoff, since it runs once when the tab is
- * opened and the vault is a localhost process. {@link LinkTab} and
- * {@link ShopTab}'s listing fetch have the same shape; {@code ShopTab}'s
- * Buy/Sell handlers are where that stopped being an acceptable trade, and its
- * class javadoc explains why.
+ * <h2>Why the fetch no longer blocks the render thread</h2>
+ *
+ * <p>Until issue #46's second pass, the fetch was a blocking HTTP call made
+ * from {@link #build} on the render thread, on the theory that it runs once
+ * when the tab is opened and the vault is a localhost process. That theory
+ * does not hold in general: {@code VaultScreen.switchTo} calls {@code
+ * rebuildWidgets()} — which runs {@code init()} and, with it, {@link #build}
+ * — synchronously from a tab button's own click handler, and {@code
+ * MyVaultTab} is {@code tabs.get(0)}, the default tab a freshly opened vault
+ * screen shows before the player has clicked anything at all. So a vault that
+ * is merely slow to answer (or simply not up yet) used to freeze the entire
+ * game, not just this tab, for up to {@code VaultApiClient}'s connect-plus-
+ * request timeout on every single open. {@link #build} now shows a loading
+ * message immediately and dispatches the fetch to {@link #fetchExecutor},
+ * the same split {@code ShopTab.dispatchTrade} uses for its trades — see
+ * {@link #fetchItems} for the mechanics and {@link #applyFetch} for how a
+ * rebuild mid-fetch is kept from corrupting what is shown.
+ *
+ * <p>{@link ShopTab}'s listing fetch has the same shape and was converted for
+ * the same reason in the same pass; see {@link BuildFetchExecutor}'s javadoc
+ * for why the two (and {@link CheckoutTab}'s) share one background thread
+ * rather than {@code ShopTab.TRADE_EXECUTOR} or one each. {@link LinkTab}
+ * makes no vault call in {@link #build} at all — it drives {@code
+ * LinkManager}'s own polling, which already runs off-thread — so it was out
+ * of scope for this pass.
  */
 public class MyVaultTab implements VaultTab {
     /**
@@ -60,8 +82,34 @@ public class MyVaultTab implements VaultTab {
     private static final int COLOR_TEXT = 0xFFFFFFFF;
     private static final int COLOR_MUTED = 0xFFAAAAAA;
 
+    private static final String LOADING_MESSAGE = "Loading your vault...";
+
     private List<VaultApiClient.CanonicalItem> items = List.of();
     private String errorMessage;
+
+    /**
+     * Set the instant {@link #fetchItems} dispatches and cleared the instant
+     * its (non-stale) answer lands — see {@link #applyFetch}. Checked first in
+     * {@link #renderExtra}, ahead of {@link #errorMessage} and {@link #items},
+     * so a tab switch shows this rather than whatever the previous build left
+     * behind: the brief this fetch was made async for is explicit that a
+     * player switching tabs "needs to see something changed" immediately, not
+     * a screen that looks blank or stale until the vault answers.
+     */
+    private boolean loading;
+
+    /**
+     * Bumped by every {@link #fetchItems} call and captured into the closure
+     * it dispatches; {@link #applyFetch} compares its own captured value
+     * against the current field to tell a superseded fetch from the live one.
+     * See {@link #fetchItems}'s javadoc for why this is a plain instance
+     * field rather than anything shared across instances the way {@code
+     * ShopTab.inFlight} is.
+     */
+    private int buildGeneration;
+
+    private final Executor fetchExecutor;
+    private final Executor renderThreadExecutor;
 
     /**
      * The screen this tab was last built against; {@link #renderExtra} isn't
@@ -69,6 +117,22 @@ public class MyVaultTab implements VaultTab {
      * {@link LinkTab} uses, including the null check on the read side.
      */
     private VaultScreen screen;
+
+    public MyVaultTab() {
+        this(BuildFetchExecutor.EXECUTOR, BuildFetchExecutor.RENDER_THREAD);
+    }
+
+    /**
+     * Package-private seam for {@code MyVaultTabTest}: the real fetch executor
+     * is a background thread and the real render-thread executor needs a
+     * running game, neither of which a unit test can step through. Same
+     * testability concession {@code ShopTab}'s two-executor constructor takes,
+     * for the same reason.
+     */
+    MyVaultTab(Executor fetchExecutor, Executor renderThreadExecutor) {
+        this.fetchExecutor = fetchExecutor;
+        this.renderThreadExecutor = renderThreadExecutor;
+    }
 
     @Override
     public String label() {
@@ -80,22 +144,98 @@ public class MyVaultTab implements VaultTab {
         this.screen = screen;
         // Added before the fetch, so the explanation is there whether or not the
         // vault answered. The screen cleared its widget set before calling this,
-        // so nothing has to be removed first.
+        // so nothing has to be removed first. Needs no data from the vault, so
+        // unlike the item listing it is not deferred to fetchItems.
         screen.addRenderableWidget(TierHelp.button(ROW_X, CONTROL_Y));
-        try {
-            items = screen.client().getMyItems();
+        fetchItems(screen.client());
+    }
+
+    /**
+     * Dispatches the vault call {@link #build} used to make synchronously
+     * before issue #46's second pass: fetches the player's items on
+     * {@link #fetchExecutor} and, once the answer is in, applies it on
+     * {@link #renderThreadExecutor} via {@link #applyFetch} — the same
+     * background-call/render-thread-continuation split {@code
+     * ShopTab.dispatchTrade} uses for its trades.
+     *
+     * <p>{@code myGeneration} is what makes a rebuild mid-fetch safe.
+     * {@link #build} calls this again on every tab switch and screen
+     * re-layout, on the same instance (a fresh {@code MyVaultTab} only
+     * appears after the whole screen is closed and reopened — see
+     * {@code VaultScreen}'s constructor), so a player who switches away and
+     * back to this tab before the first fetch lands leaves two requests
+     * outstanding against the same instance. Bumping {@link #buildGeneration}
+     * here and having {@link #applyFetch} check it means whichever fetch
+     * lands <em>last</em> is not automatically the one that wins — only the
+     * one dispatched by the <em>most recent</em> {@link #build} is applied; an
+     * earlier fetch that happens to answer after a later one already has is
+     * simply discarded, rather than clobbering fresher data with stale.
+     *
+     * <p>This does not need to be {@code static} the way {@code
+     * ShopTab.inFlight}/{@code ShopTab.tradeButtons} are. Those exist to stop
+     * a fresh instance (after a screen close/reopen) from dispatching a
+     * second, duplicate <em>trade</em> for a request an earlier, discarded
+     * instance already has outstanding — a real hazard, since a trade spends
+     * something. This fetch is a plain {@code GET} with no side effect a
+     * second call could duplicate, so a fresh instance simply making its own
+     * independent request is exactly the right behaviour, and there is
+     * nothing for a fresh instance to inherit from the one it replaced.
+     *
+     * <p>Package-private so {@code MyVaultTabTest} can drive it without a live
+     * screen — same seam {@code ShopTab.sell}/{@code ShopTab.buy} provide for
+     * the trade calls.
+     */
+    void fetchItems(VaultApiClient client) {
+        int myGeneration = ++buildGeneration;
+        loading = true;
+        fetchExecutor.execute(() -> {
+            List<VaultApiClient.CanonicalItem> fetched = null;
+            String failure = null;
+            try {
+                fetched = client.getMyItems();
+            } catch (InterruptedException e) {
+                // Re-assert the interrupt rather than swallowing it, matching
+                // the rest of this package — whatever owns this thread's
+                // interruption policy still needs to see it. This thread is
+                // the shared fetch executor's, so leaving the flag set is
+                // what lets it wind down properly, mirroring
+                // ShopTab.dispatchTrade's identical comment.
+                Thread.currentThread().interrupt();
+                failure = "Failed to load vault (interrupted).";
+            } catch (Exception e) {
+                failure = "Failed to load vault: " + e.getMessage();
+            }
+            List<VaultApiClient.CanonicalItem> finalFetched = fetched;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> applyFetch(myGeneration, finalFetched, finalFailure));
+        });
+    }
+
+    /**
+     * Runs on the render thread. Applies a finished fetch's outcome — unless
+     * {@link #build} has since been called again, in which case {@code
+     * myGeneration} no longer matches {@link #buildGeneration} and this is a
+     * superseded answer with nothing left to apply to; see {@link
+     * #fetchItems}'s javadoc for why that comparison is enough on its own,
+     * with no screen-closed case to special-case the way {@code
+     * ShopTab.dispatchTrade}'s completion callback has to: neither branch
+     * below touches anything beyond this instance's own fields, so a screen
+     * that has since closed leaves nothing here for the write to corrupt.
+     */
+    private void applyFetch(int myGeneration, List<VaultApiClient.CanonicalItem> fetched, String failure) {
+        if (myGeneration != buildGeneration) {
+            return;
+        }
+        loading = false;
+        if (failure != null) {
+            items = List.of();
+            errorMessage = failure;
+        } else {
+            items = fetched;
             // Cleared on every success: build() re-runs on each tab switch and
             // screen re-layout, so a stale failure message would otherwise
             // outlive the failure it described.
             errorMessage = null;
-        } catch (InterruptedException e) {
-            // Re-assert the interrupt rather than swallowing it, matching the
-            // rest of this package — whatever owns this thread's interruption
-            // policy still needs to see it.
-            Thread.currentThread().interrupt();
-            errorMessage = "Failed to load vault (interrupted).";
-        } catch (Exception e) {
-            errorMessage = "Failed to load vault: " + e.getMessage();
         }
     }
 
@@ -103,6 +243,10 @@ public class MyVaultTab implements VaultTab {
     public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
+            return;
+        }
+        if (loading) {
+            graphics.text(currentScreen.font(), Component.literal(LOADING_MESSAGE), ROW_X, ROW_START_Y, COLOR_MUTED);
             return;
         }
         if (errorMessage != null) {
@@ -240,5 +384,22 @@ public class MyVaultTab implements VaultTab {
 
     static int tierHelpRight() {
         return ROW_X + TierHelp.WIDTH;
+    }
+
+    // ------------------------------------------------------------------
+    // Package-private accessors for MyVaultTabTest. renderExtra is the only
+    // production reader of any of these.
+    // ------------------------------------------------------------------
+
+    boolean loading() {
+        return loading;
+    }
+
+    List<VaultApiClient.CanonicalItem> items() {
+        return items;
+    }
+
+    String errorMessage() {
+        return errorMessage;
     }
 }

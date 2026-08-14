@@ -1201,4 +1201,179 @@ class ShopTabTest {
         assertEquals(4, sellCount.get(),
             "all four clicks reached the vault -- none was ever left stuck behind an earlier one");
     }
+
+    // ---------------------------------------------------------------------
+    // Async listing fetch (issue #46, second pass). build() used to call
+    // getShopListing() inline on the render thread, the "accepted Phase 1
+    // tradeoff" this class's own class javadoc used to call out -- until a
+    // live re-test found VaultScreen.switchTo runs build() synchronously
+    // from a tab button's own click handler, so a slow vault froze the whole
+    // game on every tab open or switch, not just once. fetchListing is the
+    // package-private seam that lets these tests drive the same
+    // fetch-then-apply logic without a live VaultScreen -- same concession
+    // sell/buy already give this class. See the class javadoc's "Why a
+    // rebuild mid-fetch cannot corrupt the row buttons" section for the
+    // reasoning the staleness test below pins down.
+    // ---------------------------------------------------------------------
+
+    private static final String LISTING_PATH = "/api/shop/minecraft";
+
+    private static String listingJson(String subcategory, long sellPrice, long buyPrice) {
+        return "{\"category\":\"resource\",\"subcategory\":\"" + subcategory
+            + "\",\"sellPrice\":" + sellPrice + ",\"buyPrice\":" + buyPrice + "}";
+    }
+
+    private void listingServer(String... listingsJson) {
+        server.createContext(LISTING_PATH, exchange -> {
+            byte[] payload = ("[" + String.join(",", listingsJson) + "]").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+    }
+
+    private AtomicInteger failListingWith(int status, String body) {
+        AtomicInteger hits = new AtomicInteger();
+        server.createContext(LISTING_PATH, exchange -> {
+            hits.incrementAndGet();
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        return hits;
+    }
+
+    /**
+     * The regression this whole change is for. {@code ShopTab.build} used to
+     * call {@code getShopListing} inline, so a slow vault froze the whole
+     * game on every tab open. The dispatch must hand back control with the
+     * request not yet sent, and a loading state must be visible immediately
+     * rather than leaving the previous (or a blank) screen up.
+     */
+    @Test
+    void fetchListingReturnsBeforeTheVaultIsCalledAndShowsLoadingImmediately() {
+        AtomicInteger hits = failListingWith(500, "should not be reached synchronously");
+
+        tab.fetchListing(client);
+
+        assertEquals(0, hits.get(), "the vault must not have been called on the calling thread");
+        assertTrue(tab.listingsLoading(), "a loading state must be visible the instant the fetch is dispatched");
+        assertEquals(1, background.pendingCount(), "the call must be queued for the fetch executor");
+        assertEquals(0, renderThread.pendingCount());
+    }
+
+    /** Once both fake executors are drained, the real listing replaces the loading state. */
+    @Test
+    void realListingAppearsOnceTheFetchIsDrained() {
+        listingServer(listingJson("Coal", 1, 2), listingJson("Iron", 3, 4));
+
+        tab.fetchListing(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.listingsLoading());
+        assertFalse(tab.statusIsError());
+        assertEquals(2, tab.visibleListings().size());
+        assertEquals("Coal", tab.visibleListings().getFirst().subcategory());
+    }
+
+    /** A failure reaches the error branch and clears loading, same as the old synchronous catch block did. */
+    @Test
+    void aFailedListingFetchReportsTheErrorAndClearsLoading() {
+        failListingWith(500, "vault is unwell");
+
+        tab.fetchListing(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.listingsLoading());
+        assertTrue(tab.visibleListings().isEmpty());
+        assertTrue(tab.statusIsError());
+        assertTrue(tab.statusMessage().startsWith("Failed to load shop: "), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("500"), tab.statusMessage());
+    }
+
+    /** A transport failure — the case that produced the freeze in the first place — reaches the same error branch. */
+    @Test
+    void anUnreachableVaultDuringListingFetchReportsAnErrorAndClearsLoading() throws IOException {
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+
+        tab.fetchListing(unreachable);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.listingsLoading());
+        assertTrue(tab.statusIsError());
+        assertTrue(tab.statusMessage().startsWith("Failed to load shop: "), tab.statusMessage());
+    }
+
+    /**
+     * The rebuild-mid-fetch case the brief calls out: a player who switches
+     * away and back to Shop before the first listing fetch lands dispatches a
+     * second one on the same instance. Whichever answers <em>last</em> must
+     * not automatically win — a stale listing being applied could not just
+     * show wrong prices, it could also have {@link ShopTab#applyListing}
+     * (via {@code buildRows}) add a second set of row buttons on top of
+     * whatever the current build already put on screen. Two separate fake
+     * vaults stand in for two distinguishably different listings, so a
+     * wrong-one-won bug would show up as the first vault's listing surviving
+     * instead of the second's.
+     */
+    @Test
+    void aStaleListingFetchThatLandsAfterANewerOneIsDiscarded() throws IOException {
+        listingServer(listingJson("first-build-item", 1, 2));
+
+        HttpServer secondServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        secondServer.setExecutor(null);
+        secondServer.createContext(LISTING_PATH, exchange -> {
+            byte[] payload = ("[" + listingJson("second-build-item", 5, 6) + "]").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        secondServer.start();
+        try {
+            VaultApiClient secondClient =
+                new VaultApiClient("http://localhost:" + secondServer.getAddress().getPort(), "test-token");
+
+            // Simulates: build() (dispatches fetch #1), tab switch away, tab
+            // switch back before fetch #1 lands (dispatches fetch #2) — both
+            // against the SAME ShopTab instance, exactly as VaultScreen would
+            // reuse it across tab switches.
+            tab.fetchListing(client);
+            tab.fetchListing(secondClient);
+
+            assertEquals(2, background.pendingCount(), "both fetches must have been dispatched");
+
+            // Drain in dispatch order: fetch #1's background work, then
+            // fetch #2's — mirroring the real executors, where the single
+            // background thread processes tasks strictly in dispatch order.
+            background.runNext();
+            background.runNext();
+            assertEquals(2, renderThread.pendingCount());
+
+            // Fetch #1's render-thread continuation runs first (it was
+            // enqueued first) and must be discarded as superseded...
+            renderThread.runNext();
+            assertTrue(tab.listingsLoading(), "the second (live) fetch is still outstanding");
+            // ...then fetch #2's lands and is the one actually applied.
+            renderThread.runNext();
+
+            assertFalse(tab.listingsLoading());
+            assertEquals(1, tab.visibleListings().size(),
+                "the stale first fetch must not have left extra listings behind");
+            assertEquals("second-build-item", tab.visibleListings().getFirst().subcategory(),
+                "only the most recently dispatched build's answer may be applied");
+        } finally {
+            secondServer.stop(0);
+        }
+    }
 }

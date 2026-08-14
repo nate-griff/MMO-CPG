@@ -147,7 +147,31 @@ public class VaultApiClient {
             : HttpRequest.BodyPublishers.ofString(gson.toJson(body));
         builder.method(method, publisher);
 
-        HttpResponse<String> resp = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        // Issue #46's second pass: a live report of a single Sell timing out
+        // against a freshly restarted, otherwise-idle vault remains genuinely
+        // unexplained — dispatchTrade is already confirmed async, so this is
+        // not a render-thread freeze, but an individual HTTP round trip
+        // taking too long (or failing) for a reason nobody has pinned down
+        // yet. This timing log is what would let the next live test that
+        // hits it distinguish "slow but eventually answers" (a status code
+        // logged after a long elapsed time) from "hangs with no response"
+        // (the transport-failure branch below, at ~REQUEST_TIMEOUT) from
+        // "fails fast with an unexpected error" (the transport-failure
+        // branch at a short elapsed time) — none of which are
+        // distinguishable from the exception message alone. debug, not info:
+        // this fires on every single request this client makes, so it has to
+        // cost nothing at the log level a player would normally run with.
+        long startNanos = System.nanoTime();
+        HttpResponse<String> resp;
+        try {
+            resp = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        } catch (IOException | InterruptedException e) {
+            MmoCpgMod.LOGGER.debug("vault {} {} failed after {}ms: {}",
+                method, path, elapsedMillis(startNanos), e.toString());
+            throw e;
+        }
+        MmoCpgMod.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
+
         if (resp.statusCode() >= 400) {
             throw new VaultApiException(resp.statusCode(), resp.body());
         }
@@ -155,6 +179,10 @@ public class VaultApiClient {
             return null;
         }
         return gson.fromJson(resp.body(), responseType);
+    }
+
+    private static long elapsedMillis(long startNanos) {
+        return (System.nanoTime() - startNanos) / 1_000_000;
     }
 
     public static class VaultApiException extends IOException {

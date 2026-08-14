@@ -30,11 +30,16 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -381,6 +386,8 @@ class CheckoutTabTest {
 
     private HttpServer server;
     private VaultApiClient client;
+    private ManualExecutor background;
+    private ManualExecutor renderThread;
     private CheckoutTab tab;
 
     /** Request bodies the fake vault saw, keyed by path — written from the server thread. */
@@ -393,12 +400,43 @@ class CheckoutTabTest {
         server.setExecutor(null);
         server.start();
         client = new VaultApiClient("http://localhost:" + server.getAddress().getPort(), "test-token");
-        tab = new CheckoutTab();
+        // background/renderThread stand in for CheckoutTab's fetch/render-thread
+        // executors — see refreshSession's javadoc. Every pre-existing test
+        // below drives CheckoutTab through its synchronous seams
+        // (layoutSelection, setSelected, startCheckout, ...) and never touches
+        // either executor, so wiring them in here is safe for all of them; the
+        // new "Async build (issue #46, second pass)" section further down is
+        // what actually exercises them.
+        background = new ManualExecutor();
+        renderThread = new ManualExecutor();
+        tab = new CheckoutTab(background, renderThread);
     }
 
     @AfterEach
     void stopFakeVault() {
         server.stop(0);
+    }
+
+    /** Same shape {@code ShopTabTest.ManualExecutor} uses, duplicated per this codebase's existing per-test-class convention. */
+    private static final class ManualExecutor implements Executor {
+        private final Queue<Runnable> pending = new ArrayDeque<>();
+
+        @Override
+        public void execute(Runnable task) {
+            pending.add(task);
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        void runNext() {
+            Runnable task = pending.poll();
+            if (task == null) {
+                throw new IllegalStateException("nothing queued");
+            }
+            task.run();
+        }
     }
 
     private static void respond(HttpExchange exchange, int status, String payload) throws IOException {
@@ -906,6 +944,187 @@ class CheckoutTabTest {
         assertFalse(button.active, "the items are already checked out; a second create must be impossible");
         assertFalse(tab.claimAvailable());
         assertFalse(tab.statusMessage().isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // Async build (issue #46, second pass). build() used to make its vault
+    // calls synchronously on the render thread; refreshSession is the
+    // package-private seam that lets these tests drive the same fetch-then-
+    // apply logic without a live VaultScreen — same concession sell/buy give
+    // ShopTabTest. See the class javadoc's "Why build() no longer blocks the
+    // render thread" and "Why a rebuild mid-fetch cannot corrupt what is
+    // shown" sections for the reasoning these tests pin down.
+    // ------------------------------------------------------------------
+
+    private static final String ACTIVE_SESSION_PATH = "/api/players/me/sessions/active";
+
+    /** Stands in for {@code GET /api/players/me/sessions/active}. */
+    private void activeSessionServer(int status, String payload) {
+        server.createContext(ACTIVE_SESSION_PATH, exchange -> respond(exchange, status, payload));
+    }
+
+    /** The "nothing checked out yet" answer — a 404 with no body, matching the vault's real {@code Active} handler. */
+    private AtomicInteger noActiveSessionServer() {
+        AtomicInteger hits = new AtomicInteger();
+        server.createContext(ACTIVE_SESSION_PATH, exchange -> {
+            hits.incrementAndGet();
+            respond(exchange, 404, "not found");
+        });
+        return hits;
+    }
+
+    /**
+     * The regression this whole change is for. {@link CheckoutTab#build} used
+     * to call {@code getActiveSession} inline, so a slow vault froze the whole
+     * game on every tab open or switch to Checkout. The dispatch must hand
+     * back control with the request not yet sent, and a loading state must be
+     * visible immediately rather than leaving the previous (or a blank)
+     * screen up.
+     */
+    @Test
+    void refreshSessionReturnsBeforeTheVaultIsCalledAndShowsLoadingImmediately() {
+        AtomicInteger hits = noActiveSessionServer();
+
+        tab.refreshSession(client);
+
+        assertEquals(0, hits.get(), "the vault must not have been called on the calling thread");
+        assertTrue(tab.loading(), "a loading state must be visible the instant the fetch is dispatched");
+        assertFalse(tab.statusMessage().isEmpty(), "the loading state must say something, not leave a blank tab");
+        assertEquals(1, background.pendingCount(), "the call must be queued for the fetch executor");
+        assertEquals(0, renderThread.pendingCount());
+    }
+
+    /** No session (404): once drained, the selection view appears with the joined rows. */
+    @Test
+    void aNoSessionAnswerLandsOnTheSelectionViewOnceDrained() {
+        noActiveSessionServer();
+        itemsServer(storedItemJson("a", "Sword", 10, 1));
+        eligibilityServer(verdictJson("a", true, null));
+
+        tab.refreshSession(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.loading());
+        assertTrue(tab.showingSelection());
+        assertEquals(1, tab.visibleRows().size());
+        assertEquals("a", tab.visibleRows().getFirst().item().id());
+        assertFalse(tab.claimAvailable());
+    }
+
+    /** An active session with items: once drained, the claim view is available. */
+    @Test
+    void anActiveSessionWithItemsLandsOnTheClaimViewOnceDrained() {
+        activeSessionServer(200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
+
+        tab.refreshSession(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.loading());
+        assertFalse(tab.showingSelection());
+        assertTrue(tab.claimAvailable());
+        assertTrue(tab.statusMessage().contains("1 item(s)"), tab.statusMessage());
+    }
+
+    /** An active session that holds nothing: the claim-ish status-only view, no Claim button. */
+    @Test
+    void anActiveSessionWithNoItemsLandsOnTheStatusOnlyViewOnceDrained() {
+        activeSessionServer(200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        sessionsServer(200);
+
+        tab.refreshSession(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.loading());
+        assertFalse(tab.showingSelection());
+        assertFalse(tab.claimAvailable());
+        assertTrue(tab.statusMessage().contains("holds no items"), tab.statusMessage());
+    }
+
+    /** A transport failure — the case that produced the freeze in the first place — reaches the status-only view too. */
+    @Test
+    void anUnreachableVaultLandsOnTheStatusOnlyViewOnceDrained() throws IOException {
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+
+        tab.refreshSession(unreachable);
+        background.runNext();
+        renderThread.runNext();
+
+        assertFalse(tab.loading());
+        assertFalse(tab.showingSelection());
+        assertFalse(tab.claimAvailable());
+        assertTrue(tab.statusMessage().startsWith("Failed to check for a session: "), tab.statusMessage());
+    }
+
+    /**
+     * The rebuild-mid-fetch case the brief calls out: a player who switches
+     * away and back to Checkout before the first fetch lands dispatches a
+     * second one on the same instance. Whichever answers <em>last</em> must
+     * not automatically win, and — since a landed answer adds widgets/rows —
+     * a stale one being applied anyway wouldn't just show wrong data, it
+     * could double up a session's worth of state on top of the current build.
+     * Two servers stand in for two distinguishably different answers, so a
+     * wrong-one-won bug shows up as the first server's session surviving
+     * instead of the second's.
+     */
+    @Test
+    void aStaleFetchThatLandsAfterANewerOneIsDiscarded() throws IOException {
+        // First "build": lands on the claim view for session #1.
+        activeSessionServer(200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        sessionsServer(200, sessionItemJson("first-build-item", "minecraft:diamond_sword"));
+
+        HttpServer secondServer = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        secondServer.setExecutor(null);
+        secondServer.createContext(ACTIVE_SESSION_PATH, exchange -> respond(exchange, 404, "not found"));
+        secondServer.createContext(ITEMS_PATH, exchange ->
+            respond(exchange, 200, "[" + storedItemJson("second-build-item", "Sword", 10, 1) + "]"));
+        secondServer.createContext(ELIGIBILITY_PATH, exchange ->
+            respond(exchange, 200, "[" + verdictJson("second-build-item", true, null) + "]"));
+        secondServer.start();
+        try {
+            VaultApiClient secondClient =
+                new VaultApiClient("http://localhost:" + secondServer.getAddress().getPort(), "test-token");
+
+            // Simulates: build() (dispatches fetch #1, claim view for
+            // session #1), tab switch away, tab switch back before fetch #1
+            // lands (dispatches fetch #2, selection view) — both against the
+            // SAME CheckoutTab instance, exactly as VaultScreen would reuse
+            // it across tab switches.
+            tab.refreshSession(client);
+            tab.refreshSession(secondClient);
+
+            assertEquals(2, background.pendingCount(), "both fetches must have been dispatched");
+
+            // Drain in dispatch order: fetch #1's background work, then
+            // fetch #2's — mirroring the real executors, where the single
+            // background thread processes tasks strictly in dispatch order.
+            background.runNext();
+            background.runNext();
+            assertEquals(2, renderThread.pendingCount());
+
+            // Fetch #1's render-thread continuation runs first (it was
+            // enqueued first) and must be discarded as superseded...
+            renderThread.runNext();
+            assertTrue(tab.loading(), "the second (live) fetch is still outstanding");
+            assertFalse(tab.claimAvailable(), "the stale claim-view answer must not have been applied");
+            // ...then fetch #2's lands and is the one actually applied.
+            renderThread.runNext();
+
+            assertFalse(tab.loading());
+            assertTrue(tab.showingSelection(), "only the most recently dispatched build's answer may be applied");
+            assertEquals(1, tab.visibleRows().size(), "the stale fetch must not have left extra rows behind");
+            assertEquals("second-build-item", tab.visibleRows().getFirst().item().id());
+            assertFalse(tab.claimAvailable());
+        } finally {
+            secondServer.stop(0);
+        }
     }
 
     // ------------------------------------------------------------------
