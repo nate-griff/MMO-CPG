@@ -257,6 +257,31 @@ class MyVaultTabTest {
         }
     }
 
+    /**
+     * The gap {@code VaultTab.discard()} closes: switching away to a
+     * <em>different</em> tab, not back to this one, used to leave a still-
+     * outstanding fetch with nothing to invalidate it — {@code
+     * buildGeneration} unchanged because {@link MyVaultTab#build} was never
+     * called again — so it would apply and re-set {@link MyVaultTab#loading}
+     * false with real data, even though the player was no longer looking at
+     * this tab. {@code discard()} is {@code VaultScreen.switchTo}'s call, not
+     * a rebuild, so this drives it directly rather than through {@link
+     * MyVaultTab#fetchItems} a second time.
+     */
+    @Test
+    void aFetchStillOutstandingWhenTheTabIsSwitchedAwayFromIsDiscarded() {
+        itemsServer(itemJson("first-build-item", "Coal"));
+
+        tab.fetchItems(client);
+        tab.discard();
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(tab.loading(), "a discarded fetch must not clear the loading state it can no longer speak for");
+        assertEquals(0, tab.items().size(), "a discarded fetch's data must never be applied");
+    }
+
     private static VaultApiClient.CanonicalItem item(
         String subcategory, String material, List<String> tags, long quantity, String vaultState
     ) {

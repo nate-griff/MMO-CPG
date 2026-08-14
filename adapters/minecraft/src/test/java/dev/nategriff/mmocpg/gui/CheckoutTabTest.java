@@ -1127,6 +1127,34 @@ class CheckoutTabTest {
         }
     }
 
+    /**
+     * The gap {@code VaultTab.discard()} closes: switching away to a
+     * <em>different</em> tab, not back to this one, used to leave a still-
+     * outstanding fetch with nothing to invalidate it — {@code
+     * buildGeneration} unchanged because {@link CheckoutTab#build} was never
+     * called again — so it would land, add a Claim button (or checkboxes) to
+     * {@code VaultScreen}, and set {@link CheckoutTab#loading} false with real
+     * data, even though the player was no longer looking at this tab; a live
+     * report caught exactly this stacking on top of Shop's own rows. {@code
+     * discard()} is {@code VaultScreen.switchTo}'s call, not a rebuild, so
+     * this drives it directly rather than through {@link
+     * CheckoutTab#refreshSession} a second time.
+     */
+    @Test
+    void aFetchStillOutstandingWhenTheTabIsSwitchedAwayFromIsDiscarded() {
+        activeSessionServer(200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        sessionsServer(200, sessionItemJson("first-build-item", "minecraft:diamond_sword"));
+
+        tab.refreshSession(client);
+        tab.discard();
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(tab.loading(), "a discarded fetch must not clear the loading state it can no longer speak for");
+        assertFalse(tab.claimAvailable(), "a discarded fetch's claim view (and its Claim button) must never be applied");
+    }
+
     // ------------------------------------------------------------------
     // Layout budget
     // ------------------------------------------------------------------

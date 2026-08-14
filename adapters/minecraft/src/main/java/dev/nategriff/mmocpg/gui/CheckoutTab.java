@@ -546,6 +546,20 @@ public class CheckoutTab implements VaultTab {
      * token covers both, and {@code Get} already 403s a session the caller does not
      * own before it returns anything.
      */
+    /**
+     * Invalidates a fetch still outstanding when the player switches to a
+     * different tab — see {@code VaultTab.discard()}'s javadoc for the report
+     * this fixes (Checkout's Claim button/checkboxes appearing on top of
+     * whatever tab the player had switched to by the time this tab's fetch
+     * landed). Bumping {@link #buildGeneration} with nothing dispatched
+     * against the new value means {@link #applyOutcome} discards the answer
+     * when it lands, exactly as it already does for a same-tab rebuild.
+     */
+    @Override
+    public void discard() {
+        ++buildGeneration;
+    }
+
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;

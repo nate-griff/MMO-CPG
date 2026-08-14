@@ -588,6 +588,21 @@ public class ShopTab implements VaultTab {
         return "Shop";
     }
 
+    /**
+     * Invalidates a listing fetch still outstanding when the player switches
+     * to a different tab — see {@code VaultTab.discard()}'s javadoc for the
+     * report this fixes. Bumping {@link #buildGeneration} with nothing
+     * dispatched against the new value means {@link #applyListing} discards
+     * the answer when it lands, exactly as it already does for a same-tab
+     * rebuild. Row trades are unaffected: {@link #inFlight}/{@link
+     * #tradeButtons} are static and already handle a tab switch mid-trade via
+     * the class javadoc's stale-widget cases, which this does not change.
+     */
+    @Override
+    public void discard() {
+        ++buildGeneration;
+    }
+
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;

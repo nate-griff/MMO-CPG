@@ -1376,4 +1376,31 @@ class ShopTabTest {
             secondServer.stop(0);
         }
     }
+
+    /**
+     * The gap {@code VaultTab.discard()} closes: switching away to a
+     * <em>different</em> tab, not back to Shop, used to leave a still-
+     * outstanding listing fetch with nothing to invalidate it — {@code
+     * buildGeneration} unchanged because {@link ShopTab#build} was never
+     * called again — so it would land and {@link ShopTab#applyListing} would
+     * call {@code buildRows}, adding a fresh set of row buttons to {@code
+     * VaultScreen} on top of whatever tab the player had actually switched
+     * to; a live report caught exactly this happening under Checkout's own
+     * widgets. {@code discard()} is {@code VaultScreen.switchTo}'s call, not
+     * a rebuild, so this drives it directly rather than through {@link
+     * ShopTab#fetchListing} a second time.
+     */
+    @Test
+    void aListingFetchStillOutstandingWhenTheTabIsSwitchedAwayFromIsDiscarded() {
+        listingServer(listingJson("first-build-item", 1, 2));
+
+        tab.fetchListing(client);
+        tab.discard();
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(tab.listingsLoading(), "a discarded fetch must not clear the loading state it can no longer speak for");
+        assertEquals(0, tab.visibleListings().size(), "a discarded fetch's listing must never be applied");
+    }
 }

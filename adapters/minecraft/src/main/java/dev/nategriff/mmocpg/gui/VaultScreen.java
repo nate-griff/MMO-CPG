@@ -159,6 +159,13 @@ public class VaultScreen extends Screen {
     }
 
     private void switchTo(VaultTab tab) {
+        // Invalidates any build()-time fetch the tab being left still has
+        // outstanding, so a late answer cannot add widgets to whichever tab
+        // ends up active by the time it lands — see VaultTab.discard()'s
+        // javadoc for the report this fixes. Must run before activeTab is
+        // reassigned, since discard() has no other way to know which tab it
+        // is being called on is the one being left.
+        this.activeTab.discard();
         this.activeTab = tab;
         // rebuildWidgets() is the framework's own re-layout entry point:
         // clearWidgets() + clearFocus() + init() + setInitialFocus(). The

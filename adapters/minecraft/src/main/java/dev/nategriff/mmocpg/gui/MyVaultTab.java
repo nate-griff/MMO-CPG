@@ -139,6 +139,18 @@ public class MyVaultTab implements VaultTab {
         return "My Vault";
     }
 
+    /**
+     * Invalidates a fetch still outstanding when the player switches to a
+     * different tab — see {@code VaultTab.discard()}'s javadoc for the report
+     * this fixes. Bumping {@link #buildGeneration} with nothing dispatched
+     * against the new value means {@link #applyFetch} discards the answer
+     * when it lands, exactly as it already does for a same-tab rebuild.
+     */
+    @Override
+    public void discard() {
+        ++buildGeneration;
+    }
+
     @Override
     public void build(VaultScreen screen) {
         this.screen = screen;
