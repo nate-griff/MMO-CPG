@@ -59,51 +59,109 @@ public class VaultApiClient {
      * Neither this class's own fake-HTTP tests nor {@code ShopTabTest}'s
      * zero-latency fake executors can reproduce that real-network cost, so
      * this was widened rather than left tight against an assumption the
-     * evidence no longer supports — 15s was plausibly clipping requests that
-     * were merely slow, not actually hung. This does not turn a real hang
-     * into a longer freeze: {@code ShopTab.dispatchTrade} already shows a
-     * pending status line and disables the row the instant a trade is
-     * clicked (before this budget starts), so the player is never left with
-     * <em>no</em> indication something is happening while it runs — just a
-     * longer window before a genuinely stuck request is reported as failed.
+     * evidence no longer supports at the time — 15s was plausibly clipping
+     * requests that were merely slow, not actually hung.
+     *
+     * <p>That 30s widening turned out to be the wrong lever: a follow-up live
+     * report found the row Sell/Buy timeouts it was meant to fix were mostly
+     * a symptom of a separate bug (row Sell being hardcoded to the vault-
+     * stored-item endpoint regardless of where the item actually is — see
+     * issue #57), not requests that were merely slow. Once that's what's
+     * actually being waited on, a shorter ceiling is the right call: 10s is
+     * still comfortably above a healthy round trip over the reverse-proxied,
+     * no-keep-alive deployment issue #46 found, and {@code
+     * ShopTab.dispatchTrade} still shows a pending status line and disables
+     * the row the instant a trade is clicked (before this budget starts), so
+     * a shorter ceiling costs nothing in terms of "no indication something is
+     * happening" — only how long a genuinely stuck request takes to be
+     * reported as failed.
      */
-    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
     private final String baseUrl;
     private final String bearerToken; // null before linking completes
     /**
-     * Pinned to HTTP/1.1. The JDK client defaults to {@code Version.HTTP_2},
-     * which over a plain {@code http://} origin means it opens the connection
-     * and attempts an h2c upgrade (an {@code Upgrade: h2c} request, or prior
-     * knowledge) before falling back. The vault is a stock Go {@code net/http}
-     * server, which serves HTTP/1.1 only over cleartext — Go's HTTP/2 support
-     * is TLS/ALPN-gated unless h2c is wired up explicitly, and
-     * {@code cmd/vault/main.go} does not. So that negotiation can only ever
-     * fail, and pinning removes it from the connection setup path entirely
-     * rather than leaving it as one more thing that can stall a first request.
+     * Pinned to HTTP/1.1, used for every plain {@code http://} base URL. The
+     * JDK client defaults to {@code Version.HTTP_2}, which over cleartext
+     * means it opens the connection and attempts an h2c upgrade (an
+     * {@code Upgrade: h2c} request, or prior knowledge) before falling back.
+     * The vault itself is a stock Go {@code net/http} server, which serves
+     * HTTP/1.1 only over cleartext — Go's HTTP/2 support is TLS/ALPN-gated
+     * unless h2c is wired up explicitly, and {@code cmd/vault/main.go} does
+     * not. So that negotiation can only ever fail against a direct,
+     * unproxied connection, and pinning removes it from the connection setup
+     * path entirely rather than leaving it as one more thing that can stall
+     * a first request. See {@link #HTTP_2} for why a proxied, TLS-terminated
+     * deployment does not share this reasoning.
      *
      * <p>Shared across every {@code VaultApiClient} instance rather than built
-     * per-instance. Callers like {@code LinkManager.buildClient()} and
-     * {@code WalletHud.pollTick()} construct a fresh {@code VaultApiClient}
-     * on every call specifically so the bearer token stays current (see
-     * those classes' javadoc), but an {@code HttpClient} is a heavyweight
-     * object — its own selector thread, executor, and connection pool — and
-     * carries no per-instance state of its own (the token lives in the
-     * per-request header below, not here), so there is nothing per-instance
-     * about it to isolate. Making it {@code static} lets repeated
-     * reconstruction stay cheap and lets consecutive requests to the same
-     * host reuse a pooled connection instead of paying for a fresh TCP
-     * handshake every time.
+     * per-instance, for the same reason {@link #HTTP_2} is — see that field's
+     * javadoc.
      */
-    private static final HttpClient HTTP = HttpClient.newBuilder()
+    private static final HttpClient HTTP_1_1 = HttpClient.newBuilder()
         .version(HttpClient.Version.HTTP_1_1)
         .connectTimeout(CONNECT_TIMEOUT)
         .build();
+
+    /**
+     * Used for every {@code https://} base URL, i.e. any deployment behind a
+     * TLS-terminating reverse proxy — which issue #46's live testing
+     * confirmed is the realistic Phase 1 shape, not the direct-to-{@code
+     * localhost} one {@link #HTTP_1_1}'s reasoning was written against.
+     * {@link #HTTP_1_1}'s h2c concern does not apply here: HTTP/2-over-TLS is
+     * negotiated via ALPN during the TLS handshake itself, which every
+     * mainstream reverse proxy (nginx, Caddy, Traefik) supports natively
+     * regardless of what the vault's own Go server speaks on the proxy's
+     * internal leg — the proxy, not the vault process, is what this
+     * connection actually negotiates HTTP/2 with. {@code Version.HTTP_2} here
+     * is a preference, not a hard requirement: the JDK client falls back to
+     * HTTP/1.1 on its own if the far end does not negotiate {@code h2} during
+     * the handshake, so this is safe to select even against a proxy that
+     * turns out not to support it.
+     *
+     * <p>The practical win is multiplexing: HTTP/2 allows several requests
+     * in flight over one connection rather than serializing behind
+     * {@code Connection: close}'s per-request handshake (which issue #46's
+     * captured traffic showed this deployment paying today). A slow request
+     * from one tab's fetch no longer has to finish before a different tab's
+     * own request can even open its connection — see issue #57, which
+     * reported exactly that stacking as a visible symptom.
+     *
+     * <p>Both clients are {@code static} rather than built per-instance.
+     * Callers like {@code LinkManager.buildClient()} and {@code
+     * WalletHud.pollTick()} construct a fresh {@code VaultApiClient} on every
+     * call specifically so the bearer token stays current (see those
+     * classes' javadoc), but an {@code HttpClient} is a heavyweight object —
+     * its own selector thread, executor, and connection pool — and carries
+     * no per-instance state of its own (the token lives in the per-request
+     * header below, not here), so there is nothing per-instance about it to
+     * isolate. A real deployment only ever exercises one of these two static
+     * clients, since {@link #baseUrl}'s scheme does not change mid-session;
+     * the other sits idle at effectively no cost, the same tradeoff this
+     * class already made for a single static client before this change.
+     */
+    private static final HttpClient HTTP_2 = HttpClient.newBuilder()
+        .version(HttpClient.Version.HTTP_2)
+        .connectTimeout(CONNECT_TIMEOUT)
+        .build();
+
     private final Gson gson = new Gson();
+
+    /**
+     * Resolved once per instance rather than re-checked per request: {@link
+     * #baseUrl} does not change over an instance's lifetime, so which static
+     * client to use is decided here and reused, not recomputed on every
+     * {@link #request} call. Falls back to {@link #HTTP_1_1} for anything
+     * that is not explicitly {@code https://} (including a malformed or
+     * unset base URL), matching {@link #HTTP_1_1}'s existing role as this
+     * class's safe default.
+     */
+    private final HttpClient http;
 
     public VaultApiClient(String baseUrl, String bearerToken) {
         this.baseUrl = baseUrl;
         this.bearerToken = bearerToken;
+        this.http = baseUrl != null && baseUrl.startsWith("https://") ? HTTP_2 : HTTP_1_1;
     }
 
     public record LinkStartResponse(String code, @SerializedName("expiresAt") String expiresAt) {}
@@ -164,7 +222,7 @@ public class VaultApiClient {
         long startNanos = System.nanoTime();
         HttpResponse<String> resp;
         try {
-            resp = HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (IOException | InterruptedException e) {
             MmoCpgMod.LOGGER.debug("vault {} {} failed after {}ms: {}",
                 method, path, elapsedMillis(startNanos), e.toString());
@@ -289,5 +347,10 @@ public class VaultApiClient {
      */
     public void sellDirectItem(String gameId, String nativeItemId, long quantity) throws IOException, InterruptedException {
         request("POST", "/api/shop/" + gameId + "/sell-direct", Map.of("nativeItemId", nativeItemId, "quantity", quantity), Void.class);
+    }
+
+    /** Package-private for {@code VaultApiClientTest}, to check the http/https version selection without a live TLS server. */
+    HttpClient.Version httpVersionForTests() {
+        return http.version();
     }
 }

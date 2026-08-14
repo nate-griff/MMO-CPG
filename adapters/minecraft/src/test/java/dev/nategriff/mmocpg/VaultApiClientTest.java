@@ -256,4 +256,31 @@ class VaultApiClientTest {
         assertEquals(400, ex.statusCode);
         assertTrue(ex.getMessage().contains("invalid or expired code"));
     }
+
+    // ------------------------------------------------------------------
+    // HTTP/1.1 vs HTTP/2 client selection (issue #57). No real TLS server
+    // here — ALPN negotiation is JDK/OS-level and out of scope for a unit
+    // test; this only checks the constructor picked the version this class's
+    // javadoc says it should for a given base URL scheme.
+    // ------------------------------------------------------------------
+
+    @Test
+    void anHttpsBaseUrlSelectsHttp2() {
+        assertEquals(java.net.http.HttpClient.Version.HTTP_2,
+            new VaultApiClient("https://vault.example.com", "test-token").httpVersionForTests());
+    }
+
+    @Test
+    void aPlainHttpBaseUrlSelectsHttp1_1() {
+        // client itself, built in setUp with an http:// URL against the local
+        // fake server, already exercises this — asserted here explicitly so
+        // this file's own version-selection tests are self-contained.
+        assertEquals(java.net.http.HttpClient.Version.HTTP_1_1, client.httpVersionForTests());
+    }
+
+    @Test
+    void aNullBaseUrlFallsBackToHttp1_1() {
+        assertEquals(java.net.http.HttpClient.Version.HTTP_1_1,
+            new VaultApiClient(null, "test-token").httpVersionForTests());
+    }
 }
