@@ -21,11 +21,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LinkManagerTest {
     private HttpServer server;
+    private HttpServer server2;
 
     @AfterEach
     void tearDown() {
         if (server != null) {
             server.stop(0);
+        }
+        if (server2 != null) {
+            server2.stop(0);
         }
     }
 
@@ -383,5 +387,88 @@ class LinkManagerTest {
         assertFalse(Files.exists(savedFile), "a superseded poll task must not persist a token to disk");
 
         manager.unlink();
+    }
+
+    // ==================================================================
+    // Issue #47: baseUrl becomes mutable via setBaseUrl(), and buildClient()
+    // picks up the new value for every VaultApiClient it builds afterward —
+    // no new LinkManager instance required.
+    // ==================================================================
+
+    @Test
+    void baseUrlReturnsTheConstructorValue(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        assertEquals("http://localhost:8080", manager.baseUrl());
+    }
+
+    @Test
+    void setBaseUrlUpdatesWhatBaseUrlReturns(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        manager.setBaseUrl("https://vault.example.com");
+        assertEquals("https://vault.example.com", manager.baseUrl());
+    }
+
+    @Test
+    void setBaseUrlRejectsNull(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        assertThrows(IllegalArgumentException.class, () -> manager.setBaseUrl(null));
+    }
+
+    @Test
+    void setBaseUrlRejectsBlank(@TempDir Path configDir) {
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        assertThrows(IllegalArgumentException.class, () -> manager.setBaseUrl("   "));
+    }
+
+    @Test
+    void buildClientAfterSetBaseUrlTargetsTheNewVaultWithoutANewLinkManager(@TempDir Path configDir) throws Exception {
+        // Two real local servers standing in for two different vaults, each
+        // answering the same endpoint (getWallet -> GET /api/players/me/wallet)
+        // with an identifiably different balance. If buildClient() picks up
+        // setBaseUrl()'s new value, the *same* LinkManager instance must be
+        // able to reach both, one after the other, with no reconstruction.
+        server = startServer();
+        respond(server, "/api/players/me/wallet", 200, "{\"balance\":111}");
+        server2 = startServer();
+        respond(server2, "/api/players/me/wallet", 200, "{\"balance\":222}");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        assertEquals(111L, manager.buildClient().getWallet().balance(),
+            "should reach the first server before any setBaseUrl() call");
+
+        manager.setBaseUrl("http://localhost:" + server2.getAddress().getPort());
+        assertEquals(222L, manager.buildClient().getWallet().balance(),
+            "the same LinkManager instance should reach the second server immediately after setBaseUrl()");
+    }
+
+    @Test
+    void setBaseUrlToADifferentUrlUnlinksTheOldToken(@TempDir Path configDir) throws Exception {
+        // Issue #47's core requirement: a bearer token issued by one vault is
+        // meaningless against a different one, so changing the URL must clear
+        // it via the same unlink() a manual "unlink" action would use.
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        manager.saveToken("old-vault-token");
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+        Path savedFile = configDir.resolve("mmocpg").resolve("adapter-token.json");
+        assertTrue(Files.exists(savedFile));
+
+        manager.setBaseUrl("https://a-different-vault.example.com");
+
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+        assertFalse(Files.exists(savedFile), "the old vault's token file should have been deleted");
+    }
+
+    @Test
+    void setBaseUrlToTheSameUrlDoesNotUnlink(@TempDir Path configDir) throws Exception {
+        // Re-saving the settings screen without changing anything should not
+        // be a surprise logout.
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+        manager.saveToken("still-good-token");
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+
+        manager.setBaseUrl("http://localhost:8080");
+
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+        assertEquals("still-good-token", manager.loadSavedToken().orElseThrow());
     }
 }

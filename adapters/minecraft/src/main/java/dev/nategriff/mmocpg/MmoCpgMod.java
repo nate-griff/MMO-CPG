@@ -20,6 +20,11 @@ public class MmoCpgMod implements ClientModInitializer {
         linkManager.loadSavedToken();
         ModKeybindings.register(linkManager);
         VaultCommand.register(linkManager);
+        // Issue #47: the only way to change the vault base URL without a
+        // relaunch, and deliberately reachable only from the title screen —
+        // see TitleScreenVaultSettingsButton's javadoc for the design
+        // decision and why the hook it uses is scoped correctly.
+        TitleScreenVaultSettingsButton.register(linkManager);
         // Started once, for the life of the process: keeps an open checkout
         // session from being swept into Locked while the player is still
         // deciding, and hands its items back if they quit without claiming.

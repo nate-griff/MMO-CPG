@@ -20,17 +20,35 @@ import java.util.function.Consumer;
  * <p><b>Threading contract:</b> {@link #startLinking} runs its poll loop on
  * a background daemon thread and fires {@code onCodeReady}/{@code onLinked}/
  * {@code onError} from that thread. {@link #getState()} and
- * {@link #buildClient()} are expected to be called from a different thread
- * (the render/game thread, per Task 18's screen). {@code state} and
+ * {@link #buildClient()} are called from more than one thread — not just the
+ * render thread, despite what an earlier version of this paragraph claimed.
+ * The render thread calls both (via {@code VaultScreen}), but so does every
+ * background poll loop this mod has grown since: {@code WalletHud}'s 5s
+ * balance poll and {@code CheckoutSessionKeeper}'s 60s heartbeat and
+ * disconnect-time reconcile each run on their own daemon thread and call
+ * {@link #buildClient()} from it, none of them the render thread and no two
+ * of them the same thread as each other. {@code state} and
  * {@code currentToken} are therefore {@code volatile}: every write from the
  * poll thread (e.g. inside {@link #saveToken}) must become visible to a
- * caller on the render thread without requiring its own synchronization.
- * Plain (non-volatile) fields would give the JMM no happens-before edge
- * between those two threads, so a render-thread read could observe a stale
+ * caller on any of those other threads without requiring its own
+ * synchronization. Plain (non-volatile) fields would give the JMM no
+ * happens-before edge between those threads, so a read could observe a stale
  * value indefinitely on some JVMs/architectures — not just "eventually see
  * it a little late". {@code pollExecutor} is volatile for the same reason:
  * {@link #startLinking} and {@link #unlink} may run on the render thread
  * while a previous poll loop's own background thread is still winding down.
+ *
+ * <p>{@code baseUrl} (issue #47) is volatile for the mirror-image version of
+ * that same reasoning. It used to be {@code final}, set once at construction
+ * and read only by {@link #buildClient()}, so there was nothing to
+ * synchronize. Now {@link #setBaseUrl} lets the title-screen settings screen
+ * change it after construction — and that screen's own write happens on the
+ * render thread, while {@link #buildClient()}'s reads happen on whichever of
+ * the threads above calls it. A plain field would let, say, the wallet-poll
+ * thread go on building clients against the old URL indefinitely after a
+ * save, for the same JMM reason {@code state}/{@code currentToken} are
+ * volatile rather than plain — this is not a new kind of risk, it is the
+ * same one, just with the write and read sides swapped.
  *
  * <p>{@code shutdownNow()} in {@link #stopPolling} only *attempts* to
  * interrupt an in-flight poll task; it does not block until the task
@@ -48,7 +66,7 @@ public class LinkManager {
     private record TokenFile(String token) {}
 
     private final Path tokenFilePath;
-    private final String baseUrl;
+    private volatile String baseUrl;
     private final boolean useNamespacedCommands;
     private final Gson gson = new Gson();
     private volatile State state = State.NOT_LINKED;
@@ -70,6 +88,58 @@ public class LinkManager {
     /** See {@link VaultConfig#load}'s javadoc for what this flag means and when to set it. */
     public boolean useNamespacedCommands() {
         return useNamespacedCommands;
+    }
+
+    /** The URL every {@link VaultApiClient} built by {@link #buildClient()} currently targets. */
+    public String baseUrl() {
+        return baseUrl;
+    }
+
+    /**
+     * Points this {@code LinkManager} at a different vault, effective for
+     * every {@link VaultApiClient} {@link #buildClient()} builds from now on
+     * — no new {@code LinkManager} required. Does not touch
+     * {@code vault-config.json}; the caller (the issue #47 settings screen)
+     * is responsible for persisting the change via {@link VaultConfig#save}
+     * as well, so the new URL survives a restart too.
+     *
+     * <p>When {@code newBaseUrl} actually differs from the current one, this
+     * also calls {@link #unlink()} — <b>before</b> updating {@link #baseUrl},
+     * not after. {@code baseUrl} and {@code currentToken} are two independent
+     * {@code volatile} fields with no atomicity between them, so a concurrent
+     * {@link #buildClient()} call from one of the background poll threads
+     * (see the class javadoc) can interleave with this method at any point.
+     * Clearing the token first means the only pairing such a call could ever
+     * observe mid-transition is the *old* URL with *no* token — an
+     * unauthenticated request to the vault this session is leaving, which is
+     * harmless — rather than the *new* URL with the *old* vault's token,
+     * which is the pairing this method exists to prevent in the first place.
+     * A bearer token issued by one vault authenticates nothing against a
+     * different one, so carrying it forward across a URL change would either
+     * silently fail every request or — worse — be silently accepted by a
+     * different vault that happens to issue tokens in a format this one
+     * can't distinguish. Bundling the unlink into the setter rather than
+     * leaving it to the caller means that invariant can't be forgotten by
+     * whatever calls this next, the same way {@link #unlink()} itself always
+     * stops any in-flight poll loop rather than trusting each caller to
+     * remember to.
+     *
+     * <p>Re-saving the same URL — the player opens the settings screen and
+     * hits Save without changing anything — is deliberately a no-op instead:
+     * it would be a strange surprise for confirming your own settings to log
+     * you out of a vault you're still correctly linked to.
+     *
+     * @throws IllegalArgumentException if {@code newBaseUrl} is null or blank
+     */
+    public void setBaseUrl(String newBaseUrl) {
+        if (newBaseUrl == null || newBaseUrl.isBlank()) {
+            throw new IllegalArgumentException("baseUrl must not be blank");
+        }
+        if (newBaseUrl.equals(this.baseUrl)) {
+            return;
+        }
+        unlink();
+        this.baseUrl = newBaseUrl;
     }
 
     public State getState() {

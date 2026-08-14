@@ -3,6 +3,8 @@ package dev.nategriff.mmocpg;
 import com.google.gson.Gson;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -12,9 +14,15 @@ import java.nio.file.Path;
  * subdirectory {@link LinkManager}'s adapter-token file already lives in.
  *
  * <p>Plain Java, no rendering/game-thread concerns, matching {@link
- * LinkManager}'s style. There's no live-reload or in-code save path here:
- * this is the config-file baseline only (see GitHub issue #37); a future
- * in-game settings screen can add a write-from-code path if/when it lands.
+ * LinkManager}'s style.
+ *
+ * <p>Issue #47 added {@link #save} — a title-screen settings screen's
+ * write-from-code path, exactly what this class's javadoc used to say did
+ * not exist yet (see GitHub issue #37 for the original config-file-only
+ * baseline). {@link #load} is unchanged: it is still the process-start
+ * baseline, and {@code save} does not attempt any live-reload of its
+ * own — the caller (the settings screen) is responsible for also pushing
+ * the new value into the running {@link LinkManager}.
  */
 public final class VaultConfig {
     public static final String DEFAULT_BASE_URL = "http://localhost:8080";
@@ -108,6 +116,79 @@ public final class VaultConfig {
         } catch (IOException ignored) {
             // Best-effort: falling back to the defaults in memory is fine
             // even if we couldn't write the example file to disk.
+        }
+    }
+
+    /**
+     * Writes {@code settings} to {@code <configDir>/mmocpg/vault-config.json},
+     * in the same {@link ConfigFile} shape {@link #load} reads — so a file this
+     * writes and a hand-edited one stay interchangeable, and a save-then-load
+     * round trip returns exactly what was saved. Unlike {@link #writeDefault},
+     * this is not best-effort: a caller (the issue #47 settings screen) needs
+     * to know whether the write actually landed, so a failure is a thrown
+     * {@link IOException} rather than a swallowed one.
+     *
+     * <p>Takes the whole {@link Settings} record, not just a URL, on purpose:
+     * this method has no way to know what the file's other key
+     * ({@code useNamespacedCommands}) currently holds, so a caller that only
+     * means to change the URL must read the existing {@link Settings} first
+     * (e.g. from the {@link LinkManager} already holding them) and pass that
+     * value straight through, rather than this method silently defaulting —
+     * and possibly clobbering — a key it was never told about.
+     *
+     * @throws IllegalArgumentException if {@code settings.baseUrl()} fails
+     *                                   {@link #isValidBaseUrl} — defense in
+     *                                   depth against ever persisting a base
+     *                                   URL {@link VaultApiClient} cannot use,
+     *                                   even if a future caller forgets to
+     *                                   check first.
+     */
+    public static void save(Path configDir, Settings settings) throws IOException {
+        if (!isValidBaseUrl(settings.baseUrl())) {
+            throw new IllegalArgumentException("Not a valid vault base URL: " + settings.baseUrl());
+        }
+        Path configFilePath = configDir.resolve("mmocpg").resolve("vault-config.json");
+        Files.createDirectories(configFilePath.getParent());
+        Files.writeString(configFilePath,
+            new Gson().toJson(new ConfigFile(settings.baseUrl(), settings.useNamespacedCommands())));
+    }
+
+    /**
+     * A URL is worth writing to disk (and handing to {@link VaultApiClient})
+     * only if it is non-blank, starts with a scheme {@code VaultApiClient}
+     * actually understands, and parses as a URI with a host.
+     *
+     * <p>The scheme check is deliberately narrower than "has some scheme":
+     * {@code VaultApiClient}'s constructor branches on
+     * {@code baseUrl.startsWith("https://")} to choose between its HTTP/1.1
+     * and HTTP/2 clients (see its own javadoc), with anything else silently
+     * falling into the HTTP/1.1 branch — so a URL with, say, a bare
+     * {@code ftp://} or no scheme at all would not fail loudly here, it would
+     * just quietly misbehave two classes away. Requiring exactly
+     * {@code http://} or {@code https://} up front keeps that branch's
+     * assumption true for anything this method has approved.
+     *
+     * <p>The host check catches the input {@code "http://"} on its own, which
+     * has the right prefix and parses as a syntactically valid URI but has
+     * nothing after the scheme for {@link VaultApiClient} to actually connect
+     * to.
+     */
+    public static boolean isValidBaseUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String trimmed = url.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            return false;
+        }
+        try {
+            URI uri = new URI(trimmed);
+            return uri.getHost() != null && !uri.getHost().isBlank();
+        } catch (URISyntaxException e) {
+            return false;
         }
     }
 }
