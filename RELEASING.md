@@ -36,3 +36,19 @@ For any tag matching `v*`:
 - A **Docker image** for the vault service, pushed to `ghcr.io/nate-griff/mmo-cpg-vault`, tagged with the exact version string from the tag (leading `v` stripped) — e.g. `ghcr.io/nate-griff/mmo-cpg-vault:0.2.0-beta`.
 
 Only a full release (no pre-release suffix) additionally moves the `ghcr.io/nate-griff/mmo-cpg-vault:latest` tag. Alpha, beta, and rc tags publish their version-tagged image but never touch `latest`.
+
+## Iterating on a pre-release during active testing
+
+A phase under live testing (see the [PR workflow](AGENTS.md#workflow-rules) note on long-running phase PRs) usually needs several rounds of fixes before it's ready to leave beta. Two different moves cover that, and they're not interchangeable:
+
+- **Re-cut the same tag** (delete the release, delete the tag, re-tag the same version at the new commit, push) when a round of fixes is small/iterative and you don't need the previous cut to remain independently addressable — e.g. a same-day follow-up after one testing pass. This is destructive to the old release/tag; only do it when nothing depends on the old one still existing.
+  ```
+  gh release delete v0.2.0-beta --yes
+  git push origin --delete v0.2.0-beta
+  git tag -d v0.2.0-beta
+  git tag v0.2.0-beta <commit>
+  git push origin v0.2.0-beta
+  ```
+- **Cut a new PATCH version instead** (bump `mod_version`, new tag, old release/tag untouched) once a round of fixes is substantial enough that testers should be able to tell the two apart, or you want the old build to stay available for comparison. A batch of bug fixes with no new features is exactly what a PATCH bump is for, even under a pre-1.0 (`0.x`) version — SemVer's "anything may change" carve-out for `0.x` doesn't mean you shouldn't still use PATCH/MINOR meaningfully once the project has settled into treating them that way.
+
+Either way, **verify the release is genuinely fresh before telling anyone to test it — job success alone isn't enough.** After the workflow completes: `gh release view <tag> --json publishedAt,assets` and confirm both a new `publishedAt` timestamp and a new asset digest, not just that the jobs went green (a workflow can succeed against stale/cached inputs). For a change you want extra confidence in, go a level deeper: download the actual release asset and inspect it directly — for the mod jar, `unzip` the relevant `.class` files and run them through `javap -p -c` to confirm the compiled bytecode actually reflects the source change (e.g. a new field, a changed constant value in a static initializer), rather than trusting that "built from the right commit" implies "contains the right code."
