@@ -317,18 +317,113 @@ import java.util.function.IntConsumer;
  * {@link #rowCapacity} are untouched by this change. The placement clears the
  * tab bar above it (bottom edge y=40, versus this line's y=42), the first
  * listing row below it ({@link #quantitySelectorBottom} at 58, versus
- * {@link #ROW_START_Y} at 64) and — the one that is not obvious by eye — the
+ * {@link #ROW_START_Y}, then 64) and — the one that is not obvious by eye — the
  * scrollbar gutter to its right, with 14px to spare at the 320px minimum
  * width Minecraft's GUI scaling produces. {@code ShopTabTest} pins all three,
  * since a collision there is only visible while playing.
+ *
+ * <p>{@link #ROW_START_Y} itself later moved, from 64 to 82 — see the Sell
+ * source section below — but that change added a whole new line between this
+ * one and the rows rather than touching this button's own placement, so
+ * every number in the paragraph above besides {@link #ROW_START_Y}'s is still
+ * exactly as it reads.
+ *
+ * <h2>Sell source</h2>
+ *
+ * <p>Everything above this section assumes a row Sell click means "sell out
+ * of the vault" — true until issue #57: {@link #sellShopItem} only ever
+ * trades {@code Stored} vault contents ({@code Sell} in {@code shop.go} reads
+ * {@code GetStoredItemByOwnerAndSubcategory}), so a player who never ran
+ * "Sell inventory" or an explicit Import first had nothing there for a row
+ * click to sell, no matter how much of the item they were carrying — not a
+ * timing bug, a hardcoded endpoint. {@link #sellSource} is the fix: a
+ * per-instance toggle, read once by {@link #onSellPressed} at click time,
+ * that sends the same row's click down one of two completely different
+ * paths — {@link #sell} (unchanged, {@link #sellShopItem}) for {@link
+ * SellSource#VAULT}, or {@link #sellRowFromInventory(VaultScreen, String,
+ * Button)} (new, {@link #sellDirectItem} per matching stack) for {@link
+ * SellSource#INVENTORY}. Buy is untouched either way — see {@link #buy}'s
+ * own reasoning for why minting into the vault has no analogous ambiguity
+ * for the toggle to resolve.
+ *
+ * <p>{@link #sellSource} is a plain instance field, defaulting to {@link
+ * SellSource#VAULT} and reset to that default by every {@link #build} —
+ * exactly {@link #selectedQuantity}'s reasoning, not {@link #inFlight}'s:
+ * it is "the current state of this player's shop screen", consulted once at
+ * the moment a row Sell dispatches and never again while that request is
+ * outstanding, so a fresh {@code ShopTab} (tab switch, screen reopen) has
+ * nothing to inherit from an earlier instance. Defaulting to Vault rather
+ * than Inventory is a deliberate choice to preserve every existing player's
+ * observed behaviour today: whatever bugs issue #57 itself is, "Sell" doing
+ * exactly what it did yesterday for someone who has not touched the new
+ * toggle is worth more than defaulting to the fix, especially since Vault
+ * mode still works correctly for anything actually imported.
+ *
+ * <p>{@link #buildSellSourceSelector} is {@link #buildQuantitySelector}'s
+ * sibling — same two-labelled-buttons-one-disabled shape — but it could not
+ * share that method's line: {@link #inventorySellButtonRight} already sits
+ * only 14px short of the scrollbar gutter at the 320px minimum width (see
+ * the paragraph above), and a third control's minimum readable width does
+ * not fit in what is left. So it takes a new line of its own, between the
+ * quantity selector and the rows, which is what actually moved {@link
+ * #ROW_START_Y} from 64 to 82 — 16px for the new line's buttons plus the same
+ * 6px gap {@link #ROW_START_Y} already kept above the old first row. {@link
+ * #rowCapacity} shrinks by one row on the narrowest windows as a result,
+ * which {@code ShopTabTest}'s row-capacity test now pins at the new numbers.
+ *
+ * <p>The toggle's buttons are labelled with the bare option name ({@link
+ * SellSource#label}: "Vault", "Inventory") rather than "Sell: Vault" / "Sell:
+ * Inventory" — the terser pair is what actually fits both buttons plus their
+ * gap inside the same 320px budget the line above already had to satisfy,
+ * and it matches this tab's existing convention of unlabelled, self-
+ * describing button text ({@link #QUANTITY_OPTIONS}'s "x1"/"x16"/"x64" carry
+ * no separate "Quantity:" caption either).
+ *
+ * <p>Selling from Inventory needs one thing Vault mode never did: a native
+ * item id to filter the inventory scan against, since a row only knows its
+ * vault-side {@code subcategory}. {@link VaultApiClient.ShopListing#nativeItemId}
+ * is where that comes from — populated server-side via the same {@code
+ * catalog.ReverseLookup} the claim flow already uses (see {@code shop.go}'s
+ * {@code List} handler) — and {@link #nativeItemIdFor} is the one place this
+ * class reads it back out of {@link #listings}. A listing the vault could not
+ * resolve a mapping for comes back with a blank id (the Go side's {@code
+ * omitempty} degrade-gracefully contract), which {@link
+ * #sellRowFromInventory(VaultScreen, String, Button)} treats as a plain
+ * failure to sell from inventory for that row, not a crash — the same
+ * "cannot filter, so cannot proceed" answer as finding no matching stacks at
+ * all.
+ *
+ * <p>The dispatch loop itself — {@link #dispatchRowSellStack} — is deliberately
+ * not {@link #dispatchInventorySellStack} reused wholesale: it needed a
+ * different stopping condition (accumulate matching stacks' quantities until
+ * {@link #selectedQuantity} is reached or the matches run out, rather than
+ * drain the whole scanned inventory) and a different bookkeeping shape (a
+ * running unit total, not a stack/skip count), which would have meant
+ * threading an optional target-quantity parameter through every frame of the
+ * existing method's recursion for a single caller. What it does <em>not</em>
+ * reinvent is the reasoning that makes the shape safe at all — one {@link
+ * #sellDirectItem} call per stack on {@link #tradeExecutor}, remove only
+ * after a confirmed 200, a 400 skips the stack and moves on, anything else
+ * aborts the run, and the next stack is dispatched only from inside the
+ * render-thread continuation that just reconciled the previous one. See
+ * {@link #dispatchInventorySellStack}'s own javadoc for why each of those
+ * rules exists; {@link #dispatchRowSellStack} follows all of them without
+ * repeating why. It shares {@link #inFlight} and {@link #tradeButtons} with
+ * {@link #dispatchTrade} under the same {@code sell:<subcategory>} key — a
+ * row's Sell action is one outstanding-request slot regardless of which
+ * source it draws from, so a click cannot dispatch a Vault-mode and an
+ * Inventory-mode sell for the same row at once, or survive a screen
+ * close/reopen mid-run any less safely than a Vault-mode sell already does.
  */
 public class ShopTab implements VaultTab {
     /**
-     * Rows start below the quantity selector rather than right under the tab
-     * bar (whose buttons occupy y=20..40 in {@link VaultScreen}) now that the
-     * selector sits between the two — see {@link #QUANTITY_SELECTOR_Y}.
+     * Rows start below the quantity selector and the sell-source toggle
+     * rather than right under the tab bar (whose buttons occupy y=20..40 in
+     * {@link VaultScreen}) now that both sit between the two — see {@link
+     * #QUANTITY_SELECTOR_Y} and {@link #SELL_SOURCE_SELECTOR_Y}, and the
+     * class javadoc's Sell source section for why this moved from 64 to 82.
      */
-    private static final int ROW_START_Y = 64;
+    private static final int ROW_START_Y = 82;
     private static final int ROW_HEIGHT = 22;
     private static final int SELL_BUTTON_X = 20;
     private static final int BUY_BUTTON_X = 90;
@@ -358,6 +453,26 @@ public class ShopTab implements VaultTab {
      */
     private static final int INVENTORY_SELL_BUTTON_GAP = 8;
     private static final int INVENTORY_SELL_BUTTON_WIDTH = 140;
+
+    /**
+     * The sell-source toggle (issue #57) sits on its own line below the
+     * quantity selector rather than squeezed onto its 42px line — see the
+     * class javadoc's Sell source section for why there was no room left
+     * there at the narrowest supported width. The 2px gap below the quantity
+     * selector's bottom edge matches the gap {@link #QUANTITY_SELECTOR_Y}
+     * itself leaves below the tab bar.
+     */
+    private static final int SELL_SOURCE_SELECTOR_Y = QUANTITY_SELECTOR_Y + QUANTITY_BUTTON_HEIGHT + 2;
+    /**
+     * Wide enough for {@link SellSource#label}'s longest value ("Inventory")
+     * with room to spare, at the same rough px-per-character budget {@link
+     * #INVENTORY_SELL_BUTTON_WIDTH} uses for "Sell inventory" — see the class
+     * javadoc's Sell source section for why the labels themselves are bare
+     * option names rather than "Sell: "-prefixed.
+     */
+    private static final int SELL_SOURCE_BUTTON_WIDTH = 90;
+    private static final int SELL_SOURCE_BUTTON_HEIGHT = 16;
+    private static final int SELL_SOURCE_BUTTON_GAP = 4;
     /** Nudges the row label down to sit on the buttons' vertical centre. */
     private static final int LABEL_Y_OFFSET = 5;
     /**
@@ -410,6 +525,24 @@ public class ShopTab implements VaultTab {
     @FunctionalInterface
     interface TradeCall {
         void run(VaultApiClient client) throws Exception;
+    }
+
+    /**
+     * Which side of a row Sell click pulls from — see the class javadoc's
+     * Sell source section. Package-private (not {@code private}) so {@code
+     * ShopTabTest} can reference it directly, the same visibility {@link
+     * InventorySellResult} already uses for the same reason.
+     */
+    enum SellSource {
+        VAULT("Vault"),
+        INVENTORY("Inventory");
+
+        /** The toggle button's text for this option — see {@link #SELL_SOURCE_BUTTON_WIDTH}. */
+        final String label;
+
+        SellSource(String label) {
+            this.label = label;
+        }
     }
 
     private List<VaultApiClient.ShopListing> listings = List.of();
@@ -536,6 +669,16 @@ public class ShopTab implements VaultTab {
     private long selectedQuantity = QUANTITY_OPTIONS[0];
 
     /**
+     * Which side of the vault a row Sell click draws from, read fresh by
+     * {@link #onSellPressed} each time a row is clicked. Per-instance and
+     * reset to {@link SellSource#VAULT} by {@link #build}, for exactly {@link
+     * #selectedQuantity}'s reasoning — see the class javadoc's Sell source
+     * section for why this does not join the static fields above and why
+     * Vault is the default.
+     */
+    private SellSource sellSource = SellSource.VAULT;
+
+    /**
      * The trade buttons currently on the screen, in row order, so a scroll can
      * take them off it again. {@link #tradeButtons} cannot serve here: it is
      * keyed by trade key, and a row that scrolls out of view has to be removed
@@ -545,6 +688,9 @@ public class ShopTab implements VaultTab {
 
     /** The quantity toggle buttons currently on screen, so {@link #selectQuantity} can rebuild them. */
     private final List<Button> quantityButtons = new ArrayList<>();
+
+    /** The sell-source toggle buttons currently on screen, so {@link #selectSellSource} can rebuild them. */
+    private final List<Button> sellSourceButtons = new ArrayList<>();
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
@@ -610,6 +756,9 @@ public class ShopTab implements VaultTab {
         // quantity — see the class javadoc's Quantity selector section for why
         // this is safe to reset, unlike inFlight/tradeButtons.
         selectedQuantity = QUANTITY_OPTIONS[0];
+        // Same reasoning, same default-preserving reset — see the class
+        // javadoc's Sell source section for why Vault is the default.
+        sellSource = SellSource.VAULT;
         // The listing itself, and everything drawn from it, is stale until
         // fetchListing's answer lands — see applyListing. Reset up front so a
         // rebuild never briefly shows a listing (or a status line) that
@@ -624,11 +773,13 @@ public class ShopTab implements VaultTab {
         statusIsError = false;
         inventorySellStatus = "";
         inventorySellIsError = false;
-        // Neither depends on the listing, so both are built immediately —
-        // the player gets a working quantity toggle and "Sell inventory"
-        // button the instant the tab opens, rather than waiting on the
-        // fetch below for controls that have nothing to do with it.
+        // None of the three depend on the listing, so all are built
+        // immediately — the player gets a working quantity toggle, sell-
+        // source toggle and "Sell inventory" button the instant the tab
+        // opens, rather than waiting on the fetch below for controls that
+        // have nothing to do with it.
         buildQuantitySelector(screen);
+        buildSellSourceSelector(screen);
         buildInventorySellButton(screen);
         fetchListing(screen.client());
     }
@@ -848,6 +999,71 @@ public class ShopTab implements VaultTab {
     }
 
     /**
+     * Replaces the sell-source toggle buttons with ones reflecting {@link
+     * #sellSource} — {@link #buildQuantitySelector}'s sibling, same
+     * two-buttons-one-disabled shape, on its own line below it. See the
+     * class javadoc's Sell source section for why this control could not
+     * share the quantity selector's line the way the "Sell inventory" button
+     * does.
+     */
+    private void buildSellSourceSelector(VaultScreen screen) {
+        for (Button stale : sellSourceButtons) {
+            screen.removeWidget(stale);
+        }
+        sellSourceButtons.clear();
+
+        int x = SELL_BUTTON_X;
+        for (SellSource option : SellSource.values()) {
+            Button button = Button.builder(Component.literal(option.label), b -> selectSellSource(option))
+                .bounds(x, SELL_SOURCE_SELECTOR_Y, SELL_SOURCE_BUTTON_WIDTH, SELL_SOURCE_BUTTON_HEIGHT)
+                .build();
+            // Same "not a click that does anything right now" language as the
+            // quantity selector: the active option is disabled, the other stays
+            // pressable.
+            button.active = option != sellSource;
+            sellSourceButtons.add(button);
+            screen.addRenderableWidget(button);
+            x += SELL_SOURCE_BUTTON_WIDTH + SELL_SOURCE_BUTTON_GAP;
+        }
+    }
+
+    /** Top edge of the sell-source toggle line. Package-private for {@code ShopTabTest}. */
+    static int sellSourceSelectorY() {
+        return SELL_SOURCE_SELECTOR_Y;
+    }
+
+    /** Right edge of the last sell-source toggle button. Package-private for {@code ShopTabTest}. */
+    static int sellSourceSelectorRight() {
+        return SELL_BUTTON_X
+            + SellSource.values().length * (SELL_SOURCE_BUTTON_WIDTH + SELL_SOURCE_BUTTON_GAP)
+            - SELL_SOURCE_BUTTON_GAP;
+    }
+
+    /** Bottom edge of the sell-source toggle line. Package-private for {@code ShopTabTest}. */
+    static int sellSourceSelectorBottom() {
+        return SELL_SOURCE_SELECTOR_Y + SELL_SOURCE_BUTTON_HEIGHT;
+    }
+
+    /**
+     * Changes {@link #sellSource} and redraws just the toggle itself — unlike
+     * {@link #selectQuantity}, nothing else on screen depends on which option
+     * is selected: a row's "Sell N" label never mentions the source, only the
+     * quantity, so there is no analogue of {@link #buildRows} to re-run here.
+     * Package-private so {@code ShopTabTest} can drive it without a live
+     * screen, the same seam {@link #selectQuantity} provides.
+     */
+    void selectSellSource(SellSource source) {
+        if (source == sellSource) {
+            return;
+        }
+        sellSource = source;
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen != null) {
+            buildSellSourceSelector(currentScreen);
+        }
+    }
+
+    /**
      * Replaces the row buttons with the ones the current {@link #scrollOffset}
      * calls for. Called from {@link #applyListing} — where the removals are
      * usually no-ops, since the screen cleared its widget set before {@link
@@ -958,12 +1174,22 @@ public class ShopTab implements VaultTab {
         return ScrollWindow.thumbOffset(trackHeight, thumbHeight, scrollOffset, visibleCount, listingCount);
     }
 
+    /**
+     * Reads {@link #sellSource} once, at the moment of the click, and sends
+     * this row's Sell down whichever of the two completely different paths
+     * it names — see the class javadoc's Sell source section. Buy has no
+     * such branch; {@link #onBuyPressed} beside this method is unchanged.
+     */
     private void onSellPressed(String subcategory, Button button) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
             return;
         }
-        sell(currentScreen.client(), subcategory, button);
+        if (sellSource == SellSource.INVENTORY) {
+            sellRowFromInventory(currentScreen, subcategory, button);
+        } else {
+            sell(currentScreen.client(), subcategory, button);
+        }
     }
 
     private void onBuyPressed(String subcategory, Button button) {
@@ -998,6 +1224,269 @@ public class ShopTab implements VaultTab {
             "Bought " + quantity + " " + subcategory + ". Claim it from the Checkout tab.",
             "Buy failed",
             c -> c.buyShopItem(GAME_ID, subcategory, quantity));
+    }
+
+    /**
+     * The listing entry for {@code subcategory}, or {@code null} if {@link
+     * #listings} has none (or the vault could not resolve a native item id
+     * for it — see {@link VaultApiClient.ShopListing#nativeItemId}'s own
+     * javadoc). A linear scan, not a map: {@link #listings} is a shop's worth
+     * of rows (tens, not thousands), and this only runs once per row Sell
+     * click, so there is nothing here worth indexing. Package-private so
+     * {@code ShopTabTest} can drive it directly against {@link
+     * #layoutForTests}'s listing set.
+     */
+    String nativeItemIdFor(String subcategory) {
+        for (VaultApiClient.ShopListing listing : listings) {
+            if (listing.subcategory().equals(subcategory)) {
+                return listing.nativeItemId();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Production entry point for a row Sell click while {@link #sellSource}
+     * is {@link SellSource#INVENTORY}. Everything that needs a live game —
+     * the player, the inventory scan, the removal command — lives here, so
+     * the dispatch loop itself ({@link #sellRowFromInventory(VaultApiClient,
+     * String, long, List, IntConsumer, Button)} below) stays drivable from a
+     * unit test, the same production/testable split {@link #runInventorySell}
+     * and {@link #sellFromInventory} already use for the bulk button.
+     *
+     * <p>Two ways this can fail before ever reaching the vault, both reported
+     * on the row-trade status line rather than the "Sell inventory" line
+     * beside it, since this <em>is</em> a row trade as far as the player is
+     * concerned: no player in the world (mirrors {@link #runInventorySell}'s
+     * own guard), and a listing whose native item id the vault could not
+     * resolve (mirrors {@link #dispatchTrade}'s status-line convention for a
+     * rejected trade, just decided locally instead of by the vault).
+     */
+    private void sellRowFromInventory(VaultScreen currentScreen, String subcategory, Button button) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            // Not reachable through the in-game keybind, but VaultScreen makes
+            // no hard guarantee it was opened from a world.
+            setStatus("No player in world — nothing to sell.", true);
+            return;
+        }
+        String nativeItemId = nativeItemIdFor(subcategory);
+        if (nativeItemId == null || nativeItemId.isEmpty()) {
+            setStatus("Sell failed: " + subcategory + " has no matching in-game item.", true);
+            return;
+        }
+        boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
+        List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
+            .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
+            .toList();
+        sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
+            slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands), button);
+    }
+
+    /**
+     * What one row Inventory-mode sell did. {@code reachedTarget} is {@code
+     * true} once {@code soldQuantity} meets or exceeds the quantity that was
+     * asked for — it can only fall short of the target when the matching
+     * stacks ran out first, since anything else ({@code abortReason} set)
+     * stops the run outright rather than leaving it merely short.
+     */
+    record RowSellResult(long soldQuantity, boolean reachedTarget, String abortReason) {}
+
+    /**
+     * Production entry point's testable counterpart, taking already-scanned-
+     * and-filtered stacks rather than a {@code LocalPlayer} — same
+     * testability seam {@link #sellFromInventory} provides for the bulk
+     * button. This four/five-argument pair mirrors that method's exactly:
+     * the four-argument overload is production's "fire and forget" (see
+     * {@link #sellFromInventory(VaultApiClient, List, IntConsumer, Button)}),
+     * the five-argument one below adds the completion callback a test needs.
+     */
+    void sellRowFromInventory(
+        VaultApiClient client,
+        String subcategory,
+        long targetQuantity,
+        List<InventoryScanner.ScannedStack> matchingStacks,
+        IntConsumer removeStack,
+        Button button
+    ) {
+        sellRowFromInventory(client, subcategory, targetQuantity, matchingStacks, removeStack, button, result -> { });
+    }
+
+    /**
+     * Sells whole matching stacks, one request at a time, until the running
+     * total reaches {@code targetQuantity} or the matching stacks run out —
+     * "up to {@link #selectedQuantity}", per the brief, not "exactly", since
+     * {@link InventoryScanner#removeImportedStack} empties a whole slot and
+     * cannot leave a partial stack behind any more than {@link
+     * #sellFromInventory} can (see that method's own javadoc's "whole stack
+     * always sells" paragraph — the same physical constraint applies here,
+     * just against a target instead of unconditionally). Two whole 32-stacks
+     * summing to exactly a x64 request is the example the brief gives, and is
+     * the case this was written against; a single stack larger than what is
+     * still needed still sells in full rather than being split, the same
+     * "no partial stacks" rule.
+     *
+     * <p>The loop itself — {@link #dispatchRowSellStack} — reuses {@link
+     * #dispatchInventorySellStack}'s shape (one {@link #sellDirectItem} call
+     * per stack on {@link #tradeExecutor}; remove only after a confirmed 200;
+     * a 400 skips the stack and moves on; anything else aborts; the next
+     * stack is dispatched only from inside the render-thread continuation
+     * that just reconciled the previous one) without re-deriving why that
+     * shape is safe — see that method's own javadoc for the sequencing and
+     * removal-safety reasoning, which is identical here. What differs is the
+     * stack list is pre-filtered to one native item id and the stop
+     * condition is a unit total against {@code targetQuantity}, not "drain
+     * the whole list".
+     *
+     * <p>Shares {@link #inFlight}/{@link #tradeButtons} with {@link
+     * #dispatchTrade} under the row's ordinary {@code sell:<subcategory>}
+     * key — this <em>is</em> that row's Sell action, just fulfilled a
+     * different way, so it must occupy the same one-outstanding-request slot
+     * a Vault-mode sell would, and reports on the same {@link #statusMessage}
+     * line rather than {@link #inventorySellStatus}, which is reserved for
+     * the separate "Sell inventory" bulk button beside it.
+     *
+     * <p>An empty {@code matchingStacks} — the player has none of this item —
+     * is answered immediately with no vault round trip, {@link #inFlight}
+     * left untouched, and the button never disabled: nothing here can change
+     * without a fresh inventory scan, so there is nothing to wait on.
+     */
+    void sellRowFromInventory(
+        VaultApiClient client,
+        String subcategory,
+        long targetQuantity,
+        List<InventoryScanner.ScannedStack> matchingStacks,
+        IntConsumer removeStack,
+        Button button,
+        Consumer<RowSellResult> onComplete
+    ) {
+        if (matchingStacks.isEmpty()) {
+            setStatus("You don't have any " + subcategory + " in your inventory to sell.", true);
+            onComplete.accept(new RowSellResult(0, false, null));
+            return;
+        }
+        String key = SELL_KEY_PREFIX + subcategory;
+        if (!inFlight.add(key)) {
+            // Already running for this row — a Vault-mode sell, an earlier
+            // Inventory-mode sell, or a stale one from a since-discarded
+            // instance. Not reachable by clicking, mirroring dispatchTrade's
+            // identical guard and identical reasoning for why it is here as
+            // enforcement rather than a hope.
+            return;
+        }
+        button.active = false;
+        setStatus("Selling up to " + targetQuantity + " " + subcategory + " from inventory...", false);
+        dispatchRowSellStack(client, key, subcategory, matchingStacks, 0, targetQuantity, 0, removeStack, button, onComplete);
+    }
+
+    /**
+     * Sells {@code matchingStacks.get(index)} on {@link #tradeExecutor}, then
+     * reconciles on {@link #renderThreadExecutor} and — if neither stop
+     * condition below has been met — dispatches {@code index + 1} from
+     * inside that same continuation, exactly as {@link
+     * #dispatchInventorySellStack} does; see that method's javadoc for why
+     * the loop has to stay sequential and why removal only happens on the
+     * render thread, neither of which is repeated here.
+     *
+     * <p>The one thing this checks that the bulk loop does not:
+     * {@code soldQuantity >= targetQuantity}, which ends the run as soon as
+     * enough has been sold rather than only once the list itself is
+     * exhausted.
+     */
+    private void dispatchRowSellStack(
+        VaultApiClient client,
+        String key,
+        String subcategory,
+        List<InventoryScanner.ScannedStack> matchingStacks,
+        int index,
+        long targetQuantity,
+        long soldQuantity,
+        IntConsumer removeStack,
+        Button button,
+        Consumer<RowSellResult> onComplete
+    ) {
+        if (index >= matchingStacks.size() || soldQuantity >= targetQuantity) {
+            finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, null, onComplete);
+            return;
+        }
+        InventoryScanner.ScannedStack stack = matchingStacks.get(index);
+        tradeExecutor.execute(() -> {
+            boolean sold = false;
+            String abortReason = null;
+            try {
+                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
+                sold = true;
+            } catch (VaultApiClient.VaultApiException e) {
+                if (e.statusCode != 400) {
+                    abortReason = String.valueOf(e.getMessage());
+                }
+                // else: an expected refusal, mirroring dispatchInventorySellStack's
+                // identical branch — the stack stays exactly where it is.
+            } catch (InterruptedException e) {
+                // Re-assert rather than swallow, matching the rest of this
+                // package: this thread is the shared trade executor's, so
+                // leaving the flag set is what lets it wind down properly.
+                Thread.currentThread().interrupt();
+                abortReason = "interrupted";
+            } catch (Exception e) {
+                abortReason = String.valueOf(e.getMessage());
+            }
+
+            boolean finalSold = sold;
+            String finalAbortReason = abortReason;
+            renderThreadExecutor.execute(() -> {
+                if (finalSold) {
+                    removeStack.accept(stack.slotIndex());
+                    dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
+                        soldQuantity + stack.item().quantity(), removeStack, button, onComplete);
+                } else if (finalAbortReason == null) {
+                    dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
+                        soldQuantity, removeStack, button, onComplete);
+                } else {
+                    finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, finalAbortReason, onComplete);
+                }
+            });
+        });
+    }
+
+    /**
+     * Runs on the render thread exactly once per row Inventory-mode sell,
+     * whether it reached its target, ran out of matching stacks first, or
+     * aborted. Mirrors {@link #finishTrade}'s re-enable rule — {@link
+     * #tradeButtons} wins over the captured button, for the identical
+     * rebuild-mid-flight reason — rather than {@link #finishInventorySell}'s
+     * "stays disabled if anything sold" rule: unlike the bulk button, a row's
+     * button is always safe to re-enable once this returns, because {@link
+     * #inFlight} (not the button's own {@code active} flag) is what stops a
+     * second click on <em>this</em> row from landing while one is still
+     * outstanding, exactly as it already does for a Vault-mode sell.
+     */
+    private void finishRowSell(
+        String key,
+        Button pressed,
+        String subcategory,
+        long soldQuantity,
+        long targetQuantity,
+        String abortReason,
+        Consumer<RowSellResult> onComplete
+    ) {
+        inFlight.remove(key);
+        tradeButtons.getOrDefault(key, pressed).active = true;
+
+        boolean reachedTarget = soldQuantity >= targetQuantity;
+        String message;
+        if (reachedTarget) {
+            message = "Sold " + soldQuantity + " " + subcategory + " from your inventory.";
+        } else {
+            message = "Sold " + soldQuantity + " of " + targetQuantity + " " + subcategory
+                + " from your inventory (that's all you had).";
+        }
+        boolean isError = abortReason != null;
+        if (isError) {
+            message += " Stopped early: " + abortReason;
+        }
+        setStatus(message, isError);
+        onComplete.accept(new RowSellResult(soldQuantity, reachedTarget, abortReason));
     }
 
     /**
@@ -1435,6 +1924,11 @@ public class ShopTab implements VaultTab {
         return selectedQuantity;
     }
 
+    /** Package-private for {@code ShopTabTest}. */
+    SellSource sellSource() {
+        return sellSource;
+    }
+
     /** Package-private for {@code ShopTabTest}; {@link #renderExtra} is the only production reader. */
     boolean listingsLoading() {
         return listingsLoading;
@@ -1449,20 +1943,21 @@ public class ShopTab implements VaultTab {
      * enough to drive {@link #mouseScrolled} exactly as the wheel does; the
      * {@code screen} stays null, which is the branch that skips the widget
      * rebuild. Same testability concession as the two-executor constructor and
-     * {@link #resetSharedStateForTests}. Also resets {@link #selectedQuantity},
-     * mirroring the reset {@link #build} does, so a test standing in for "the
-     * tab was rebuilt" sees the same quantity reset a real rebuild would cause.
-     * Also clears the status fields ({@link #statusMessage}, {@link
-     * #statusIsError}, {@link #inventorySellStatus}, and {@link
-     * #inventorySellIsError}) and {@link #listingsLoading}, since a rebuild
-     * clears those on a successful listing fetch just as the real {@link
-     * #build}/{@link #applyListing} do.
+     * {@link #resetSharedStateForTests}. Also resets {@link #selectedQuantity}
+     * and {@link #sellSource}, mirroring the reset {@link #build} does, so a
+     * test standing in for "the tab was rebuilt" sees the same resets a real
+     * rebuild would cause. Also clears the status fields ({@link
+     * #statusMessage}, {@link #statusIsError}, {@link #inventorySellStatus},
+     * and {@link #inventorySellIsError}) and {@link #listingsLoading}, since a
+     * rebuild clears those on a successful listing fetch just as the real
+     * {@link #build}/{@link #applyListing} do.
      */
     void layoutForTests(List<VaultApiClient.ShopListing> listings, int visibleCount) {
         this.listings = listings;
         this.visibleCount = visibleCount;
         this.scrollOffset = 0;
         this.selectedQuantity = QUANTITY_OPTIONS[0];
+        this.sellSource = SellSource.VAULT;
         this.listingsLoading = false;
         statusMessage = "";
         statusIsError = false;

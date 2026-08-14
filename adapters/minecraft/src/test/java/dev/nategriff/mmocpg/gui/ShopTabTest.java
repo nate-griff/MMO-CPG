@@ -345,7 +345,7 @@ class ShopTabTest {
     private static List<VaultApiClient.ShopListing> listings(int count) {
         List<VaultApiClient.ShopListing> out = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            out.add(new VaultApiClient.ShopListing("resource", "item" + i, 1, 2));
+            out.add(new VaultApiClient.ShopListing("resource", "item" + i, 1, 2, "minecraft:item" + i));
         }
         return List.copyOf(out);
     }
@@ -478,8 +478,9 @@ class ShopTabTest {
      */
     @Test
     void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 64 (first row, below the quantity selector) + 6*22 (rows) + 34 (reserved) = 230 -> 6 rows fit, 5 offered.
-        assertEquals(5, ShopTab.rowCapacity(230));
+        // 82 (first row, below the quantity selector and the issue #57 sell-
+        // source toggle) + 6*22 (rows) + 34 (reserved) = 248 -> 6 rows fit, 5 offered.
+        assertEquals(5, ShopTab.rowCapacity(248));
         assertEquals(0, ShopTab.rowCapacity(100), "a window too short for two rows offers none");
         assertEquals(0, ShopTab.rowCapacity(0), "and a degenerate height must not go negative");
     }
@@ -1043,6 +1044,317 @@ class ShopTabTest {
     }
 
     // ---------------------------------------------------------------------
+    // Sell source toggle + row-scoped Inventory sell (issue #57). Row Sell
+    // used to always call sellShopItem, which only trades vault-Stored
+    // quantity -- a player who never explicitly imported an item had nothing
+    // there for a row click to sell, no matter how much of it they were
+    // carrying (the confirmed root cause behind most of this project's
+    // shop-related bug reports). The toggle lets a row Sell click go through
+    // sellDirectItem against the player's live inventory instead, filtered
+    // to the row's own native item id (ShopListing#nativeItemId, resolved
+    // vault-side via catalog.ReverseLookup -- see shop_test.go's own new
+    // coverage for that half) and capped at the selected quantity.
+    // ---------------------------------------------------------------------
+
+    private static VaultApiClient.ShopListing mappedListing(String subcategory, String nativeItemId) {
+        return new VaultApiClient.ShopListing("Material", subcategory, 3, 7, nativeItemId);
+    }
+
+    @Test
+    void defaultSellSourceIsVault() {
+        assertEquals(ShopTab.SellSource.VAULT, tab.sellSource(),
+            "Vault must be the default -- see the class javadoc's Sell source section for why");
+    }
+
+    @Test
+    void selectingASellSourceUpdatesTheField() {
+        tab.selectSellSource(ShopTab.SellSource.INVENTORY);
+        assertEquals(ShopTab.SellSource.INVENTORY, tab.sellSource());
+
+        tab.selectSellSource(ShopTab.SellSource.VAULT);
+        assertEquals(ShopTab.SellSource.VAULT, tab.sellSource());
+    }
+
+    /** Matches how {@link #selectingAQuantityResetsToOneOnRebuild} pins the quantity selector's identical reset. */
+    @Test
+    void sellSourceResetsToVaultOnRebuild() {
+        tab.selectSellSource(ShopTab.SellSource.INVENTORY);
+        assertEquals(ShopTab.SellSource.INVENTORY, tab.sellSource());
+
+        tab.layoutForTests(listings(3), 3);
+
+        assertEquals(ShopTab.SellSource.VAULT, tab.sellSource(),
+            "a rebuild must not remember the previous sell-source choice");
+    }
+
+    /**
+     * "Buy is completely unchanged" from the brief's done criteria: buying
+     * always mints into the vault regardless of the toggle, since buying has
+     * no analogous ambiguity for it to resolve.
+     */
+    @Test
+    void buyIsUnaffectedByTheSellSourceToggle() {
+        AtomicReference<String> requestBody = acceptCapturingBody("/api/shop/minecraft/buy");
+        Button button = tradeButton();
+
+        tab.selectSellSource(ShopTab.SellSource.INVENTORY);
+        tab.buy(client, COAL, button);
+        background.runNext();
+        renderThread.runNext();
+
+        assertTrue(requestBody.get().contains("\"subcategory\":\"Coal\""),
+            "Buy must still mint into the vault regardless of the sell-source toggle: " + requestBody.get());
+        assertEquals("Bought 1 Coal. Claim it from the Checkout tab.", tab.statusMessage());
+    }
+
+    // -- Layout: the toggle needed a line of its own, see the class javadoc's
+    // Sell source section for why it could not share the quantity selector's.
+
+    @Test
+    void theSellSourceSelectorFitsAtTheMinimumWidthWithoutCollidingWithAnythingElse() {
+        assertTrue(ShopTab.sellSourceSelectorRight() <= ShopTab.scrollbarLeft(320),
+            "the toggle must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+        assertTrue(ShopTab.sellSourceSelectorY() >= ShopTab.quantitySelectorBottom(),
+            "the toggle must sit below the quantity selector, not overlap it");
+        assertTrue(ShopTab.sellSourceSelectorBottom() <= ShopTab.rowStartY(),
+            "the toggle must sit above the first listing row");
+    }
+
+    // -- nativeItemIdFor: the lookup that lets a row click resolve which
+    // in-game item to filter the inventory scan for.
+
+    @Test
+    void nativeItemIdForResolvesFromTheCurrentListing() {
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        assertEquals(COAL_ITEM, tab.nativeItemIdFor(COAL));
+    }
+
+    @Test
+    void nativeItemIdForReturnsNullWhenTheSubcategoryIsNotListed() {
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        assertNull(tab.nativeItemIdFor("Iron"));
+    }
+
+    /** The vault's {@code omitempty} degrade-gracefully contract, round-tripped through Gson as a {@code null} field. */
+    @Test
+    void nativeItemIdForReturnsNullWhenTheVaultCouldNotResolveAMapping() {
+        tab.layoutForTests(List.of(new VaultApiClient.ShopListing("Material", "MysteryOre", 1, 2, null)), 1);
+        assertNull(tab.nativeItemIdFor("MysteryOre"));
+    }
+
+    // -- Row-scoped Inventory sell dispatch: ShopTab#sellRowFromInventory,
+    // the Inventory-mode counterpart to ShopTab#sell.
+
+    private ShopTab.RowSellResult sellRowFromInventoryToCompletion(
+        String subcategory, long targetQuantity, List<InventoryScanner.ScannedStack> matching,
+        IntConsumer removeStack, Button button
+    ) {
+        AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
+        tab.sellRowFromInventory(client, subcategory, targetQuantity, matching, removeStack, button, result::set);
+        drainInventorySell();
+        return result.get();
+    }
+
+    /**
+     * The regression property this whole feature is for, checked the same
+     * way {@code sellDisablesTheRowAndReturnsBeforeTheVaultIsCalled} checks
+     * it for a Vault-mode sell: the click handler must hand back control,
+     * with the row disabled and the first stack's request not yet sent.
+     */
+    @Test
+    void sellingARowFromInventoryReturnsBeforeTheVaultIsCalled() {
+        AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
+        RemovedSlots removed = new RemovedSlots();
+        Button button = tradeButton();
+
+        tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(0, hits.get(), "the vault must not be called on the render thread");
+        assertFalse(button.active, "the row must be disabled for the duration of the request");
+        assertEquals("Selling up to 1 Coal from inventory...", tab.statusMessage());
+        assertEquals(1, background.pendingCount());
+        assertEquals(0, renderThread.pendingCount());
+        assertTrue(removed.slots.isEmpty(), "nothing may be removed before the vault confirms it");
+    }
+
+    /**
+     * "Selling a row in Inventory mode against an item only in the player's
+     * inventory (never imported) succeeds and removes the right quantity
+     * from the right stack(s)" -- the brief's own done criterion, and its own
+     * worked example: x64 spanning exactly two 32-stacks.
+     */
+    @Test
+    void sellingAcrossTwoStacksReachesAnExactTarget() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
+            stack(0, COAL_ITEM, 32),
+            stack(1, COAL_ITEM, 32)
+        ), removed, tradeButton());
+
+        assertEquals(64, result.soldQuantity());
+        assertTrue(result.reachedTarget());
+        assertEquals(null, result.abortReason());
+        assertEquals(List.of(0, 1), removed.slots, "both stacks must have been removed");
+        assertEquals("Sold 64 Coal from your inventory.", tab.statusMessage());
+        assertFalse(tab.statusIsError());
+    }
+
+    /**
+     * The property that makes "up to" mean something: the loop must stop the
+     * moment the target is met, not drain every matching stack it can find.
+     */
+    @Test
+    void theLoopStopsOnceTheTargetIsReachedRatherThanSellingEveryMatchingStack() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
+            stack(0, COAL_ITEM, 32),
+            stack(1, COAL_ITEM, 32),
+            stack(2, COAL_ITEM, 32)
+        ), removed, tradeButton());
+
+        assertEquals(64, result.soldQuantity());
+        assertTrue(result.reachedTarget());
+        assertEquals(List.of(0, 1), removed.slots, "the third stack must never be touched once the target is met");
+        assertEquals(2, sellDirectRequests.size(), "the third stack must never even be offered to the vault");
+    }
+
+    /**
+     * Fewer matching stacks than the requested quantity: the run sells
+     * everything it can find and says so plainly, rather than treating a
+     * merely-short sale as a failure. {@link InventoryScanner#removeImportedStack}
+     * cannot split a stack, so "up to N" can only ever be approached from
+     * below in whole-stack steps.
+     */
+    @Test
+    void sellingWithFewerMatchingStacksThanRequestedSellsWhatItCanFind() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L,
+            List.of(stack(0, COAL_ITEM, 20)), removed, tradeButton());
+
+        assertEquals(20, result.soldQuantity());
+        assertFalse(result.reachedTarget());
+        assertEquals(null, result.abortReason(), "running out of matching stacks is not an abort");
+        assertEquals(List.of(0), removed.slots);
+        assertFalse(tab.statusIsError(), "a short sale is not an error, just a smaller one");
+        assertEquals("Sold 20 of 64 Coal from your inventory (that's all you had).", tab.statusMessage());
+    }
+
+    /**
+     * "Selling a row in Inventory mode against an item the player doesn't
+     * have (in inventory) fails gracefully with a clear status message, not
+     * a freeze or a confusing error" -- the brief's other explicit done
+     * criterion, verbatim.
+     */
+    @Test
+    void sellingARowFromInventoryWithNothingMatchingFailsGracefullyWithNoVaultCall() {
+        AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
+        Button button = tradeButton();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 16L, List.of(), new RemovedSlots(), button);
+
+        assertEquals(0, hits.get(), "an empty match list must never reach the vault");
+        assertEquals(0, result.soldQuantity());
+        assertFalse(result.reachedTarget());
+        assertTrue(tab.statusIsError());
+        assertTrue(tab.statusMessage().contains("don't have any Coal"), tab.statusMessage());
+        assertTrue(button.active, "nothing was dispatched, so the button was never disabled to begin with");
+    }
+
+    /** Mirrors {@code aRefusedStackIsSkippedRatherThanAbortingTheRun}'s 400-skip rule for the row-scoped loop. */
+    @Test
+    void aRefusedStackIsSkippedInARowSellRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L, List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5)
+        ), removed, tradeButton());
+
+        assertEquals(5, result.soldQuantity());
+        assertTrue(result.reachedTarget());
+        assertEquals(List.of(1), removed.slots, "the refused stack must not be removed");
+    }
+
+    /** Mirrors {@code aServerErrorAbortsTheRestOfTheRun}'s abort rule for the row-scoped loop. */
+    @Test
+    void aServerErrorAbortsARowSellRunPartway() {
+        sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
+        RemovedSlots removed = new RemovedSlots();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 999L, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, SWORD_ITEM, 1),
+            stack(2, COAL_ITEM, 5)
+        ), removed, tradeButton());
+
+        assertEquals(5, result.soldQuantity());
+        assertFalse(result.reachedTarget());
+        assertNotEquals(null, result.abortReason());
+        assertEquals(List.of(0), removed.slots, "the run must stop at the failure, not carry on to slot 2");
+        assertTrue(tab.statusIsError());
+        assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
+    }
+
+    /**
+     * A row's Sell action is one outstanding-request slot regardless of
+     * which source fulfils it: {@link ShopTab#sellRowFromInventory} shares
+     * {@code sell:<subcategory>} with {@link ShopTab#dispatchTrade}, so a
+     * Vault-mode sell already in flight for a row must block an
+     * Inventory-mode sell for that same row, the same double-dispatch guard
+     * {@code secondClickWhileInFlightIsIgnored} pins for two Vault-mode
+     * clicks in a row.
+     */
+    @Test
+    void aRowSellFromInventorySharesTheInFlightKeyWithAVaultModeSellOnTheSameRow() {
+        acceptAt("/api/shop/minecraft/sell");
+        Button vaultButton = tradeButton();
+        Button inventoryButton = tradeButton();
+
+        tab.sell(client, COAL, vaultButton);
+        assertFalse(vaultButton.active);
+
+        tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)),
+            new RemovedSlots(), inventoryButton, r -> { });
+
+        assertEquals(1, background.pendingCount(),
+            "an Inventory-mode sell must not dispatch while a Vault-mode sell on the same row is outstanding");
+        assertTrue(inventoryButton.active,
+            "the button that lost the race is untouched -- nothing was ever dispatched for it");
+    }
+
+    /**
+     * The mirror image: once the Vault-mode sell resolves and clears the
+     * row's {@link ShopTab#inFlight} entry (indirectly, via package
+     * internals {@code ShopTabTest} cannot see directly, so this drives it
+     * through the same public dispatch/drain path every other test in this
+     * class uses), an Inventory-mode sell for the same row is free to
+     * dispatch.
+     */
+    @Test
+    void aRowSellFromInventoryDispatchesOnceAnEarlierVaultModeSellOnTheSameRowCompletes() {
+        acceptAt("/api/shop/minecraft/sell");
+        sellDirectServerPricingOnly(COAL_ITEM);
+        Button vaultButton = tradeButton();
+
+        tab.sell(client, COAL, vaultButton);
+        background.runNext();
+        renderThread.runNext();
+        assertTrue(vaultButton.active, "the vault-mode sell must have fully reconciled first");
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L,
+            List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), tradeButton());
+
+        assertEquals(5, result.soldQuantity());
+    }
+
+    // ---------------------------------------------------------------------
     // Shared trade-executor contention (issue #46). In production, ShopTab's
     // no-arg constructor wires both dispatchTrade (the row buttons) and
     // dispatchInventorySellStack (the "Sell inventory" loop) to the same
@@ -1223,6 +1535,18 @@ class ShopTabTest {
             + "\",\"sellPrice\":" + sellPrice + ",\"buyPrice\":" + buyPrice + "}";
     }
 
+    /**
+     * Like {@link #listingJson}, but with the {@code nativeItemId} key issue
+     * #57 added to the vault's {@code shopListingResponse} — omitted by
+     * {@link #listingJson} itself so that helper still stands in for the
+     * vault's {@code omitempty} contract on an unmapped subcategory.
+     */
+    private static String listingJsonWithNativeItemId(String subcategory, long sellPrice, long buyPrice, String nativeItemId) {
+        return "{\"category\":\"resource\",\"subcategory\":\"" + subcategory
+            + "\",\"sellPrice\":" + sellPrice + ",\"buyPrice\":" + buyPrice
+            + ",\"nativeItemId\":\"" + nativeItemId + "\"}";
+    }
+
     private void listingServer(String... listingsJson) {
         server.createContext(LISTING_PATH, exchange -> {
             byte[] payload = ("[" + String.join(",", listingsJson) + "]").getBytes(StandardCharsets.UTF_8);
@@ -1278,6 +1602,41 @@ class ShopTabTest {
         assertFalse(tab.statusIsError());
         assertEquals(2, tab.visibleListings().size());
         assertEquals("Coal", tab.visibleListings().getFirst().subcategory());
+    }
+
+    /**
+     * The end-to-end round trip for issue #57's new field: the vault's JSON
+     * carries {@code nativeItemId}, and {@link VaultApiClient.ShopListing}
+     * actually deserializes it via Gson, not just parses in isolation the way
+     * a unit test constructing the record directly would leave unverified.
+     */
+    @Test
+    void fetchedListingsCarryTheNativeItemIdWhenTheVaultProvidesOne() {
+        listingServer(listingJsonWithNativeItemId("Coal", 3, 7, COAL_ITEM));
+
+        tab.fetchListing(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(COAL_ITEM, tab.visibleListings().getFirst().nativeItemId());
+    }
+
+    /**
+     * The Go side's {@code omitempty} means the key is simply absent for an
+     * unmapped subcategory, not present-and-empty — Gson leaves the record
+     * field {@code null} in that case, which this pins so a future change to
+     * either side's JSON shape cannot silently start sending (or expecting)
+     * an empty string instead.
+     */
+    @Test
+    void fetchedListingsToleratesAMissingNativeItemId() {
+        listingServer(listingJson("Coal", 3, 7));
+
+        tab.fetchListing(client);
+        background.runNext();
+        renderThread.runNext();
+
+        assertNull(tab.visibleListings().getFirst().nativeItemId());
     }
 
     /** A failure reaches the error branch and clears loading, same as the old synchronous catch block did. */

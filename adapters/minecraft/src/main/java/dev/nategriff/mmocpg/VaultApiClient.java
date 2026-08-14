@@ -191,7 +191,19 @@ public class VaultApiClient {
      * dashboard's {@code EligibilityResult} in {@code api.ts} is the same shape.
      */
     public record EligibilityResult(@SerializedName("itemId") String itemId, boolean eligible, String reason) {}
-    public record ShopListing(String category, String subcategory, @SerializedName("sellPrice") long sellPrice, @SerializedName("buyPrice") long buyPrice) {}
+    /**
+     * {@code nativeItemId} is issue #57's addition: {@code omitempty} on the
+     * Go side ({@code shopListingResponse} in {@code shop.go}) means this is
+     * {@code null} whenever the vault's catalog has no reverse mapping for
+     * the listing's subcategory, which {@code ShopTab}'s Inventory
+     * sell-source mode has to treat as "can't filter the inventory scan for
+     * this row" rather than a malformed response.
+     */
+    public record ShopListing(
+        String category, String subcategory,
+        @SerializedName("sellPrice") long sellPrice, @SerializedName("buyPrice") long buyPrice,
+        @SerializedName("nativeItemId") String nativeItemId
+    ) {}
 
     private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
