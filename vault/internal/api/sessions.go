@@ -87,6 +87,12 @@ func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 // observe or mutate an item between the "is this still Stored and mine?" check
 // and the write that claims it — the whole point being that one vault item can
 // never end up live in a game while still being spendable from the vault.
+//
+// It also refuses to create a second Active session for the same (player,
+// game) — see the active-session check below — because the mod only ever
+// tracks the one session it thinks is active: an orphaned second session
+// would go unheartbeated, get swept to Abandoned, and permanently Lock its
+// items with no recovery path (issue #63).
 func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
@@ -149,6 +155,27 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "one or more items are not eligible", http.StatusBadRequest)
 			return
 		}
+	}
+
+	// Refuse a second Active session for the same (player, game) — issue #63.
+	// This runs after the per-item re-validation loop above (not before) so
+	// that resubmitting the same item selection into an already-Active
+	// session still surfaces the loop's more specific 400 ("no longer
+	// Stored") rather than being pre-empted by this check; that resubmit case
+	// is explicitly not this bug's trigger. It runs on txQueries inside the
+	// same transaction as the rest of Create, so it is consistent with
+	// whatever this request itself is about to write, not a separate
+	// pre-check outside the transaction that could race a concurrent Create.
+	if existing, err := txQueries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
+		PlayerID: playerID, GameID: req.GameID,
+	}); err == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		writeJSON(w, map[string]string{"error": "active session already exists", "id": existing.ID})
+		return
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "failed to check for an existing active session", http.StatusInternalServerError)
+		return
 	}
 
 	itemIDsJSON, err := json.Marshal(req.ItemIDs)

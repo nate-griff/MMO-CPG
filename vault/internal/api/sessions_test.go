@@ -819,7 +819,29 @@ func TestReconcileRejectsItemFromAnotherSession(t *testing.T) {
 	}
 	cookie := seedSession(t, sessions, player.ID)
 	sessionA := createSessionForItems(t, router, cookie, "item-1")
-	createSessionForItems(t, router, cookie, "item-2")
+	// Session B is seeded directly via SQL, under a different game_id, rather
+	// than through POST /api/sessions: issue #63 closed off ever having two
+	// Active sessions for the same (player, game) — both at the handler
+	// level (409) and now, via migration 00004, at the schema level too (a
+	// partial unique index), so a second same-game Active session can no
+	// longer exist even via a raw insert. This test's actual target is
+	// Reconcile's cross-session item-membership check, which is independent
+	// of which game a session belongs to, so a distinct game_id keeps the
+	// fixture legal while still proving item-2 (owned by a different, still
+	// Active session) can't be reconciled through session A. Mirrors the
+	// reconcile package's own seedStaleSession fixture pattern for the same
+	// reason — going around the handler for a state it no longer allows.
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, status) VALUES (?, ?, 'other-game', '["item-2"]', 'Active')`,
+		"session-b", player.ID,
+	); err != nil {
+		t.Fatalf("seeding session B: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`UPDATE canonical_items SET vault_state = 'CheckedOut', checked_out_to_game_id = 'other-game', checked_out_to_session_id = 'session-b' WHERE id = 'item-2'`,
+	); err != nil {
+		t.Fatalf("checking out session B item: %v", err)
+	}
 
 	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionA+"/reconcile", map[string]any{
 		"items": []map[string]any{
@@ -931,5 +953,175 @@ func TestActiveSessionReturns404WhenNoneExists(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 with no active session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCreateSessionRejectsSecondActiveSessionForSameGame is the regression
+// test for issue #63: creating a second checkout session for the same
+// (player, game) while the first is still Active must not succeed, even when
+// the second selection is a wholly different, unclaimed set of items that
+// would otherwise pass every per-item check on its own. Before this fix, both
+// checkouts succeeded and the vault ended up with two concurrent Active
+// sessions for one (player, game); the first one — unheartbeated, because the
+// mod only tracks the one session it thinks is active — would eventually be
+// swept to Abandoned by reconcile.SweepAbandonedSessions and have its items
+// permanently Locked, with no code path that ever clears Locked.
+func TestCreateSessionRejectsSecondActiveSessionForSameGame(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item-1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-2", player.ID); err != nil {
+		t.Fatalf("seeding item-2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	firstSessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-2"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for a second active session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Error string `json:"error"`
+		ID    string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding 409 body %q: %v", rec.Body.String(), err)
+	}
+	if got.ID != firstSessionID {
+		t.Errorf("expected 409 body to carry the existing session id %q, got %+v", firstSessionID, got)
+	}
+	if got.Error == "" {
+		t.Errorf("expected a non-empty error message in the 409 body, got %+v", got)
+	}
+
+	// The rejected request must not have checked out item-2.
+	item2 := getItem(t, queries, "item-2")
+	if item2.VaultState != "Stored" {
+		t.Errorf("expected item-2 to stay Stored after a rejected second checkout, got %q", item2.VaultState)
+	}
+
+	// Exactly one Active session for this player+game, read straight from
+	// SQL rather than through the API.
+	var activeCount int
+	if err := sqlDB.QueryRow(
+		`SELECT COUNT(*) FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active'`,
+		player.ID, "minecraft",
+	).Scan(&activeCount); err != nil {
+		t.Fatalf("counting active sessions: %v", err)
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected exactly 1 active session after the rejected second checkout, got %d", activeCount)
+	}
+}
+
+// TestCreateSessionSameSelectionRemains400NotConflict pins the distinction
+// between the two rejection reasons issue #63 calls out: resubmitting the
+// exact same item selection while a session is Active is *not* this bug's
+// trigger — the item is simply no longer Stored — and must keep failing with
+// the existing 400 rather than being shadowed by the new active-session 409.
+func TestCreateSessionSameSelectionRemains400NotConflict(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	createSessionForItems(t, router, cookie, "item-1")
+
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-1"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for re-submitting the same item selection, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item := getItem(t, queries, "item-1")
+	if item.VaultState != "CheckedOut" {
+		t.Errorf("expected item-1 to stay CheckedOut from the first session, got %q", item.VaultState)
+	}
+}
+
+// TestCreateSessionAllowedAfterPriorSessionReconciled proves the 409 only
+// fires for a genuinely Active session: once the prior session reaches
+// Reconciled through the normal claim flow, the player must still be able to
+// check out again for the same game.
+func TestCreateSessionAllowedAfterPriorSessionReconciled(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item-1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-2", player.ID); err != nil {
+		t.Fatalf("seeding item-2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	firstSessionID := createSessionForItems(t, router, cookie, "item-1")
+	reconcileRec := postSessionJSON(t, router, cookie, "/api/sessions/"+firstSessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{},
+	})
+	if reconcileRec.Code != http.StatusOK {
+		t.Fatalf("reconciling first session: expected 200, got %d: %s", reconcileRec.Code, reconcileRec.Body.String())
+	}
+	if session := getCheckoutSession(t, queries, firstSessionID); session.Status != "Reconciled" {
+		t.Fatalf("expected first session Reconciled, got %q", session.Status)
+	}
+
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-2"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating a new session after the prior one reconciled, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item2 := getItem(t, queries, "item-2")
+	if item2.VaultState != "CheckedOut" {
+		t.Errorf("expected item-2 to be CheckedOut, got %q", item2.VaultState)
+	}
+}
+
+// TestCreateSessionAllowedAfterPriorSessionAbandoned mirrors the Reconciled
+// case for the sweep path: once the prior session is Abandoned, a new
+// checkout for the same (player, game) must not be permanently blocked by it.
+func TestCreateSessionAllowedAfterPriorSessionAbandoned(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item-1: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-2", player.ID); err != nil {
+		t.Fatalf("seeding item-2: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	firstSessionID := createSessionForItems(t, router, cookie, "item-1")
+	if _, err := sqlDB.Exec(`UPDATE checkout_sessions SET status = 'Abandoned' WHERE id = ?`, firstSessionID); err != nil {
+		t.Fatalf("marking first session Abandoned: %v", err)
+	}
+
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-2"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 creating a new session after the prior one was abandoned, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	item2 := getItem(t, queries, "item-2")
+	if item2.VaultState != "CheckedOut" {
+		t.Errorf("expected item-2 to be CheckedOut, got %q", item2.VaultState)
 	}
 }
