@@ -402,18 +402,40 @@ import java.util.function.IntConsumer;
  * threading an optional target-quantity parameter through every frame of the
  * existing method's recursion for a single caller. What it does <em>not</em>
  * reinvent is the reasoning that makes the shape safe at all — one {@link
- * #sellDirectItem} call per stack on {@link #tradeExecutor}, remove only
- * after a confirmed 200, a 400 skips the stack and moves on, anything else
- * aborts the run, and the next stack is dispatched only from inside the
- * render-thread continuation that just reconciled the previous one. See
- * {@link #dispatchInventorySellStack}'s own javadoc for why each of those
- * rules exists; {@link #dispatchRowSellStack} follows all of them without
- * repeating why. It shares {@link #inFlight} and {@link #tradeButtons} with
- * {@link #dispatchTrade} under the same {@code sell:<subcategory>} key — a
- * row's Sell action is one outstanding-request slot regardless of which
- * source it draws from, so a click cannot dispatch a Vault-mode and an
- * Inventory-mode sell for the same row at once, or survive a screen
- * close/reopen mid-run any less safely than a Vault-mode sell already does.
+ * #sellDirectItem} call per stack on {@link #tradeExecutor}, adjust the
+ * stack only after a confirmed 200, a 400 skips the stack and moves on,
+ * anything else aborts the run, and the next stack is dispatched only from
+ * inside the render-thread continuation that just reconciled the previous
+ * one. See {@link #dispatchInventorySellStack}'s own javadoc for why each of
+ * those rules exists; {@link #dispatchRowSellStack} follows all of them
+ * without repeating why. It shares {@link #inFlight} and {@link
+ * #tradeButtons} with {@link #dispatchTrade} under the same {@code
+ * sell:<subcategory>} key — a row's Sell action is one outstanding-request
+ * slot regardless of which source it draws from, so a click cannot dispatch a
+ * Vault-mode and an Inventory-mode sell for the same row at once, or survive
+ * a screen close/reopen mid-run any less safely than a Vault-mode sell
+ * already does.
+ *
+ * <h2>Exact quantity (issue #58)</h2>
+ *
+ * <p>The first version of this feature sold and removed whole matching
+ * stacks only — "up to" {@link #selectedQuantity}, not exactly it — because
+ * the only removal primitive available, {@link
+ * InventoryScanner#removeImportedStack}, can only ever clear an entire
+ * inventory slot. Selling x1 against a stack of 9 therefore sold, and
+ * removed, all 9: not a loop-logic bug ({@link #dispatchRowSellStack}'s
+ * stopping condition was already correct) but a physical one, with no way to
+ * leave a reduced stack behind. {@link InventoryScanner#reduceImportedStack}
+ * closes that gap — see its own javadoc for the command grammar this relies
+ * on, verified against 26.2's decompiled bytecode rather than assumed — and
+ * {@link #dispatchRowSellStack} now sells (and asks the vault to charge for)
+ * only {@code Math.min(stack.item().quantity(), targetQuantity -
+ * soldQuantity)} from each stack, replacing it in place with whatever
+ * remains rather than always clearing the slot outright. {@link
+ * #StackAdjuster} is the seam that carries whichever of the two — clear or
+ * reduce — is correct for a given stack from {@link #dispatchRowSellStack}
+ * out to {@link InventoryScanner}, decided once, in {@link
+ * #sellRowFromInventory(VaultScreen, String, Button)}, per stack.
  */
 public class ShopTab implements VaultTab {
     /**
@@ -525,6 +547,32 @@ public class ShopTab implements VaultTab {
     @FunctionalInterface
     interface TradeCall {
         void run(VaultApiClient client) throws Exception;
+    }
+
+    /**
+     * Reconciles the physical stack a row Inventory-mode sell just took some
+     * or all of — issue #58's fix. {@link IntConsumer}, which {@link
+     * #dispatchInventorySellStack} still uses, is not enough here: that
+     * method always sells (and always removes) a whole stack, so a slot index
+     * is the only thing its removal callback ever needed. A row sell can now
+     * take less than a whole stack (selling x1 against a stack of 9 must
+     * leave 8 behind), and reconstructing that reduced stack needs the
+     * original stack's full item data — durability, enchantments — not just
+     * its slot, hence {@code stack} rather than a bare {@code int}.
+     *
+     * <p>{@code remainingQuantity} is 0 when the sale took the whole stack —
+     * the caller is expected to clear the slot outright, the same way {@link
+     * InventoryScanner#removeImportedStack} already did before this fix —
+     * and positive when it did not, in which case the slot should hold
+     * exactly that many of the same item, same components, via {@link
+     * InventoryScanner#reduceImportedStack}. {@link #dispatchRowSellStack} is
+     * the only caller and always computes {@code remainingQuantity} the same
+     * way: {@code stack.item().quantity() - amountSold}, so it is never
+     * negative.
+     */
+    @FunctionalInterface
+    interface StackAdjuster {
+        void adjust(InventoryScanner.ScannedStack stack, long remainingQuantity);
     }
 
     /**
@@ -1248,9 +1296,9 @@ public class ShopTab implements VaultTab {
     /**
      * Production entry point for a row Sell click while {@link #sellSource}
      * is {@link SellSource#INVENTORY}. Everything that needs a live game —
-     * the player, the inventory scan, the removal command — lives here, so
-     * the dispatch loop itself ({@link #sellRowFromInventory(VaultApiClient,
-     * String, long, List, IntConsumer, Button)} below) stays drivable from a
+     * the player, the inventory scan, the removal/reduce command — lives
+     * here, so the dispatch loop itself ({@link #sellRowFromInventory(VaultApiClient,
+     * String, long, List, StackAdjuster, Button)} below) stays drivable from a
      * unit test, the same production/testable split {@link #runInventorySell}
      * and {@link #sellFromInventory} already use for the bulk button.
      *
@@ -1261,6 +1309,13 @@ public class ShopTab implements VaultTab {
      * own guard), and a listing whose native item id the vault could not
      * resolve (mirrors {@link #dispatchTrade}'s status-line convention for a
      * rejected trade, just decided locally instead of by the vault).
+     *
+     * <p>The {@link StackAdjuster} built here is issue #58's fix: a slot whose
+     * whole stack was consumed still goes through {@link
+     * InventoryScanner#removeImportedStack} exactly as before, but a slot
+     * left with a remainder now goes through {@link
+     * InventoryScanner#reduceImportedStack} instead of losing that remainder
+     * to a full clear.
      */
     private void sellRowFromInventory(VaultScreen currentScreen, String subcategory, Button button) {
         LocalPlayer player = Minecraft.getInstance().player;
@@ -1280,7 +1335,15 @@ public class ShopTab implements VaultTab {
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .toList();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
-            slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands), button);
+            (stack, remainingQuantity) -> {
+                if (remainingQuantity <= 0) {
+                    InventoryScanner.removeImportedStack(player, stack.slotIndex(), useNamespacedCommands);
+                } else {
+                    InventoryScanner.reduceImportedStack(
+                        player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands);
+                }
+            },
+            button);
     }
 
     /**
@@ -1306,37 +1369,43 @@ public class ShopTab implements VaultTab {
         String subcategory,
         long targetQuantity,
         List<InventoryScanner.ScannedStack> matchingStacks,
-        IntConsumer removeStack,
+        StackAdjuster adjustStack,
         Button button
     ) {
-        sellRowFromInventory(client, subcategory, targetQuantity, matchingStacks, removeStack, button, result -> { });
+        sellRowFromInventory(client, subcategory, targetQuantity, matchingStacks, adjustStack, button, result -> { });
     }
 
     /**
-     * Sells whole matching stacks, one request at a time, until the running
-     * total reaches {@code targetQuantity} or the matching stacks run out —
-     * "up to {@link #selectedQuantity}", per the brief, not "exactly", since
-     * {@link InventoryScanner#removeImportedStack} empties a whole slot and
-     * cannot leave a partial stack behind any more than {@link
-     * #sellFromInventory} can (see that method's own javadoc's "whole stack
-     * always sells" paragraph — the same physical constraint applies here,
-     * just against a target instead of unconditionally). Two whole 32-stacks
-     * summing to exactly a x64 request is the example the brief gives, and is
-     * the case this was written against; a single stack larger than what is
-     * still needed still sells in full rather than being split, the same
-     * "no partial stacks" rule.
+     * Sells matching stacks, one request at a time, until the running total
+     * reaches exactly {@code targetQuantity} or the matching stacks run out.
+     * Issue #58 fixed this from "up to {@link #selectedQuantity}" (per the
+     * original #57 brief) to exactly that quantity: the previous version
+     * could only ever sell and remove whole stacks, because {@link
+     * InventoryScanner#removeImportedStack} can only clear a whole slot, so
+     * selling x1 against a stack of 9 sold and removed all 9. {@link
+     * InventoryScanner#reduceImportedStack} closes that gap — see its own
+     * javadoc for the command grammar this now relies on — so the stack that
+     * reaches the target is now sold (and the vault charged) for only the
+     * amount still needed, with the remainder replaced in place rather than
+     * destroyed. Two whole 32-stacks summing to exactly a x64 request still
+     * works exactly as it did before this fix — see {@link
+     * #dispatchRowSellStack} for how the per-stack amount is computed, which
+     * is what makes both the old whole-stack-spanning case and the new
+     * partial-final-stack case fall out of the same arithmetic rather than
+     * needing separate paths.
      *
      * <p>The loop itself — {@link #dispatchRowSellStack} — reuses {@link
      * #dispatchInventorySellStack}'s shape (one {@link #sellDirectItem} call
-     * per stack on {@link #tradeExecutor}; remove only after a confirmed 200;
-     * a 400 skips the stack and moves on; anything else aborts; the next
-     * stack is dispatched only from inside the render-thread continuation
-     * that just reconciled the previous one) without re-deriving why that
-     * shape is safe — see that method's own javadoc for the sequencing and
-     * removal-safety reasoning, which is identical here. What differs is the
-     * stack list is pre-filtered to one native item id and the stop
-     * condition is a unit total against {@code targetQuantity}, not "drain
-     * the whole list".
+     * per stack on {@link #tradeExecutor}; adjust the stack only after a
+     * confirmed 200; a 400 skips the stack and moves on; anything else
+     * aborts; the next stack is dispatched only from inside the render-thread
+     * continuation that just reconciled the previous one) without
+     * re-deriving why that shape is safe — see that method's own javadoc for
+     * the sequencing and removal-safety reasoning, which is identical here.
+     * What differs is the stack list is pre-filtered to one native item id,
+     * the stop condition is a unit total against {@code targetQuantity} — not
+     * "drain the whole list" — and the per-stack amount sold is capped at
+     * what is still needed rather than always the whole stack.
      *
      * <p>Shares {@link #inFlight}/{@link #tradeButtons} with {@link
      * #dispatchTrade} under the row's ordinary {@code sell:<subcategory>}
@@ -1356,7 +1425,7 @@ public class ShopTab implements VaultTab {
         String subcategory,
         long targetQuantity,
         List<InventoryScanner.ScannedStack> matchingStacks,
-        IntConsumer removeStack,
+        StackAdjuster adjustStack,
         Button button,
         Consumer<RowSellResult> onComplete
     ) {
@@ -1376,22 +1445,45 @@ public class ShopTab implements VaultTab {
         }
         button.active = false;
         setStatus("Selling up to " + targetQuantity + " " + subcategory + " from inventory...", false);
-        dispatchRowSellStack(client, key, subcategory, matchingStacks, 0, targetQuantity, 0, removeStack, button, onComplete);
+        dispatchRowSellStack(client, key, subcategory, matchingStacks, 0, targetQuantity, 0, adjustStack, button, onComplete);
     }
 
     /**
-     * Sells {@code matchingStacks.get(index)} on {@link #tradeExecutor}, then
+     * Sells exactly as much of {@code matchingStacks.get(index)} as is still
+     * needed — {@code Math.min(stack.item().quantity(), targetQuantity -
+     * soldQuantity)}, issue #58's fix — on {@link #tradeExecutor}, then
      * reconciles on {@link #renderThreadExecutor} and — if neither stop
      * condition below has been met — dispatches {@code index + 1} from
      * inside that same continuation, exactly as {@link
      * #dispatchInventorySellStack} does; see that method's javadoc for why
-     * the loop has to stay sequential and why removal only happens on the
-     * render thread, neither of which is repeated here.
+     * the loop has to stay sequential and why the stack is only ever adjusted
+     * on the render thread, neither of which is repeated here.
      *
-     * <p>The one thing this checks that the bulk loop does not:
+     * <p>{@code amountToSell} is capped at the stack's own quantity, so a
+     * stack smaller than what is still needed still sells (and is removed)
+     * in full — the existing multi-stack-spanning behaviour is unchanged.
+     * When it is not capped — the stack covers the rest of the target —
+     * {@code amountToSell} is strictly less than {@code stack.item().quantity()}
+     * and the resulting {@code remainingQuantity} passed to {@code
+     * adjustStack} is positive, taking the reduce-in-place path rather than
+     * the whole-slot-clear one. The boundary case — the stack's quantity
+     * exactly equals what is still needed — lands {@code remainingQuantity}
+     * at exactly 0, which {@link #sellRowFromInventory(VaultScreen, String,
+     * Button)}'s {@link StackAdjuster} treats identically to "sold the whole
+     * stack": a plain {@link InventoryScanner#removeImportedStack} clear, not
+     * a reduce-to-zero, since {@code with <item> 0} is not legal grammar
+     * (the command's {@code count} argument is {@code integer(1, 99)} — see
+     * {@link InventoryScanner#reduceImportedStack}'s javadoc) and would be
+     * pointless even if it were.
+     *
+     * <p>The other thing this checks that the bulk loop does not:
      * {@code soldQuantity >= targetQuantity}, which ends the run as soon as
      * enough has been sold rather than only once the list itself is
-     * exhausted.
+     * exhausted. Because {@code amountToSell} is capped at exactly what is
+     * still needed, {@code soldQuantity} can only ever reach {@code
+     * targetQuantity} precisely, never overshoot it — unlike before this fix,
+     * when a whole stack larger than the remainder could carry the total
+     * past the target.
      */
     private void dispatchRowSellStack(
         VaultApiClient client,
@@ -1401,7 +1493,7 @@ public class ShopTab implements VaultTab {
         int index,
         long targetQuantity,
         long soldQuantity,
-        IntConsumer removeStack,
+        StackAdjuster adjustStack,
         Button button,
         Consumer<RowSellResult> onComplete
     ) {
@@ -1410,11 +1502,12 @@ public class ShopTab implements VaultTab {
             return;
         }
         InventoryScanner.ScannedStack stack = matchingStacks.get(index);
+        long amountToSell = Math.min(stack.item().quantity(), targetQuantity - soldQuantity);
         tradeExecutor.execute(() -> {
             boolean sold = false;
             String abortReason = null;
             try {
-                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
+                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
                 sold = true;
             } catch (VaultApiClient.VaultApiException e) {
                 if (e.statusCode != 400) {
@@ -1436,12 +1529,13 @@ public class ShopTab implements VaultTab {
             String finalAbortReason = abortReason;
             renderThreadExecutor.execute(() -> {
                 if (finalSold) {
-                    removeStack.accept(stack.slotIndex());
+                    long remainingQuantity = stack.item().quantity() - amountToSell;
+                    adjustStack.adjust(stack, remainingQuantity);
                     dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
-                        soldQuantity + stack.item().quantity(), removeStack, button, onComplete);
+                        soldQuantity + amountToSell, adjustStack, button, onComplete);
                 } else if (finalAbortReason == null) {
                     dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
-                        soldQuantity, removeStack, button, onComplete);
+                        soldQuantity, adjustStack, button, onComplete);
                 } else {
                     finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, finalAbortReason, onComplete);
                 }

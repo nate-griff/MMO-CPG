@@ -154,6 +154,233 @@ public class InventoryScanner {
     }
 
     /**
+     * Replaces the stack at {@code slotIndex} with a freshly built stack of
+     * {@code remainingQuantity} of the same item — same durability, same
+     * enchantments, a full component override — instead of clearing the slot
+     * outright. This is issue #58's fix for inventory-mode Sell ignoring the
+     * selected quantity: {@link #removeImportedStack} can only ever empty a
+     * whole slot, which is correct after a sale that took the entire stack
+     * but silently destroys the remainder, for free, after a sale that took
+     * only part of it (selling x1 against a stack of 9 must leave 8 behind,
+     * not remove all 9). Call this only when {@code remainingQuantity > 0};
+     * a sale that consumed the whole stack should still go through {@link
+     * #removeImportedStack}, the same whole-slot-clear path as before — see
+     * {@code ShopTab.StackAdjuster}'s only implementation for where that
+     * branch is made.
+     *
+     * <h2>Why one atomic command rather than sell-then-give-back</h2>
+     *
+     * <p>Issue #58's brief weighed two fixes: this one, or selling only the
+     * needed amount, clearing the whole slot the existing way, and then
+     * issuing a separate {@code /give} for the excess. This method won
+     * because it has the smaller failure window. {@link #removeImportedStack}
+     * already documents that a command sent through {@code
+     * LocalPlayer.connection.sendCommand} is fire-and-forget — this mod has
+     * no way to confirm the server actually applied it — and that risk is
+     * pre-existing and already accepted everywhere a command is the only way
+     * to touch the authoritative inventory. A single replace command does not
+     * add to that risk: either it lands and the slot holds exactly {@code
+     * remainingQuantity}, or it does not and the slot still holds the
+     * original, untouched stack (same "no silent local desync" property
+     * {@link #removeImportedStack}'s own javadoc describes for a permission
+     * failure) — there is no window in between where only half of the
+     * operation has happened, because there is only one operation. A
+     * sell-then-give-back split would instead have a real gap: a crash (or a
+     * lost connection) between the sell call and the give-back command would
+     * leave the vault paid and the excess never returned, with no way for
+     * this client-only mod to notice or recover. One command closes that gap
+     * entirely rather than narrowing it.
+     *
+     * <h2>The command's exact shape (verified against 26.2, not guessed)</h2>
+     *
+     * <p>{@code item replace entity <targets> <slot> with <item> [<count>]} —
+     * read directly out of {@code ItemCommands.class}'s decompiled bytecode
+     * (26.2's merged-deobf jar), not assumed from memory of older versions.
+     * The {@code entity} branch under {@code item replace} builds ({@code
+     * javap -v} on {@code register}'s bytecode): {@code literal("entity") ->
+     * argument("targets", EntityArgument.entities()) -> argument("slot",
+     * SlotArgument.slot()) -> literal("with") -> argument("item",
+     * ItemArgument.item(ctx))}, which by itself executes {@code
+     * lambda$register$6} (count defaults to the literal {@code 1}, via a bare
+     * {@code iconst_1} — no argument node read), with an optional {@code
+     * argument("count", IntegerArgumentType.integer(1, 99))} attached after
+     * it that executes {@code lambda$register$7} instead, reading the count
+     * argument via {@code IntegerArgumentType.getInteger}. Both lambdas end
+     * the same way: {@code ItemInput.createItemStack(count)} then {@code
+     * setEntityItem(source, targets, slot, stack)}. {@code
+     * ItemInput.createItemStack} (also read from its own decompiled
+     * bytecode) builds a brand-new {@code new ItemStack(item, count,
+     * components)} — a full replacement, components included, not a merge —
+     * and throws {@code ERROR_STACK_TOO_BIG} if {@code count} exceeds the
+     * item's max stack size. That can never happen here: {@code
+     * remainingQuantity} is always less than the original stack's own
+     * (already-legal) count, by construction — see {@code
+     * ShopTab.dispatchRowSellStack}.
+     *
+     * <p>{@code <item>} is the exact same {@code ItemArgument}/{@code
+     * ItemInput} grammar {@code CheckoutTab.buildGiveCommand} already
+     * verified against 26.2 for {@code /give} — see that method's class
+     * javadoc ("The command's exact shape") for the bracketed-component
+     * syntax, the {@code minecraft:damage} absolute-integer-taken semantics
+     * and the {@code minecraft:enchantments} bare id-to-level map with no
+     * {@code levels} wrapper. Not re-derived here; {@link #itemArgument}
+     * below reuses exactly that grammar, just fed from a different source of
+     * truth than {@code buildGiveCommand}'s — see its own javadoc for why.
+     *
+     * @param item the scanned stack's own item data — {@link
+     *             ScannedStack#item()} — read directly off the live {@link
+     *             ItemStack} by {@link #toImportItem}, not reconstructed from
+     *             anything the vault sent back
+     * @param remainingQuantity must be at least 1; the {@code with <item>
+     *                          <count>} grammar's {@code count} argument is
+     *                          registered {@code integer(1, 99)}, so 0 would
+     *                          fail the whole command's parse rather than
+     *                          leaving an empty stack — call {@link
+     *                          #removeImportedStack} instead for that case
+     * @param useNamespacedCommands see {@link dev.nategriff.mmocpg.VaultConfig#load}
+     *                              — {@code false} on vanilla, {@code true} only
+     *                              for a Bukkit-family server with a plugin
+     *                              shadowing {@code /item}
+     */
+    public static void reduceImportedStack(
+        LocalPlayer player,
+        int slotIndex,
+        VaultApiClient.ImportItem item,
+        long remainingQuantity,
+        boolean useNamespacedCommands
+    ) {
+        player.connection.sendCommand(buildReduceCommand(slotIndex, item, remainingQuantity, useNamespacedCommands));
+    }
+
+    /**
+     * Builds {@link #reduceImportedStack}'s command string without sending it,
+     * so its exact grammar is testable the same way {@link #buildRemoveCommand}
+     * and {@code CheckoutTab.buildGiveCommand} are.
+     */
+    static String buildReduceCommand(
+        int slotIndex,
+        VaultApiClient.ImportItem item,
+        long remainingQuantity,
+        boolean useNamespacedCommands
+    ) {
+        String itemCommandName = useNamespacedCommands ? "minecraft:item" : "item";
+        return itemCommandName + " replace entity @s " + commandSlotName(slotIndex)
+            + " with " + itemArgument(item) + " " + remainingQuantity;
+    }
+
+    /**
+     * Builds the bracketed {@code <item>} argument — native id plus any
+     * component overrides — for {@link #buildReduceCommand}. Structurally
+     * this is {@code CheckoutTab.buildGiveCommand}'s item-argument
+     * construction ({@code nativeItemId} plus {@link #damageOverride} and
+     * {@link #enchantmentsOverride} joined in brackets), not reinvented here,
+     * but it is a deliberate sibling rather than a call into that method's
+     * own {@code damageOverride}/{@code enchantmentsOverride} helpers — see
+     * each of those methods' own javadoc for why the input shape genuinely
+     * differs enough that sharing code would mean bolting a fraction-based,
+     * registry-validating API onto data that is neither.
+     */
+    private static String itemArgument(VaultApiClient.ImportItem item) {
+        List<String> overrides = new ArrayList<>();
+        String damage = damageOverride(item);
+        if (damage != null) {
+            overrides.add(damage);
+        }
+        String enchantments = enchantmentsOverride(item);
+        if (enchantments != null) {
+            overrides.add(enchantments);
+        }
+        StringBuilder itemArgument = new StringBuilder(item.nativeItemId());
+        if (!overrides.isEmpty()) {
+            itemArgument.append('[').append(String.join(",", overrides)).append(']');
+        }
+        return itemArgument.toString();
+    }
+
+    /**
+     * {@code minecraft:damage}'s absolute-damage-taken value, computed
+     * directly from {@link VaultApiClient.ImportItem#currentDurability()} and
+     * {@link VaultApiClient.ImportItem#maxDurability()}.
+     *
+     * <p>Deliberately not {@code CheckoutTab.damageOverride}, and not merely
+     * for visibility reasons: that method exists to convert the vault's wire
+     * format — a {@code durabilityFraction}, because a checkout session only
+     * ever stores a fraction — into the component's absolute integer, and its
+     * {@code Math.round(fraction * maxDamage)} step is a deliberate,
+     * necessary lossy conversion for data that only ever existed as a
+     * fraction. {@link VaultApiClient.ImportItem} was never a fraction: {@link
+     * #toImportItem} reads {@code currentDurability} and {@code
+     * maxDurability} as exact integers straight off the live {@link
+     * ItemStack} moments before this runs. Routing that exact data through a
+     * fraction and back would introduce a rounding step that does not need to
+     * exist, for a value this method can instead compute exactly with a
+     * single subtraction. Both methods still agree on what the component
+     * wants — a clamped, non-negative "damage taken" integer, matching {@code
+     * DataComponents}'s {@code NON_NEGATIVE_INT} codec — CheckoutTab's own
+     * javadoc verifies that codec against 26.2 and it is not re-verified
+     * here.
+     */
+    static String damageOverride(VaultApiClient.ImportItem item) {
+        Long currentDurability = item.currentDurability();
+        Long maxDurability = item.maxDurability();
+        if (currentDurability == null || maxDurability == null || maxDurability <= 0) {
+            return null;
+        }
+        long damage = maxDurability - currentDurability;
+        damage = Math.max(0, Math.min(maxDurability, damage));
+        return "minecraft:damage=" + damage;
+    }
+
+    /**
+     * {@code minecraft:enchantments}'s bare id-to-level map, built from
+     * {@link VaultApiClient.ImportItem#enchantments()}.
+     *
+     * <p>Deliberately not {@code CheckoutTab.enchantmentsOverride}: that
+     * method parses {@code enchant:<id>:<level>} tag strings — the vault's
+     * wire format for a session item's enchantments — and, because those
+     * strings arrived over the network from a vault that could be behind a
+     * different game version, validates each id against a live {@code
+     * Registry<Enchantment>} before trusting it, dropping anything this game
+     * does not actually have. {@link VaultApiClient.EnchantmentReport} never
+     * goes through that wire hop: {@link #toImportItem} builds it directly
+     * from {@link net.minecraft.world.item.enchantment.EnchantmentHelper}
+     * reading the live stack this instant, so every entry already names a
+     * real, currently-registered enchantment on this exact game — there is
+     * nothing to validate, and no registry needs threading in here the way
+     * {@code CheckoutTab.claim} threads one into {@code enchantmentsOverride}.
+     * The one thing still worth guarding, defensively, is {@code level}: the
+     * component's codec is {@code Codec.intRange(1, 255)}
+     * ({@link ItemDisplay#MIN_ENCHANT_LEVEL}/{@link
+     * ItemDisplay#MAX_ENCHANT_LEVEL}, the same constants {@code
+     * CheckoutTab.enchantmentsOverride} checks against), and one bad entry
+     * would fail the whole component — and with it the whole command —
+     * rather than costing just that one enchantment.
+     */
+    static String enchantmentsOverride(VaultApiClient.ImportItem item) {
+        List<VaultApiClient.EnchantmentReport> reports = item.enchantments();
+        if (reports == null || reports.isEmpty()) {
+            return null;
+        }
+        List<String> entries = new ArrayList<>();
+        for (VaultApiClient.EnchantmentReport report : reports) {
+            if (report.id() == null || report.id().isEmpty()) {
+                continue;
+            }
+            long level = report.level();
+            if (level < ItemDisplay.MIN_ENCHANT_LEVEL || level > ItemDisplay.MAX_ENCHANT_LEVEL) {
+                continue;
+            }
+            // Bare path stored by toImportItem defaults to the minecraft
+            // namespace on the way back in — see that method's own comment.
+            entries.add("\"minecraft:" + report.id() + "\":" + level);
+        }
+        if (entries.isEmpty()) {
+            return null;
+        }
+        return "minecraft:enchantments={" + String.join(",", entries) + "}";
+    }
+
+    /**
      * Translates a raw {@link Inventory} slot index (0-42) into the slot name the
      * {@code /item} command's slot argument expects.
      *

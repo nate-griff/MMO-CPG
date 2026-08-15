@@ -659,6 +659,29 @@ class ShopTabTest {
         }
     }
 
+    /**
+     * Collects how {@link ShopTab#dispatchRowSellStack} adjusted each stack it
+     * sold from, in order — the row-scoped counterpart of {@link
+     * RemovedSlots}, distinguishing a full clear from issue #58's new
+     * reduce-in-place path the way production's real {@link
+     * ShopTab.StackAdjuster} (built in {@code ShopTab#sellRowFromInventory(VaultScreen,
+     * String, Button)}) does: {@code remainingQuantity <= 0} means the slot
+     * was emptied, a positive value means it was left holding that many.
+     */
+    private static final class RowSellAdjustments implements ShopTab.StackAdjuster {
+        private final List<Integer> slots = new ArrayList<>();
+        private final List<Long> remainingQuantities = new ArrayList<>();
+        /** The exact {@link InventoryScanner.ScannedStack} handed to each call, so a test can inspect its item data. */
+        private final List<InventoryScanner.ScannedStack> stacks = new ArrayList<>();
+
+        @Override
+        public void adjust(InventoryScanner.ScannedStack stack, long remainingQuantity) {
+            slots.add(stack.slotIndex());
+            remainingQuantities.add(remainingQuantity);
+            stacks.add(stack);
+        }
+    }
+
     private static Button inventorySellButton() {
         return Button.builder(Component.literal("Sell inventory"), b -> {}).bounds(0, 0, 140, 16).build();
     }
@@ -1147,10 +1170,10 @@ class ShopTabTest {
 
     private ShopTab.RowSellResult sellRowFromInventoryToCompletion(
         String subcategory, long targetQuantity, List<InventoryScanner.ScannedStack> matching,
-        IntConsumer removeStack, Button button
+        ShopTab.StackAdjuster adjustStack, Button button
     ) {
         AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
-        tab.sellRowFromInventory(client, subcategory, targetQuantity, matching, removeStack, button, result::set);
+        tab.sellRowFromInventory(client, subcategory, targetQuantity, matching, adjustStack, button, result::set);
         drainInventorySell();
         return result.get();
     }
@@ -1164,39 +1187,45 @@ class ShopTabTest {
     @Test
     void sellingARowFromInventoryReturnsBeforeTheVaultIsCalled() {
         AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
         Button button = tradeButton();
 
-        tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+        tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)), adjusted, button, r -> { });
 
         assertEquals(0, hits.get(), "the vault must not be called on the render thread");
         assertFalse(button.active, "the row must be disabled for the duration of the request");
         assertEquals("Selling up to 1 Coal from inventory...", tab.statusMessage());
         assertEquals(1, background.pendingCount());
         assertEquals(0, renderThread.pendingCount());
-        assertTrue(removed.slots.isEmpty(), "nothing may be removed before the vault confirms it");
+        assertTrue(adjusted.slots.isEmpty(), "nothing may be adjusted before the vault confirms it");
     }
 
     /**
      * "Selling a row in Inventory mode against an item only in the player's
      * inventory (never imported) succeeds and removes the right quantity
      * from the right stack(s)" -- the brief's own done criterion, and its own
-     * worked example: x64 spanning exactly two 32-stacks.
+     * worked example: x64 spanning exactly two 32-stacks. Both stacks are
+     * consumed in full, so both land on the whole-slot-clear path
+     * ({@code remainingQuantity == 0}), not issue #58's new reduce path --
+     * that is exactly what this test is for: confirming the fix did not
+     * regress the case #57 already got right.
      */
     @Test
     void sellingAcrossTwoStacksReachesAnExactTarget() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
             stack(0, COAL_ITEM, 32),
             stack(1, COAL_ITEM, 32)
-        ), removed, tradeButton());
+        ), adjusted, tradeButton());
 
         assertEquals(64, result.soldQuantity());
         assertTrue(result.reachedTarget());
         assertEquals(null, result.abortReason());
-        assertEquals(List.of(0, 1), removed.slots, "both stacks must have been removed");
+        assertEquals(List.of(0, 1), adjusted.slots, "both stacks must have been adjusted");
+        assertEquals(List.of(0L, 0L), adjusted.remainingQuantities,
+            "both stacks were consumed in full, so both must take the whole-slot-clear path");
         assertEquals("Sold 64 Coal from your inventory.", tab.statusMessage());
         assertFalse(tab.statusIsError());
     }
@@ -1208,39 +1237,147 @@ class ShopTabTest {
     @Test
     void theLoopStopsOnceTheTargetIsReachedRatherThanSellingEveryMatchingStack() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
             stack(0, COAL_ITEM, 32),
             stack(1, COAL_ITEM, 32),
             stack(2, COAL_ITEM, 32)
-        ), removed, tradeButton());
+        ), adjusted, tradeButton());
 
         assertEquals(64, result.soldQuantity());
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(0, 1), removed.slots, "the third stack must never be touched once the target is met");
+        assertEquals(List.of(0, 1), adjusted.slots, "the third stack must never be touched once the target is met");
         assertEquals(2, sellDirectRequests.size(), "the third stack must never even be offered to the vault");
+    }
+
+    /**
+     * The reported bug, fixed: selling x1 against a stack of 9 must sell (and
+     * ask the vault to charge for) exactly 1, and leave exactly 8 behind in
+     * the same slot rather than removing all 9. Before issue #58 this test
+     * would have seen the stack fully removed, since {@code
+     * removeImportedStack} was the only tool available.
+     */
+    @Test
+    void sellingASingleUnitFromALargerStackLeavesTheCorrectRemainder() {
+        AtomicReference<String> sellDirectBody = acceptCapturingBody(SELL_DIRECT_PATH);
+        RowSellAdjustments adjusted = new RowSellAdjustments();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
+            COAL, 1L, List.of(stack(0, COAL_ITEM, 9)), adjusted, tradeButton());
+
+        assertEquals(1, result.soldQuantity(), "exactly the selected quantity must be sold, not the whole stack");
+        assertTrue(result.reachedTarget());
+        assertEquals(List.of(0), adjusted.slots);
+        assertEquals(List.of(8L), adjusted.remainingQuantities,
+            "8 of the original 9 must remain -- issue #58's reduce-in-place path, not a full clear");
+        assertTrue(sellDirectBody.get().contains("\"quantity\":1"),
+            "the vault must only be charged for the 1 unit actually needed, not the whole stack: "
+                + sellDirectBody.get());
+    }
+
+    /**
+     * The reported bug's durability/enchantment half: a partial sale must
+     * still leave the correct remainder carrying the original stack's own
+     * item data, not a freshly reset one -- {@link ShopTab.StackAdjuster}
+     * hands the adjuster the original {@link InventoryScanner.ScannedStack},
+     * not just a slot index, precisely so the durability and enchantments
+     * needed to rebuild the reduced stack ({@code
+     * InventoryScanner#reduceImportedStack}) are still available.
+     */
+    @Test
+    void aPartialSaleOfADamagedEnchantedItemPreservesItsDataForTheRemainder() {
+        sellDirectServerPricingOnly(SWORD_ITEM);
+        InventoryScanner.ScannedStack original = new InventoryScanner.ScannedStack(0,
+            new VaultApiClient.ImportItem(SWORD_ITEM, 3, 800L, 1561L,
+                List.of(new VaultApiClient.EnchantmentReport("sharpness", 5))));
+        RowSellAdjustments adjusted = new RowSellAdjustments();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
+            "Sword", 1L, List.of(original), adjusted, tradeButton());
+
+        assertEquals(1, result.soldQuantity());
+        assertEquals(List.of(2L), adjusted.remainingQuantities);
+        InventoryScanner.ScannedStack adjustedStack = adjusted.stacks.get(0);
+        assertEquals(800L, adjustedStack.item().currentDurability(),
+            "the reduced stack must be rebuilt from the original's own durability");
+        assertEquals(1561L, adjustedStack.item().maxDurability());
+        assertEquals(List.of(new VaultApiClient.EnchantmentReport("sharpness", 5)), adjustedStack.item().enchantments());
+    }
+
+    /**
+     * The boundary case the brief calls out explicitly: when the target
+     * exactly equals a stack's own count, there is no remainder to leave
+     * behind, and the existing whole-slot-clear path must still apply --
+     * not an unnecessary reduce-to-zero, which is not even legal grammar
+     * (see {@code InventoryScanner#reduceImportedStack}'s javadoc: the
+     * command's {@code count} argument is {@code integer(1, 99)}).
+     */
+    @Test
+    void targetExactlyEqualsAStacksCountUsesTheWholeSlotClearPathNotAZeroRemainderReduce() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RowSellAdjustments adjusted = new RowSellAdjustments();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
+            COAL, 9L, List.of(stack(0, COAL_ITEM, 9)), adjusted, tradeButton());
+
+        assertEquals(9, result.soldQuantity());
+        assertTrue(result.reachedTarget());
+        assertEquals(List.of(0L), adjusted.remainingQuantities,
+            "the stack was consumed exactly, so remainingQuantity must be 0 -- the whole-slot-clear signal");
+    }
+
+    /**
+     * Exact quantity spanning multiple stacks where the final stack needed is
+     * only partially consumed: the first stack (5) is sold and cleared in
+     * full, same as #57's original multi-stack case, and the second stack
+     * (9) is only partly sold (3 of it) to reach the x8 target, leaving 6
+     * behind rather than being drained or skipped. This is the combined case
+     * -- spanning stacks <em>and</em> leaving a partial remainder -- that
+     * exercises both the pre-#58 logic and the #58 fix together.
+     */
+    @Test
+    void sellingAcrossMultipleStacksLeavesAPartialRemainderOnTheFinalStackNeeded() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        RowSellAdjustments adjusted = new RowSellAdjustments();
+
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 8L, List.of(
+            stack(0, COAL_ITEM, 5),
+            stack(1, COAL_ITEM, 9)
+        ), adjusted, tradeButton());
+
+        assertEquals(8, result.soldQuantity());
+        assertTrue(result.reachedTarget());
+        assertEquals(List.of(0, 1), adjusted.slots);
+        assertEquals(List.of(0L, 6L), adjusted.remainingQuantities,
+            "the first stack must be fully cleared and the second left with 9 - 3 = 6");
+        assertEquals(2, sellDirectRequests.size());
+        assertTrue(sellDirectRequests.get(0).contains("\"quantity\":5"), sellDirectRequests.get(0));
+        assertTrue(sellDirectRequests.get(1).contains("\"quantity\":3"),
+            "only the 3 still needed may be sold from the second stack: " + sellDirectRequests.get(1));
     }
 
     /**
      * Fewer matching stacks than the requested quantity: the run sells
      * everything it can find and says so plainly, rather than treating a
-     * merely-short sale as a failure. {@link InventoryScanner#removeImportedStack}
-     * cannot split a stack, so "up to N" can only ever be approached from
-     * below in whole-stack steps.
+     * merely-short sale as a failure. The single available stack is smaller
+     * than what is still needed, so it is sold and removed whole -- the
+     * short-sale case is orthogonal to issue #58's reduce-in-place fix, which
+     * only ever applies to the stack that reaches the target.
      */
     @Test
     void sellingWithFewerMatchingStacksThanRequestedSellsWhatItCanFind() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L,
-            List.of(stack(0, COAL_ITEM, 20)), removed, tradeButton());
+            List.of(stack(0, COAL_ITEM, 20)), adjusted, tradeButton());
 
         assertEquals(20, result.soldQuantity());
         assertFalse(result.reachedTarget());
         assertEquals(null, result.abortReason(), "running out of matching stacks is not an abort");
-        assertEquals(List.of(0), removed.slots);
+        assertEquals(List.of(0), adjusted.slots);
+        assertEquals(List.of(0L), adjusted.remainingQuantities, "the whole (insufficient) stack must still be cleared");
         assertFalse(tab.statusIsError(), "a short sale is not an error, just a smaller one");
         assertEquals("Sold 20 of 64 Coal from your inventory (that's all you had).", tab.statusMessage());
     }
@@ -1256,7 +1393,8 @@ class ShopTabTest {
         AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
         Button button = tradeButton();
 
-        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 16L, List.of(), new RemovedSlots(), button);
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
+            COAL, 16L, List.of(), new RowSellAdjustments(), button);
 
         assertEquals(0, hits.get(), "an empty match list must never reach the vault");
         assertEquals(0, result.soldQuantity());
@@ -1270,34 +1408,34 @@ class ShopTabTest {
     @Test
     void aRefusedStackIsSkippedInARowSellRun() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L, List.of(
             stack(0, SWORD_ITEM, 1),
             stack(1, COAL_ITEM, 5)
-        ), removed, tradeButton());
+        ), adjusted, tradeButton());
 
         assertEquals(5, result.soldQuantity());
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(1), removed.slots, "the refused stack must not be removed");
+        assertEquals(List.of(1), adjusted.slots, "the refused stack must not be adjusted");
     }
 
     /** Mirrors {@code aServerErrorAbortsTheRestOfTheRun}'s abort rule for the row-scoped loop. */
     @Test
     void aServerErrorAbortsARowSellRunPartway() {
         sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
-        RemovedSlots removed = new RemovedSlots();
+        RowSellAdjustments adjusted = new RowSellAdjustments();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 999L, List.of(
             stack(0, COAL_ITEM, 5),
             stack(1, SWORD_ITEM, 1),
             stack(2, COAL_ITEM, 5)
-        ), removed, tradeButton());
+        ), adjusted, tradeButton());
 
         assertEquals(5, result.soldQuantity());
         assertFalse(result.reachedTarget());
         assertNotEquals(null, result.abortReason());
-        assertEquals(List.of(0), removed.slots, "the run must stop at the failure, not carry on to slot 2");
+        assertEquals(List.of(0), adjusted.slots, "the run must stop at the failure, not carry on to slot 2");
         assertTrue(tab.statusIsError());
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
@@ -1321,7 +1459,7 @@ class ShopTabTest {
         assertFalse(vaultButton.active);
 
         tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)),
-            new RemovedSlots(), inventoryButton, r -> { });
+            new RowSellAdjustments(), inventoryButton, r -> { });
 
         assertEquals(1, background.pendingCount(),
             "an Inventory-mode sell must not dispatch while a Vault-mode sell on the same row is outstanding");
@@ -1349,7 +1487,7 @@ class ShopTabTest {
         assertTrue(vaultButton.active, "the vault-mode sell must have fully reconciled first");
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L,
-            List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), tradeButton());
+            List.of(stack(0, COAL_ITEM, 5)), new RowSellAdjustments(), tradeButton());
 
         assertEquals(5, result.soldQuantity());
     }
