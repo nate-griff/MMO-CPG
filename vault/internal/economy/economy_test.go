@@ -107,3 +107,85 @@ func TestHasCapacity(t *testing.T) {
 		}
 	}
 }
+
+// TestSafeMultiplyReturnsProductForNormalValues pins the ordinary case: a
+// realistic shop price times a realistic quantity must round-trip exactly
+// with ok=true, the same as plain a*b would -- SafeMultiply must not be
+// overly conservative and reject values that never come close to overflowing.
+func TestSafeMultiplyReturnsProductForNormalValues(t *testing.T) {
+	cases := []struct{ a, b, want int64 }{
+		{a: 7, b: 5, want: 35},
+		{a: 0, b: 1_000_000_000_000, want: 0},
+		{a: 1_000_000_000_000, b: 0, want: 0},
+		{a: -3, b: 4, want: -12},
+	}
+	for _, c := range cases {
+		got, ok := SafeMultiply(c.a, c.b)
+		if !ok {
+			t.Errorf("SafeMultiply(%d, %d) reported overflow, want ok=true", c.a, c.b)
+		}
+		if got != c.want {
+			t.Errorf("SafeMultiply(%d, %d) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// TestSafeMultiplyDetectsOverflow reproduces issue #61's exact repro values
+// (Coal's buy_price of 7 against the overflowing quantity the report used)
+// to confirm the multiplication that used to wrap to a negative "cost" is
+// now caught instead.
+func TestSafeMultiplyDetectsOverflow(t *testing.T) {
+	cases := []struct{ a, b int64 }{
+		{a: 7, b: 1_400_000_000_000_000_000},
+		{a: math.MaxInt64, b: 2},
+		{a: math.MinInt64, b: -1},
+		// The operand order Go's own division semantics make blind to a naive
+		// "divide back and compare" check: MinInt64 / -1 is defined to wrap
+		// back to MinInt64 rather than overflow again, so with a=-1 this pair
+		// silently round-tripped as "ok" before mulOverflows64 special-cased
+		// it explicitly.
+		{a: -1, b: math.MinInt64},
+	}
+	for _, c := range cases {
+		got, ok := SafeMultiply(c.a, c.b)
+		if ok {
+			t.Errorf("SafeMultiply(%d, %d) = %d, ok=true; want overflow detected", c.a, c.b, got)
+		}
+	}
+}
+
+// TestSafeAddReturnsSumForNormalValues mirrors
+// TestSafeMultiplyReturnsProductForNormalValues for addition.
+func TestSafeAddReturnsSumForNormalValues(t *testing.T) {
+	cases := []struct{ a, b, want int64 }{
+		{a: 10, b: 6, want: 16},
+		{a: 0, b: 0, want: 0},
+		{a: -5, b: 3, want: -2},
+	}
+	for _, c := range cases {
+		got, ok := SafeAdd(c.a, c.b)
+		if !ok {
+			t.Errorf("SafeAdd(%d, %d) reported overflow, want ok=true", c.a, c.b)
+		}
+		if got != c.want {
+			t.Errorf("SafeAdd(%d, %d) = %d, want %d", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// TestSafeAddDetectsOverflow covers issue #64's stacking-add overflow: two
+// large stack quantities that would sum past math.MaxInt64 must be reported
+// as an overflow, not silently wrapped to a negative stored quantity.
+func TestSafeAddDetectsOverflow(t *testing.T) {
+	cases := []struct{ a, b int64 }{
+		{a: math.MaxInt64, b: 1},
+		{a: math.MaxInt64 - 1, b: 2},
+		{a: math.MinInt64, b: -1},
+	}
+	for _, c := range cases {
+		got, ok := SafeAdd(c.a, c.b)
+		if ok {
+			t.Errorf("SafeAdd(%d, %d) = %d, ok=true; want overflow detected", c.a, c.b, got)
+		}
+	}
+}

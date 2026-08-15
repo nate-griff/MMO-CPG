@@ -64,6 +64,17 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "unsupported item"})
 			continue
 		}
+		// Issue #64: a per-item quantity above economy.MaxTradeQuantity
+		// degrades the same way an over-capacity vault does -- this item is
+		// refused into the rejected list, the batch keeps going. No
+		// transaction is opened for it, so it can never reach the stacking
+		// add below. Checked here, before importOne, rather than inside it:
+		// this check needs no DB access, so there's no reason to pay for a
+		// transaction on an item that's rejected outright.
+		if item.Quantity > economy.MaxTradeQuantity {
+			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "quantity too large"})
+			continue
+		}
 
 		canonicalItem, rejection, err := h.importOne(ctx, playerID, req.GameID, item, mapping)
 		if err != nil {
@@ -156,8 +167,20 @@ func (h *ItemsImportHandler) importOne(
 		})
 		switch {
 		case err == nil:
+			// Defensive backstop for issue #64: the per-item MaxTradeQuantity
+			// ceiling above should make this unreachable in practice (it
+			// would take on the order of 2^63 imports of a maxed-out
+			// quantity each to overflow from here), so a checked-add
+			// overflow is treated as a genuine invariant violation -- logged
+			// and 500'd via the returned error -- rather than a normal
+			// rejection, and rather than the silent wrap to a negative
+			// stored quantity that #64 originally reported.
+			newQuantity, ok := economy.SafeAdd(existing.Quantity, quantity)
+			if !ok {
+				return models.CanonicalItem{}, nil, fmt.Errorf("stacking import onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, quantity)
+			}
 			updated, err := txQueries.UpdateCanonicalItemQuantity(ctx, db.UpdateCanonicalItemQuantityParams{
-				ID: existing.ID, Quantity: existing.Quantity + quantity,
+				ID: existing.ID, Quantity: newQuantity,
 			})
 			if err != nil {
 				return models.CanonicalItem{}, nil, fmt.Errorf("failed to stack imported item: %w", err)

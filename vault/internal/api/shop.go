@@ -193,7 +193,7 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
 	var req sellDirectRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 || req.Quantity > economy.MaxTradeQuantity {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -223,7 +223,15 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payout := listing.SellPrice * req.Quantity
+	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace
+	// lets SellPrice be set arbitrarily high with no upper bound of its own, so
+	// this handler must not trust that a bounded quantity times an unbounded
+	// price stays within int64 (issue #62).
+	payout, ok := economy.SafeMultiply(listing.SellPrice, req.Quantity)
+	if !ok {
+		http.Error(w, "sale payout is too large", http.StatusBadRequest)
+		return
+	}
 	newWallet, err := txQueries.CreditWallet(r.Context(), db.CreditWalletParams{Amount: payout, PlayerID: playerID})
 	if err != nil {
 		http.Error(w, "failed to credit wallet", http.StatusInternalServerError)
@@ -267,7 +275,7 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 || req.Quantity > economy.MaxTradeQuantity {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -285,7 +293,17 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "item not buyable", http.StatusBadRequest)
 		return
 	}
-	cost := listing.BuyPrice * req.Quantity
+	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace
+	// lets BuyPrice be set arbitrarily high with no upper bound of its own, so
+	// this handler must not trust that a bounded quantity times an unbounded
+	// price stays within int64 (issue #61 -- the overflowing multiplication
+	// used to wrap to a negative cost, which then made DebitWallet credit the
+	// wallet instead of debiting it).
+	cost, ok := economy.SafeMultiply(listing.BuyPrice, req.Quantity)
+	if !ok {
+		http.Error(w, "purchase cost is too large", http.StatusBadRequest)
+		return
+	}
 	wallet, err := txQueries.GetWalletByPlayerID(r.Context(), playerID)
 	if err != nil {
 		http.Error(w, "failed to load wallet", http.StatusInternalServerError)

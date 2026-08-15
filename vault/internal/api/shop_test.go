@@ -11,6 +11,7 @@ import (
 	"github.com/alexedwards/scs/v2"
 	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
+	"github.com/nate-griff/MMO-CPG/vault/internal/economy"
 )
 
 func TestShopListReturnsSeededListings(t *testing.T) {
@@ -258,6 +259,85 @@ func TestBuyDoesNotStackOntoImportedItemOfSameSubcategory(t *testing.T) {
 	}
 }
 
+// TestBuyRejectsOverflowingQuantityAndLeavesWalletUnchanged is issue #61's
+// regression test: listing.BuyPrice * req.Quantity used to overflow int64 to
+// a negative cost, which passed the wallet.Balance < cost check trivially
+// and was then handed to DebitWallet, whose balance = balance - amount
+// arithmetic turns a negative amount into a credit. This asserts on the
+// wallet balance itself -- not just the status code -- because a handler
+// that returned 400 for the wrong reason (or one that silently clamped the
+// quantity and still moved money) would pass a status-code-only check.
+func TestBuyRejectsOverflowingQuantityAndLeavesWalletUnchanged(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 0 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	before := walletBalance(t, queries, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": 1400000000000000000})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code < 400 || rec.Code >= 500 {
+		t.Fatalf("expected a 4xx rejection for an overflowing quantity, got %d: %s", rec.Code, rec.Body.String())
+	}
+	after := walletBalance(t, queries, player.ID)
+	if after != before {
+		t.Fatalf("a rejected overflowing buy must not touch the wallet, balance went from %d to %d", before, after)
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("a rejected overflowing buy must not mint anything, got %d item(s)", len(items))
+	}
+}
+
+// TestBuyAtMaxTradeQuantitySucceeds is the boundary half of #61's fix: the
+// ceiling must reject an absurd quantity without breaking a legitimate
+// large-but-reasonable purchase at the ceiling itself (e.g. buying many full
+// stacks at once).
+func TestBuyAtMaxTradeQuantitySucceeds(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	// Coal buy_price is 7 (Task 1 seed); at the ceiling that's a cost of
+	// 70,000, nowhere near int64 overflow, so a wallet this size covers it.
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": economy.MaxTradeQuantity})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected a quantity at the ceiling to succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("GetWalletByPlayerID: %v", err)
+	}
+	if wallet.Balance != 1000000-7*economy.MaxTradeQuantity {
+		t.Errorf("expected balance %d, got %d", 1000000-7*economy.MaxTradeQuantity, wallet.Balance)
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 || items[0].Quantity != economy.MaxTradeQuantity {
+		t.Fatalf("expected 1 Coal item at quantity %d, got %+v", economy.MaxTradeQuantity, items)
+	}
+}
+
 // TestBuyThenClaimBackResolvesNativeItemID is the brief's explicitly-required
 // claim-back check: a shop-bought item is minted with Tier: 1, an unset
 // (NULL) Material, and OriginItemID "shop:"+subcategory — none of which are a
@@ -473,6 +553,46 @@ func TestSellDirectRejectsMappedItemWithNoShopListing(t *testing.T) {
 	}
 	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
 		t.Errorf("a rejected sale must not mint anything, found %d row(s)", got)
+	}
+}
+
+// TestSellDirectRejectsOverflowingQuantityAndLeavesWalletUnchanged is issue
+// #62's regression test: SellDirect has no upper bound on req.Quantity and
+// its payout := listing.SellPrice * req.Quantity can overflow int64 the same
+// way Buy's cost can, minting currency out of an absurd sell. Asserts on the
+// wallet balance itself, mirroring
+// TestBuyRejectsOverflowingQuantityAndLeavesWalletUnchanged.
+func TestSellDirectRejectsOverflowingQuantityAndLeavesWalletUnchanged(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	before := walletBalance(t, queries, player.ID)
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:netherite_scrap", "quantity": 1000000000000})
+	if rec.Code < 400 || rec.Code >= 500 {
+		t.Fatalf("expected a 4xx rejection for an overflowing quantity, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	after := walletBalance(t, queries, player.ID)
+	if after != before {
+		t.Fatalf("a rejected overflowing sell-direct must not touch the wallet, balance went from %d to %d", before, after)
+	}
+}
+
+// TestSellDirectAtMaxTradeQuantitySucceeds is the boundary half of #62's
+// fix: a legitimate large sale at the ceiling must still go through.
+func TestSellDirectAtMaxTradeQuantitySucceeds(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:coal", "quantity": economy.MaxTradeQuantity})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected a quantity at the ceiling to succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	want := 3 * economy.MaxTradeQuantity // Coal sell_price 3 (Task 1 seed)
+	if got := walletBalance(t, queries, player.ID); got != want {
+		t.Errorf("expected balance %d, got %d", want, got)
 	}
 }
 
