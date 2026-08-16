@@ -88,9 +88,26 @@ jobs:
             gh release upload "$TAG" "$jar"
           done
 
+  # Reuses ci-vault.yml's `vault` job (go build/vet/test, after building and
+  # embedding the dashboard) so docker-image can't publish an image whose
+  # vault code never passed its own test suite. See ci-vault.yml's
+  # `workflow_call:` trigger.
+  vault-tests:
+    name: Vault tests
+    needs: version-guard
+    uses: ./.github/workflows/ci-vault.yml
+
+  # Reuses ci-dashboard.yml's `dashboard` job (npm test) so docker-image
+  # can't publish an image whose dashboard code never passed its own test
+  # suite. See ci-dashboard.yml's `workflow_call:` trigger.
+  dashboard-tests:
+    name: Dashboard tests
+    needs: version-guard
+    uses: ./.github/workflows/ci-dashboard.yml
+
   docker-image:
     name: Build and publish vault Docker image
-    needs: version-guard
+    needs: [version-guard, vault-tests, dashboard-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -11,6 +11,11 @@ on:
     paths:
       - "dashboard/**"
       - ".github/workflows/ci-dashboard.yml"
+  # Lets release.yml call this job as a reusable workflow so the release
+  # pipeline gates on the exact same dashboard test steps as ordinary PRs,
+  # without duplicating them. Path filters above only apply to the
+  # push/pull_request triggers, so this doesn't affect them.
+  workflow_call:
 
 permissions:
   contents: read
