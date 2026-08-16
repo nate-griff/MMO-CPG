@@ -432,6 +432,14 @@ public class ImportTab implements VaultTab {
      * the removal names a slot rather than a stack, so the worst a stale entry
      * can do is import an item the player has since moved — the same exposure
      * the previous version had between its scan and its first request.
+     *
+     * <p>Also where issue #59's permission gate lives: {@link
+     * PermissionGate#hasGamemasterPermission} is checked once here, fresh
+     * every call, before {@link #importSelected} runs at all — see {@link
+     * PermissionGate}'s class javadoc for why this specific gate is the
+     * fix. Placing it here rather than inside {@link #importSelected} keeps
+     * that method's own unit tests free of any live-player dependency,
+     * matching the split the rest of this javadoc already describes.
      */
     private void runImport() {
         VaultScreen currentScreen = this.screen;
@@ -441,6 +449,18 @@ public class ImportTab implements VaultTab {
         LocalPlayer player = Minecraft.getInstance().player;
         if (player == null) {
             statusMessage = "No player in world — nothing to import.";
+            return;
+        }
+        // Issue #59: /item replace, which importSelected's removeStack callback
+        // eventually sends, is gated server-side at Commands.LEVEL_GAMEMASTERS —
+        // see PermissionGate's javadoc for the javap corroboration. Checked fresh
+        // here, before importSelected mints anything vault-side, rather than
+        // cached: a lacking permission means the removal would silently no-op and
+        // the vault mint would still have gone through, leaving the player with
+        // both the physical stack and a vault duplicate.
+        if (!PermissionGate.hasGamemasterPermission(player.permissions())) {
+            statusMessage = "Insufficient permission to import — this requires cheats enabled "
+                + "(singleplayer) or operator status (server).";
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();

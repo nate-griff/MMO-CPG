@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ItemDisplay;
+import dev.nategriff.mmocpg.PendingReconcileTracker;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.StringSplitter;
@@ -199,6 +200,49 @@ import java.util.concurrent.Executor;
  * left out of the reported list on purpose: {@code Reconcile} returns every session
  * item it was <em>not</em> told about to {@code Stored}, which is exactly right for
  * something that never reached the player.
+ *
+ * <h2>The permission gate {@link #claim} checks before sending anything (issue #59)</h2>
+ *
+ * <p>{@code sendCommand} above is fire-and-forget — the client has no reliable
+ * way to learn whether the server actually ran a {@code /give} it sent. Before
+ * this issue, nothing checked whether it would even be allowed to: on a fresh
+ * survival world (cheats off, no server op), every {@code give} in the loop
+ * above would be silently rejected server-side while the loop still reported
+ * each item to the vault as claimed — permanent, silent item loss, since the
+ * vault's {@code Reconcile} maps a reported quantity to {@code Consumed}
+ * regardless of whether the give actually landed. {@link #claim} now checks
+ * {@link PermissionGate#hasGamemasterPermission} once, at the top of the
+ * method and fresh on every call (a player's level can change mid-session),
+ * before the loop above ever runs. See {@link PermissionGate}'s own class
+ * javadoc for the javap corroboration behind the exact check: both {@code
+ * /give} and {@code /item replace} (the import side's equivalent, gated in
+ * {@link ImportTab#runImport}) are registered server-side with the identical
+ * {@code Commands.LEVEL_GAMEMASTERS} requirement in 26.2's real command tree.
+ *
+ * <h2>Why a rebuild after a failed reconcile cannot re-arm the Claim button (issue #60)</h2>
+ *
+ * <p>{@code button.active = false} at the end of {@link #claim} stops the
+ * <em>live widget instance</em> from being pressed twice, but says nothing
+ * about a rebuild: {@link #addClaimButton} constructs a brand-new, enabled
+ * button every time it runs, whether that is the same {@code CheckoutTab}
+ * instance being rebuilt on a tab switch or a fresh instance from a full
+ * screen close/reopen. A session whose {@code give}s all landed but whose
+ * closing reconcile then failed (timeout, vault restart, a reverse-proxy
+ * hiccup) stays {@code Active}, so a rebuild finds it again through the
+ * ordinary active-session lookup and would otherwise hand the player a fresh,
+ * enabled Claim button one tab switch away from re-sending every {@code
+ * give} it already sent.
+ *
+ * <p>{@link PendingReconcileTracker} is what closes that gap: {@link #claim}
+ * records the session's id and the exact {@code claimedStates} it built
+ * whenever {@code sent > 0} and the reconcile fails, and {@link
+ * #addClaimButton} checks it before deciding what to build. A session with a
+ * pending entry gets {@link #addRetryReconcileButton} instead — wired to
+ * {@link #retryReconcile}, which only ever retries the {@code reconcile}
+ * call itself and never touches {@code sendCommand} again. See {@link
+ * PendingReconcileTracker}'s own class javadoc for why this is a small,
+ * dedicated, statically-reachable class rather than a retrofit of {@code
+ * CheckoutSessionKeeper}.
  *
  * <h2>Why {@link #build} no longer blocks the render thread (issue #46, second pass)</h2>
  *
@@ -838,8 +882,40 @@ public class CheckoutTab implements VaultTab {
         return true;
     }
 
+    /**
+     * Puts up whichever button matches this session's state: the ordinary
+     * Claim button, or — issue #60 — a "Retry closing session" button when
+     * {@link PendingReconcileTracker} says this session's items were already
+     * given out and only the closing reconcile is still outstanding. Folding
+     * the check in here rather than at each call site means every caller
+     * (currently just {@link #applyOutcome}) gets the swap for free, and a
+     * freshly created session from {@link #onStartPressed} — whose id cannot
+     * possibly have a pending entry yet — pays only a single, harmless map
+     * lookup to confirm that.
+     */
     private void addClaimButton(VaultScreen screen) {
+        if (sessionDetail != null
+                && PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionDetail.id()) != null) {
+            addRetryReconcileButton(screen);
+            return;
+        }
         screen.addRenderableWidget(Button.builder(Component.literal("Claim"), this::claim)
+            .bounds(
+                screen.width / 2 - BUTTON_WIDTH / 2,
+                screen.height / 2 + BUTTON_Y_OFFSET,
+                BUTTON_WIDTH,
+                BUTTON_HEIGHT
+            )
+            .build());
+    }
+
+    /**
+     * The issue #60 stand-in for the ordinary Claim button: same bounds, same
+     * placement, but wired to {@link #retryReconcile} instead of {@link
+     * #claim}, so pressing it can never re-send a {@code /give}.
+     */
+    private void addRetryReconcileButton(VaultScreen screen) {
+        screen.addRenderableWidget(Button.builder(Component.literal("Retry closing session"), this::retryReconcile)
             .bounds(
                 screen.width / 2 - BUTTON_WIDTH / 2,
                 screen.height / 2 + BUTTON_Y_OFFSET,
@@ -1472,6 +1548,18 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "No player in world — open this from in-game.";
             return;
         }
+        // Issue #59: gate before the per-item loop below ever calls sendCommand.
+        // Checked fresh on every claim, not cached — a player's permission level
+        // can change mid-session (op'd, cheats toggled) — and before anything
+        // else in this method runs: nothing is sent, nothing is touched, and the
+        // session is left exactly as it was (no closeSession, no button change)
+        // when this fails. See PermissionGate's class javadoc for the javap
+        // corroboration behind this exact check.
+        if (!PermissionGate.hasGamemasterPermission(player.permissions())) {
+            statusMessage = "Insufficient permission to claim — this requires cheats enabled "
+                + "(singleplayer) or operator status (server).";
+            return;
+        }
         List<VaultApiClient.SessionItem> items = sessionItems();
         if (items.isEmpty()) {
             statusMessage = "Nothing to claim.";
@@ -1529,8 +1617,69 @@ public class CheckoutTab implements VaultTab {
         // to Stored, then close it," which is exactly the right outcome when
         // nothing was actually given to the player.
         boolean closed = closeSession(claimedStates, status);
+        // Issue #60: a reconcile that fails here leaves the session Active with
+        // the player already holding sent items — a rebuild (tab switch, or a
+        // full screen close/reopen) must not offer a fresh, enabled Claim button
+        // that would resend every /give above. Recorded only when sent > 0: if
+        // nothing was actually given, there is nothing a re-claim could
+        // duplicate, so there is nothing worth tracking. See
+        // PendingReconcileTracker's class javadoc for the full design.
+        //
+        // sessionDetail != null is checked explicitly here, matching
+        // closeSession's own guard just above, rather than relying on
+        // closeSession(null session) already returning false: that would
+        // route here into the recordFailure branch and NPE on
+        // sessionDetail.id() below it.
+        if (sent > 0 && sessionDetail != null) {
+            if (closed) {
+                PendingReconcileTracker.INSTANCE.clear(sessionDetail.id());
+            } else {
+                PendingReconcileTracker.INSTANCE.recordFailure(sessionDetail.id(), claimedStates);
+            }
+        }
         button.active = false;
         button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
+        statusMessage = status.toString();
+    }
+
+    /**
+     * Retries {@link #closeSession} for a session whose original claim
+     * already sent its {@code /give} commands but whose reconcile then
+     * failed — the button {@link #addClaimButton} substitutes in place of a
+     * fresh Claim button when {@link PendingReconcileTracker} has a pending
+     * entry for {@link #sessionDetail}'s id. See issue #60.
+     *
+     * <p>Never calls {@code sendCommand}: the items were already given on
+     * the run that recorded the pending entry, so all this does is retry the
+     * {@code POST /api/sessions/{id}/reconcile} call with the exact {@code
+     * claimedStates} that run built. On success the entry is cleared and the
+     * button locks, mirroring {@link #claim}'s own success path. On failure
+     * the button is deliberately left active so the player can retry again —
+     * there is no fallback to a plain enabled Claim button here, since that
+     * would resend the gives and duplicate the items.
+     */
+    private void retryReconcile(Button button) {
+        if (sessionDetail == null || sessionDetail.id() == null) {
+            statusMessage = "No session to retry.";
+            return;
+        }
+        String sessionId = sessionDetail.id();
+        List<VaultApiClient.LiveItemState> claimedStates = PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId);
+        if (claimedStates == null) {
+            // Nothing pending anymore — e.g. cleared by a retry that landed
+            // through some other path. Reopening the tab re-derives the right
+            // view via the ordinary build() flow.
+            statusMessage = "Nothing pending to retry — reopen this tab.";
+            return;
+        }
+
+        StringBuilder status = new StringBuilder("Retrying vault sync for previously claimed items.");
+        boolean closed = closeSession(claimedStates, status);
+        if (closed) {
+            PendingReconcileTracker.INSTANCE.clear(sessionId);
+            button.active = false;
+            button.setMessage(Component.literal("Claimed — vault session closed"));
+        }
         statusMessage = status.toString();
     }
 
