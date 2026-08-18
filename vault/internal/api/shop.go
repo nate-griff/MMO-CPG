@@ -255,19 +255,31 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 // one transaction on txQueries, same as Sell above and wallet.go's
 // PurchaseSlots.
 //
-// The minted item's Tier: 1, unset Material (NULL), and
-// OriginItemID: "shop:"+subcategory are placeholders distinct from a real
-// import: a shop-bought resource has no native durability/enchantment data to
-// derive a tier from, and its origin is the shop, not a native item id a
-// catalog reverse-lookup would resolve. A shop-bought item claimed back into
-// Minecraft still resolves correctly because Task 8's claim flow
-// (loadSessionItems in sessions.go) never reads Tier/OriginItemID to find the
-// native item to spawn — it calls catalog.ReverseLookup(gameID, category,
-// subcategory, material) and Task 1's seeded material/building-block
-// game_item_mappings rows also have a NULL material, so the empty Material
-// here matches them exactly. See TestBuyThenClaimBackResolvesNativeItemID in
-// shop_test.go, which exercises this exact path end-to-end rather than
-// trusting it by construction.
+// The minted item's Tier is resolved via the same catalog.ReverseLookup(gameID,
+// category, subcategory, "") call List above already makes: game_item_mappings'
+// base_tier is a static, per-item-type catalog property, not something that
+// requires durability/enchantment data to look up, and economy.ComputeTier
+// only adds an enchantment bonus on top of that base -- a freshly-bought item
+// has no enchantments, so its tier is simply the mapping's BaseTier. A miss
+// (catalog.ErrNotFound -- a shop listing with no corresponding catalog
+// mapping, e.g. AdminShopHandler.Replace and AdminCatalogHandler.Replace
+// edited independently of each other) falls back to Tier: 1 rather than
+// failing the purchase, the same tolerant "degrade the value, don't block the
+// request" treatment List gives the same kind of lookup miss at shop.go:68.
+// Any other lookup error (a real DB failure) fails the request like the rest
+// of Buy's unexpected-DB-error handling.
+//
+// unset Material (NULL) and OriginItemID: "shop:"+subcategory remain
+// placeholders distinct from a real import: the shop-bought item's origin is
+// the shop, not a native item id a catalog reverse-lookup would resolve. A
+// shop-bought item claimed back into Minecraft still resolves correctly
+// because Task 8's claim flow (loadSessionItems in sessions.go) never reads
+// OriginItemID to find the native item to spawn — it calls
+// catalog.ReverseLookup(gameID, category, subcategory, material) and Task 1's
+// seeded material/building-block game_item_mappings rows also have a NULL
+// material, so the empty Material here matches them exactly. See
+// TestBuyThenClaimBackResolvesNativeItemID in shop_test.go, which exercises
+// this exact path end-to-end rather than trusting it by construction.
 func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
@@ -358,9 +370,21 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
+		// The listing's base tier comes from the catalog, the same
+		// ReverseLookup call List makes above, resolved inside this
+		// transaction (txQueries, not h.Queries). A missing mapping degrades
+		// to the placeholder Tier: 1 rather than failing the purchase; any
+		// other lookup error is a real DB failure and fails the request.
+		tier := int64(1)
+		if mapping, mErr := catalog.ReverseLookup(r.Context(), txQueries, gameID, listing.Category, listing.Subcategory, ""); mErr == nil {
+			tier = economy.ComputeTier(mapping.BaseTier, nil)
+		} else if !errors.Is(mErr, catalog.ErrNotFound) {
+			http.Error(w, "failed to look up item tier", http.StatusInternalServerError)
+			return
+		}
 		if _, err := txQueries.CreateCanonicalItem(r.Context(), db.CreateCanonicalItemParams{
 			ID: uuid.NewString(), OwnerID: playerID, Category: listing.Category, Subcategory: listing.Subcategory,
-			Tier: 1, StatsJson: "{}", Quantity: req.Quantity, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, TagsJson: "[]",
+			Tier: tier, StatsJson: "{}", Quantity: req.Quantity, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, TagsJson: "[]",
 		}); err != nil {
 			http.Error(w, "failed to mint purchased item", http.StatusInternalServerError)
 			return

@@ -221,11 +221,13 @@ func TestBuyTwiceStacksOntoExistingRow(t *testing.T) {
 
 // TestBuyDoesNotStackOntoImportedItemOfSameSubcategory guards the other half
 // of the #38 fix: the stacking lookup must not merge a shop purchase into an
-// imported item that happens to share a subcategory but carries different
-// provenance (a different tier here, mirroring how a real Minecraft import
-// of Coal is tier 2 while a shop purchase is always tier 1) -- doing so would
-// silently misrepresent the imported row's tier for the shop-bought units
-// folded into it.
+// imported item that happens to share a subcategory (and, since issue #79,
+// may well share the same catalog-resolved tier too) but carries different
+// provenance -- the two rows key on different origin_item_id values
+// ("shop:"+subcategory vs. the real native item id), which is what
+// GetStoredItemByOwnerAndOrigin actually matches on. Folding them together
+// would silently misrepresent the imported row's real provenance for the
+// shop-bought units merged into it.
 func TestBuyDoesNotStackOntoImportedItemOfSameSubcategory(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
@@ -339,10 +341,12 @@ func TestBuyAtMaxTradeQuantitySucceeds(t *testing.T) {
 }
 
 // TestBuyThenClaimBackResolvesNativeItemID is the brief's explicitly-required
-// claim-back check: a shop-bought item is minted with Tier: 1, an unset
-// (NULL) Material, and OriginItemID "shop:"+subcategory — none of which are a
+// claim-back check: a shop-bought item is minted with its base tier resolved
+// from the catalog (issue #79 -- Coal's seeded game_item_mappings row has
+// base_tier 2, not the old hardcoded placeholder of 1), an unset (NULL)
+// Material, and OriginItemID "shop:"+subcategory — the latter two are not a
 // real import's provenance data. Task 8's checkout/claim flow does not read
-// any of those fields to find the native item to spawn; it resolves purely
+// either of those fields to find the native item to spawn; it resolves purely
 // via catalog.ReverseLookup(gameID, category, subcategory, material), the
 // same call loadSessionItems (sessions.go) makes for every checked-out item.
 // This test buys a shop item and then drives that exact lookup to confirm it
@@ -380,8 +384,8 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 	if bought.Material.Valid {
 		t.Fatalf("expected shop-bought item to have a NULL material, got %q", bought.Material.String)
 	}
-	if bought.Tier != 1 {
-		t.Fatalf("expected shop-bought item tier 1, got %d", bought.Tier)
+	if bought.Tier != 2 { // Coal base_tier 2 (Task 1 seed), resolved via catalog.ReverseLookup
+		t.Fatalf("expected shop-bought item tier 2, got %d", bought.Tier)
 	}
 	if bought.OriginItemID != "shop:Coal" {
 		t.Fatalf("expected origin item id 'shop:Coal', got %q", bought.OriginItemID)
@@ -397,6 +401,95 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 	}
 	if mapping.NativeItemID != "minecraft:coal" {
 		t.Fatalf("expected native item id 'minecraft:coal', got %q", mapping.NativeItemID)
+	}
+}
+
+// TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem is issue #79's core
+// regression test: Buy used to hardcode Tier: 1 for every purchase regardless
+// of what the catalog actually says about that item type. NetheriteScrap's
+// Task 1 seed row (minecraft:netherite_scrap, category Material, subcategory
+// NetheriteScrap) has base_tier 8 -- a value nowhere near the old placeholder
+// -- so a purchase minting Tier 1 here would be unambiguously wrong, unlike
+// Coal (base_tier 2) where a lingering off-by-one could slip through
+// unnoticed.
+func TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "NetheriteScrap", "quantity": 2})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 minted item, got %d", len(items))
+	}
+	bought := items[0]
+	if bought.Category != "Material" || bought.Subcategory != "NetheriteScrap" {
+		t.Fatalf("expected Material/NetheriteScrap, got %s/%s", bought.Category, bought.Subcategory)
+	}
+	if bought.Tier != 8 { // NetheriteScrap base_tier 8 (Task 1 seed), resolved via catalog.ReverseLookup
+		t.Fatalf("expected shop-bought NetheriteScrap tier 8, got %d", bought.Tier)
+	}
+}
+
+// TestBuyFallsBackToTierOneWhenCatalogMappingMissing covers the tolerant
+// degrade-the-value-not-the-purchase half of issue #79's fix: a shop listing
+// can exist with no corresponding game_item_mappings row (AdminShopHandler.Replace
+// and AdminCatalogHandler.Replace can be edited independently of each other),
+// and catalog.ReverseLookup returning catalog.ErrNotFound for it must not
+// block the purchase -- it must fall back to the same Tier: 1 placeholder Buy
+// always minted before this fix, exactly like List's own tolerant handling of
+// the same kind of lookup miss. No such gap exists in the Task 1 seed data, so
+// this inserts an unmapped shop_listings row directly, mirroring
+// TestShopListOmitsNativeItemIdForAnUnmappedSubcategory's fixture setup.
+func TestBuyFallsBackToTierOneWhenCatalogMappingMissing(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	if _, err := sqlDB.Exec(
+		`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES ('extra-listing', 'minecraft', 'Material', 'MysteryOre', 1, 2)`,
+	); err != nil {
+		t.Fatalf("seeding an unmapped shop listing: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "MysteryOre", "quantity": 3})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected an unmapped subcategory's purchase to still succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 minted item, got %d", len(items))
+	}
+	bought := items[0]
+	if bought.Subcategory != "MysteryOre" || bought.Quantity != 3 {
+		t.Fatalf("expected MysteryOre x3, got %+v", bought)
+	}
+	if bought.Tier != 1 {
+		t.Fatalf("expected the fallback placeholder tier 1 for an unmapped subcategory, got %d", bought.Tier)
 	}
 }
 
