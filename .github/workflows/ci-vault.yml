@@ -42,8 +42,38 @@ jobs:
         working-directory: dashboard
       - run: npm run build
         working-directory: dashboard
-      - run: cp -r dashboard/dist/. vault/web/
-      - run: test -f vault/web/index.html
+      # Same split as the Dockerfile's vault-build stage: one Vite build
+      # produces both index.html (player) and admin.html (admin) into a
+      # single dashboard/dist/, sharing a common runtime chunk; each of
+      # vault/web/ and vault/webadmin/ (two separate go:embed trees) gets
+      # a full copy of dist/ with the *other* entry's HTML + entry-named
+      # JS chunk stripped, so neither router's static handler can ever
+      # serve the other's SPA. See the Dockerfile's own comment for the
+      # entry-naming assumption this relies on.
+      - run: |
+          cp -r dashboard/dist/. vault/web/
+          rm -f vault/web/admin.html vault/web/assets/admin-*.js
+          cp -r dashboard/dist/. vault/webadmin/
+          rm -f vault/webadmin/index.html vault/webadmin/assets/main-*.js
+          mv vault/webadmin/admin.html vault/webadmin/index.html
+      # The HTML checks above only prove the entry points are separated --
+      # they say nothing about the JS. The split relies on Vite naming each
+      # entry's own chunk after its rollupOptions.input key, which a future
+      # Vite config change (e.g. a custom entryFileNames pattern) could
+      # silently break: `rm -f .../assets/admin-*.js` would match nothing
+      # while every check above still passed, shipping the admin bundle's
+      # /admin/* API calls inside the player-facing image. Grep the actual
+      # JS content for a string only the admin bundle's source contains
+      # (adminApi.ts's literal "/admin/economy-config" fetch path) to catch
+      # that at the content level, not just the filename level.
+      - run: |
+          test -f vault/web/index.html
+          test ! -e vault/web/admin.html
+          test -f vault/webadmin/index.html
+          grep -q 'MMO CPG Admin' vault/webadmin/index.html
+          ! grep -q 'MMO CPG Admin' vault/web/index.html
+          grep -rq 'admin/economy-config' vault/webadmin/assets/
+          ! grep -rq 'admin/economy-config' vault/web/assets/
       - run: go build ./...
         working-directory: vault
       - run: go vet ./...

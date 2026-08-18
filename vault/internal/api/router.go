@@ -18,14 +18,24 @@ type Dependencies struct {
 	DB             *sql.DB
 	StaticHandler  http.Handler
 	AdminAllowlist map[string]struct{}
-	// BaseURL is the vault's own known public origin (e.g.
-	// "https://vault.example.com"), used by NewAdminRouter to compute the
-	// single origin the admin CORS policy allows. See admincors.go.
-	BaseURL string
-	// AdminPort is the configured ADMIN_PORT, surfaced to the SPA via
-	// GET /api/admin-port so it can build the admin listener's base URL at
-	// runtime. See adminport.go.
-	AdminPort string
+	// AdminAuth is the admin surface's own Discord OAuth handlers, wired up
+	// by NewAdminRouter the same way Auth is wired up by NewRouter. It must
+	// be a genuinely separate *auth.Handlers from Auth, not the same
+	// instance reused: auth.NewDiscordOAuthConfig bakes the OAuth redirect
+	// URI in at construction time from a baseURL string, so the admin
+	// surface's handlers need to be built from cfg.AdminBaseURL, not
+	// cfg.BaseURL -- see cmd/vault/main.go. The two *do* safely share the
+	// same underlying *scs.SessionManager (Sessions, below): the resulting
+	// session cookies are host-scoped (no Domain attribute is set), so a
+	// player session cookie for the player hostname and an admin session
+	// cookie for the admin hostname never collide or get sent to the wrong
+	// origin, even though both are tracked in the same session store.
+	AdminAuth *auth.Handlers
+	// AdminStaticHandler serves the admin SPA's own build output (a
+	// separate go:embed tree from StaticHandler's, so the admin bundle is
+	// never reachable from the player-facing router and vice versa). See
+	// vault/webadmin and cmd/vault/main.go.
+	AdminStaticHandler http.Handler
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -46,7 +56,6 @@ func NewRouter(deps Dependencies) http.Handler {
 	itemsImportHandler := &ItemsImportHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	sessionsHandler := &SessionsHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	shopHandler := &ShopHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
-	adminPortHandler := &AdminPortHandler{AdminPort: deps.AdminPort}
 
 	// link/start and link/poll are unauthenticated: the Minecraft mod has no
 	// adapter token or session yet at this point in the device-code flow, so
@@ -62,14 +71,6 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
-		// admin-port isn't sensitive (worst case a caller learns which port
-		// the admin listener answers on, which is trivially discoverable by
-		// port-scanning anyway) — it's session-protected only for
-		// consistency with the rest of /api, not because leaking it would
-		// be a real problem. It exists because ADMIN_PORT is
-		// operator-configurable and the SPA is a static build baked into
-		// the binary, so it can't know the configured port at build time.
-		r.Get("/admin-port", adminPortHandler.Get)
 		r.Get("/players/me", playersHandler.Me)
 		r.Get("/players/me/items", playersHandler.MyItems)
 		r.Post("/players/me/items/import", itemsImportHandler.Import)

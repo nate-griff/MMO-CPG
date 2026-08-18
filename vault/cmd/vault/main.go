@@ -22,6 +22,7 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
 	"github.com/nate-griff/MMO-CPG/vault/internal/reconcile"
 	"github.com/nate-griff/MMO-CPG/vault/web"
+	"github.com/nate-griff/MMO-CPG/vault/webadmin"
 )
 
 func main() {
@@ -54,10 +55,38 @@ func main() {
 	sessions.Lifetime = 24 * time.Hour
 	sessions.Cookie.HttpOnly = true
 	sessions.Cookie.SameSite = http.SameSiteLaxMode
-	sessions.Cookie.Secure = strings.HasPrefix(cfg.BaseURL, "https://")
+	// One SessionManager (and therefore one Cookie config) is shared by both
+	// the player and admin listeners -- see Dependencies.AdminAuth's doc
+	// comment in internal/api/router.go for why that's safe even though the
+	// two now answer on different hostnames: cookies are host-scoped (no
+	// Domain attribute is set below), so a browser keeps two entirely
+	// separate cookies, one per hostname, even though both are looked up in
+	// the same underlying session store.
+	//
+	// Secure requires BOTH cfg.BaseURL and cfg.AdminBaseURL to be "https://"
+	// before marking the cookie Secure, not just cfg.BaseURL: this attribute
+	// is global to the shared SessionManager, so if it were driven by
+	// cfg.BaseURL alone, an operator serving the admin surface over plain
+	// http (behind a proxy that only terminates TLS for the player-facing
+	// hostname, say) would get a Secure cookie stamped onto an insecure
+	// origin -- the browser would silently refuse to store or send it at
+	// all, breaking admin login in a way that's easy to misdiagnose as an
+	// OAuth bug rather than a cookie attribute mismatch.
+	sessions.Cookie.Secure = strings.HasPrefix(cfg.BaseURL, "https://") && strings.HasPrefix(cfg.AdminBaseURL, "https://")
 
 	oauthConfig := auth.NewDiscordOAuthConfig(cfg.DiscordClientID, cfg.DiscordClientSecret, cfg.BaseURL)
 	authHandlers := auth.NewHandlers(oauthConfig, sessions, queries, sqlDB)
+
+	// The admin surface gets its own Discord OAuth handlers, built from
+	// cfg.AdminBaseURL rather than cfg.BaseURL. NewDiscordOAuthConfig bakes
+	// the redirect URI in at construction time (baseURL + "/auth/discord/
+	// callback"), so this can't be the same *auth.Handlers instance as the
+	// player router's with the URL swapped in per-request -- it's a
+	// genuinely separate oauth2.Config pointed at a different registered
+	// Discord redirect URI (see RELEASING.md's self-hosting note on
+	// registering it).
+	adminOAuthConfig := auth.NewDiscordOAuthConfig(cfg.DiscordClientID, cfg.DiscordClientSecret, cfg.AdminBaseURL)
+	adminAuthHandlers := auth.NewHandlers(adminOAuthConfig, sessions, queries, sqlDB)
 
 	router := api.NewRouter(api.Dependencies{
 		Auth:          authHandlers,
@@ -65,15 +94,15 @@ func main() {
 		Queries:       queries,
 		DB:            sqlDB,
 		StaticHandler: api.NewStaticHandler(web.FS),
-		AdminPort:     cfg.AdminPort,
 	})
 
 	adminRouter := api.NewAdminRouter(api.Dependencies{
-		Sessions:       sessions,
-		Queries:        queries,
-		DB:             sqlDB,
-		AdminAllowlist: cfg.AdminDiscordIDs,
-		BaseURL:        cfg.BaseURL,
+		Sessions:           sessions,
+		Queries:            queries,
+		DB:                 sqlDB,
+		AdminAllowlist:     cfg.AdminDiscordIDs,
+		AdminAuth:          adminAuthHandlers,
+		AdminStaticHandler: api.NewStaticHandler(webadmin.FS),
 	})
 
 	// The abandon sweeper shares sqlDB with both routers, so every sweep

@@ -1,7 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import AdminView from "./AdminView";
-import { _resetAdminBaseUrlCacheForTests } from "../adminApi";
 
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve({
@@ -21,13 +20,11 @@ const economyConfig = { startingSlots: 10, slotsPerBand: 2, bandBaseCost: 20, ba
 describe("AdminView", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    _resetAdminBaseUrlCacheForTests();
   });
 
   it("loads and shows all three panels for an admin", async () => {
     globalThis.fetch = vi
       .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
       .mockImplementationOnce(() => jsonResponse(economyConfig))
       .mockImplementationOnce(() =>
         jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
@@ -45,10 +42,7 @@ describe("AdminView", () => {
   });
 
   it("shows an access-denied message on a 403, not a crash", async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
-      .mockImplementationOnce(() => textResponse("forbidden", 403));
+    globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("forbidden", 403));
 
     render(<AdminView />);
 
@@ -56,10 +50,7 @@ describe("AdminView", () => {
   });
 
   it("shows a generic error message on a non-403 failure", async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
-      .mockImplementationOnce(() => textResponse("internal error", 500));
+    globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("internal error", 500));
 
     render(<AdminView />);
 

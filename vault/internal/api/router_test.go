@@ -61,7 +61,6 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 		Queries:       queries,
 		DB:            sqlDB,
 		StaticHandler: NewStaticHandler(testFS),
-		AdminPort:     "8081",
 	})
 	return router, sessions, queries, sqlDB
 }
@@ -272,52 +271,6 @@ func TestMyItemsExcludesConsumedItems(t *testing.T) {
 	}
 	if gotSubcategories["Bow"] {
 		t.Fatalf("Consumed item leaked into response: %s", rec.Body.String())
-	}
-}
-
-func TestAdminPortRequiresSession(t *testing.T) {
-	router, _, _, _ := newTestRouter(t)
-	req := httptest.NewRequest(http.MethodGet, "/api/admin-port", nil)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without session, got %d", rec.Code)
-	}
-}
-
-// TestAdminPortReturnsConfiguredPort guards the one real reason
-// GET /api/admin-port exists: ADMIN_PORT is operator-configurable and the
-// SPA is a static build baked into the binary, so it can't know the
-// configured port at build time. This confirms the endpoint echoes back
-// whatever Dependencies.AdminPort was wired up with, not a hardcoded value.
-func TestAdminPortReturnsConfiguredPort(t *testing.T) {
-	router, sessions, queries, _ := newTestRouter(t)
-	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
-		ID:        "player-1",
-		DiscordID: "discord-1",
-		Username:  "tester",
-	})
-	if err != nil {
-		t.Fatalf("CreatePlayer: %v", err)
-	}
-	cookie := seedSession(t, sessions, player.ID)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/admin-port", nil)
-	req.AddCookie(cookie)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	var body struct {
-		Port string `json:"port"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshalling response %q: %v", rec.Body.String(), err)
-	}
-	if body.Port != "8081" {
-		t.Fatalf("expected port %q, got %q", "8081", body.Port)
 	}
 }
 

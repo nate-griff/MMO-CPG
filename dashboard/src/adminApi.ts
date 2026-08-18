@@ -31,39 +31,16 @@ export class AdminAccessDeniedError extends Error {
   }
 }
 
-// The SPA is a static build embedded into the vault binary, and ADMIN_PORT
-// is operator-configurable, so the admin listener's base URL can't be known
-// at build time -- it's fetched once from the player-facing port (which the
-// SPA is same-origin with) and cached for the page's lifetime. A failed
-// fetch clears the cache so a later retry (e.g. after transient network
-// trouble) doesn't replay the same rejection forever.
-let cachedAdminBaseUrl: Promise<string> | null = null;
-
-async function fetchAdminBaseUrl(): Promise<string> {
-  const res = await fetch("/api/admin-port", { credentials: "include" });
-  if (!res.ok) throw new Error(`GET /api/admin-port failed: ${res.status}`);
-  const { port } = (await res.json()) as { port: string };
-  return `${window.location.protocol}//${window.location.hostname}:${port}`;
-}
-
-function getAdminBaseUrl(): Promise<string> {
-  if (!cachedAdminBaseUrl) {
-    cachedAdminBaseUrl = fetchAdminBaseUrl().catch((err: unknown) => {
-      cachedAdminBaseUrl = null;
-      throw err;
-    });
-  }
-  return cachedAdminBaseUrl;
-}
-
-// adminFetch issues a credentialed cross-origin request to the admin
-// listener. credentials: "include" is required here (same as every call in
-// api.ts) because the admin routes are session-gated -- and it's exactly
-// what the vault's CORS middleware (see vault/internal/api/admincors.go)
-// exists to allow for this one specific origin.
+// adminFetch issues a credentialed same-origin request to the admin router.
+// This bundle is only ever served BY that same admin router (see
+// dashboard/admin.html + src/admin-main.tsx, and
+// vault/internal/api/admin.go's static fallback) -- unlike the original
+// cross-port design this replaces, there's no separate origin to discover
+// or reach across, so a plain relative-path fetch is all that's needed,
+// the same shape api.ts already uses for the player API. credentials:
+// "include" is still required since the admin routes are session-gated.
 async function adminFetch(path: string, init?: RequestInit): Promise<Response> {
-  const base = await getAdminBaseUrl();
-  return fetch(`${base}${path}`, { ...init, credentials: "include" });
+  return fetch(path, { ...init, credentials: "include" });
 }
 
 // checkAdminResponse turns a 403 into AdminAccessDeniedError so callers
@@ -130,10 +107,4 @@ export async function putGameItemMappings(gameId: string, mappings: GameItemMapp
     }),
   );
   if (!res.ok) throw new Error(await errorMessage(res, `PUT game-item-mappings failed: ${res.status}`));
-}
-
-// Exposed for tests only, so a failed admin-port fetch in one test doesn't
-// leak a cached rejection into the next.
-export function _resetAdminBaseUrlCacheForTests(): void {
-  cachedAdminBaseUrl = null;
 }

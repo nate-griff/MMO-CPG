@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import EconomyConfigPanel from "./EconomyConfigPanel";
-import { _resetAdminBaseUrlCacheForTests } from "../../adminApi";
 
 const initialConfig = { startingSlots: 10, slotsPerBand: 2, bandBaseCost: 20, bandGrowthPercent: 10, maxSlots: 500 };
 
@@ -17,15 +16,11 @@ function textResponse(text: string, status: number) {
 describe("EconomyConfigPanel", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    _resetAdminBaseUrlCacheForTests();
   });
 
   it("saves edited values and shows a success message", async () => {
     const user = userEvent.setup();
-    const fetchMock = vi
-      .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
-      .mockImplementationOnce(() => jsonResponse({ ...initialConfig, startingSlots: 15 }));
+    const fetchMock = vi.fn().mockImplementationOnce(() => jsonResponse({ ...initialConfig, startingSlots: 15 }));
     globalThis.fetch = fetchMock;
 
     render(<EconomyConfigPanel initialConfig={initialConfig} />);
@@ -36,16 +31,13 @@ describe("EconomyConfigPanel", () => {
     await user.click(screen.getByRole("button", { name: /save economy config/i }));
 
     expect(await screen.findByText("Economy config saved.")).toBeInTheDocument();
-    const [, putInit] = fetchMock.mock.calls[1];
+    const [, putInit] = fetchMock.mock.calls[0];
     expect(JSON.parse(putInit.body)).toMatchObject({ startingSlots: 15 });
   });
 
   it("surfaces the vault's plain-text validation error", async () => {
     const user = userEvent.setup();
-    globalThis.fetch = vi
-      .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
-      .mockImplementationOnce(() => textResponse("invalid economy config values", 400));
+    globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("invalid economy config values", 400));
 
     render(<EconomyConfigPanel initialConfig={initialConfig} />);
 

@@ -2,7 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import ShopListingsPanel from "./ShopListingsPanel";
-import { _resetAdminBaseUrlCacheForTests } from "../../adminApi";
 
 function jsonResponse(body: unknown, status = 200) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
@@ -15,14 +14,12 @@ function textResponse(text: string, status: number) {
 describe("ShopListingsPanel", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
-    _resetAdminBaseUrlCacheForTests();
   });
 
   it("loads existing listings and adds a new row", async () => {
     const user = userEvent.setup();
     globalThis.fetch = vi
       .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
       .mockImplementationOnce(() =>
         jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
       );
@@ -40,7 +37,6 @@ describe("ShopListingsPanel", () => {
     const user = userEvent.setup();
     globalThis.fetch = vi
       .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
       .mockImplementationOnce(() => jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 10, buyPrice: 5 }]))
       .mockImplementationOnce(() => textResponse("buyPrice must exceed sellPrice for every listing", 400));
 
@@ -56,7 +52,6 @@ describe("ShopListingsPanel", () => {
     const user = userEvent.setup();
     const fetchMock = vi
       .fn()
-      .mockImplementationOnce(() => jsonResponse({ port: "8081" }))
       .mockImplementationOnce(() =>
         jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
       )
@@ -70,7 +65,7 @@ describe("ShopListingsPanel", () => {
     await user.click(screen.getByRole("button", { name: /save shop listings/i }));
 
     expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
-    const [, putInit] = fetchMock.mock.calls[2];
+    const [, putInit] = fetchMock.mock.calls[1];
     expect(JSON.parse(putInit.body)).toEqual([]);
   });
 });
