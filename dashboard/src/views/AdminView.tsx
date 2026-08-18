@@ -1,0 +1,61 @@
+import { useEffect, useState } from "react";
+import { AdminAccessDeniedError, getEconomyConfig, type EconomyConfig } from "../adminApi";
+import EconomyConfigPanel from "./admin/EconomyConfigPanel";
+import ShopListingsPanel from "./admin/ShopListingsPanel";
+import ItemCatalogPanel from "./admin/ItemCatalogPanel";
+
+// Minecraft's game id, matching the convention already used by
+// ShopView.tsx for the player-facing shop.
+const GAME_ID = "minecraft";
+
+type Status = "loading" | "denied" | "error" | "ready";
+
+// AdminView is deliberately not gated behind a separate "am I admin"
+// pre-check -- there's no cheap way to know that without calling an admin
+// endpoint anyway (see App.tsx's nav, which always renders the Admin
+// button). Instead, it attempts to load the economy config on mount, the
+// same way the rest of the app treats getMe() returning null as
+// logged-out rather than erroring: a 403 here means "not an admin," and
+// every /admin/* route shares the same RequireAdmin gate keyed off the
+// session's Discord ID, so a successful economy-config load is a reliable
+// signal that the shop and catalog panels below will load too.
+export default function AdminView() {
+  const [status, setStatus] = useState<Status>("loading");
+  const [error, setError] = useState<string | null>(null);
+  const [economyConfig, setEconomyConfig] = useState<EconomyConfig | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getEconomyConfig()
+      .then((cfg) => {
+        if (cancelled) return;
+        setEconomyConfig(cfg);
+        setStatus("ready");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err instanceof AdminAccessDeniedError) {
+          setStatus("denied");
+        } else {
+          setError(err instanceof Error ? err.message : "Failed to load admin data");
+          setStatus("error");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (status === "loading") return <p>Loading…</p>;
+  if (status === "denied") return <p>You don't have admin access.</p>;
+  if (status === "error") return <p>Error: {error}</p>;
+
+  return (
+    <div>
+      <h2>Admin</h2>
+      {economyConfig && <EconomyConfigPanel initialConfig={economyConfig} />}
+      <ShopListingsPanel gameId={GAME_ID} />
+      <ItemCatalogPanel gameId={GAME_ID} />
+    </div>
+  );
+}

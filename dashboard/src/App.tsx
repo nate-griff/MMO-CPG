@@ -14,9 +14,10 @@ import ItemsView from "./views/ItemsView";
 import LinkView from "./views/LinkView";
 import CheckoutView from "./views/CheckoutView";
 import ShopView from "./views/ShopView";
+import AdminView from "./views/AdminView";
 
 const VIEW_STORAGE_KEY = "mmo-cpg:view";
-const VIEWS = ["items", "link", "checkout", "shop"] as const;
+const VIEWS = ["items", "link", "checkout", "shop", "admin"] as const;
 type View = (typeof VIEWS)[number];
 
 function isView(value: unknown): value is View {
@@ -125,6 +126,7 @@ export default function App() {
         <button onClick={() => setView("link")}>Link Device</button>
         <button onClick={() => setView("checkout")}>Checkout</button>
         <button onClick={() => setView("shop")}>Shop</button>
+        <button onClick={() => setView("admin")}>Admin</button>
       </nav>
 
       {view === "items" && (
@@ -141,6 +143,8 @@ export default function App() {
       {view === "shop" && (
         <ShopView onBalanceChange={(balance) => setWallet({ balance })} />
       )}
+
+      {view === "admin" && <AdminView />}
     </main>
   );
 }

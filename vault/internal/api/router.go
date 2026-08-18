@@ -18,6 +18,14 @@ type Dependencies struct {
 	DB             *sql.DB
 	StaticHandler  http.Handler
 	AdminAllowlist map[string]struct{}
+	// BaseURL is the vault's own known public origin (e.g.
+	// "https://vault.example.com"), used by NewAdminRouter to compute the
+	// single origin the admin CORS policy allows. See admincors.go.
+	BaseURL string
+	// AdminPort is the configured ADMIN_PORT, surfaced to the SPA via
+	// GET /api/admin-port so it can build the admin listener's base URL at
+	// runtime. See adminport.go.
+	AdminPort string
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -38,6 +46,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	itemsImportHandler := &ItemsImportHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	sessionsHandler := &SessionsHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
 	shopHandler := &ShopHandler{Sessions: deps.Sessions, Queries: deps.Queries, DB: deps.DB}
+	adminPortHandler := &AdminPortHandler{AdminPort: deps.AdminPort}
 
 	// link/start and link/poll are unauthenticated: the Minecraft mod has no
 	// adapter token or session yet at this point in the device-code flow, so
@@ -53,6 +62,14 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
+		// admin-port isn't sensitive (worst case a caller learns which port
+		// the admin listener answers on, which is trivially discoverable by
+		// port-scanning anyway) — it's session-protected only for
+		// consistency with the rest of /api, not because leaking it would
+		// be a real problem. It exists because ADMIN_PORT is
+		// operator-configurable and the SPA is a static build baked into
+		// the binary, so it can't know the configured port at build time.
+		r.Get("/admin-port", adminPortHandler.Get)
 		r.Get("/players/me", playersHandler.Me)
 		r.Get("/players/me/items", playersHandler.MyItems)
 		r.Post("/players/me/items/import", itemsImportHandler.Import)

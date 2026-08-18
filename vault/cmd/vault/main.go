@@ -65,6 +65,7 @@ func main() {
 		Queries:       queries,
 		DB:            sqlDB,
 		StaticHandler: api.NewStaticHandler(web.FS),
+		AdminPort:     cfg.AdminPort,
 	})
 
 	adminRouter := api.NewAdminRouter(api.Dependencies{
@@ -72,6 +73,7 @@ func main() {
 		Queries:        queries,
 		DB:             sqlDB,
 		AdminAllowlist: cfg.AdminDiscordIDs,
+		BaseURL:        cfg.BaseURL,
 	})
 
 	// The abandon sweeper shares sqlDB with both routers, so every sweep
