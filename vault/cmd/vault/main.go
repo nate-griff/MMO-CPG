@@ -84,14 +84,29 @@ func main() {
 	defer cancelSweep()
 	go reconcile.StartAbandonSweeper(sweepCtx, sqlDB, queries, 60*time.Second, 5*time.Minute)
 
+	// Protocols opts into HTTP/2 over plain cleartext connections (h2c) on
+	// top of the existing HTTP/1.1 support -- no TLS on this internal hop,
+	// TLS terminates at an external reverse proxy by design. This is the
+	// standard library's native h2c mechanism (Go 1.24+); it replaces the
+	// older golang.org/x/net/http2/h2c.NewHandler wrapper approach, which is
+	// now deprecated in favor of this. A connection that doesn't request
+	// HTTP/2 is served as plain HTTP/1.1 exactly as before, so this is
+	// strictly additive.
+	h2cProtocols := new(http.Protocols)
+	h2cProtocols.SetHTTP1(true)
+	h2cProtocols.SetUnencryptedHTTP2(true)
+
+	playerServer := &http.Server{Addr: ":" + cfg.Port, Handler: router, Protocols: h2cProtocols}
+	adminServer := &http.Server{Addr: ":" + cfg.AdminPort, Handler: adminRouter, Protocols: h2cProtocols}
+
 	errCh := make(chan error, 2)
 	go func() {
 		log.Printf("listening on :%s", cfg.Port)
-		errCh <- http.ListenAndServe(":"+cfg.Port, router)
+		errCh <- playerServer.ListenAndServe()
 	}()
 	go func() {
 		log.Printf("admin listening on :%s", cfg.AdminPort)
-		errCh <- http.ListenAndServe(":"+cfg.AdminPort, adminRouter)
+		errCh <- adminServer.ListenAndServe()
 	}()
 	log.Fatal(<-errCh)
 }
