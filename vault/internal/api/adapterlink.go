@@ -77,7 +77,7 @@ func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
-	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	var req struct {
 		Code string `json:"code"`
 	}

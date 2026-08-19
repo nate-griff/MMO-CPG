@@ -57,7 +57,7 @@ func evaluateEligibility(item models.CanonicalItem, rules []db.ImportRule) eligi
 func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	gameID := chi.URLParam(r, "gameId")
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 
 	storedRows, err := h.Queries.ListItemsByOwnerAndVaultState(ctx, db.ListItemsByOwnerAndVaultStateParams{OwnerID: playerID, VaultState: "Stored"})
 	if err != nil {
@@ -105,7 +105,7 @@ func writeActiveSessionConflict(w http.ResponseWriter, existingSessionID string)
 // items with no recovery path (issue #63).
 func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	var req struct {
 		GameID  string   `json:"gameId"`
 		ItemIDs []string `json:"itemIds"`
@@ -342,7 +342,7 @@ func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.Check
 func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sessionID := chi.URLParam(r, "id")
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	session, err := h.Queries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
 		http.Error(w, "session not found", http.StatusNotFound)
@@ -482,7 +482,7 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 // gates can't be split by a concurrent abandon sweep.
 func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queries) (db.CheckoutSession, error) {
 	sessionID := chi.URLParam(r, "id")
-	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	session, err := q.GetCheckoutSessionByID(r.Context(), sessionID)
 	if err != nil {
 		return db.CheckoutSession{}, err
@@ -673,7 +673,7 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 
 func (h *SessionsHandler) Active(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	gameID := r.URL.Query().Get("gameId")
 	session, err := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{PlayerID: playerID, GameID: gameID})
 	if errors.Is(err, sql.ErrNoRows) {

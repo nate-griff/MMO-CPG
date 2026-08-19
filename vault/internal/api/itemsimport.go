@@ -45,7 +45,7 @@ type importRejection struct {
 
 func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	var req struct {
 		GameID string              `json:"gameId"`
 		Items  []importItemRequest `json:"items"`
