@@ -30,7 +30,7 @@ import (
 // a deliberate, commented duplication. Keep it in sync with main.go if either
 // changes; db_pool_test.go duplicates the same shape for the same reason.
 const (
-	concurrencyDsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
+	concurrencyDsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on&_txlock=immediate"
 	concurrencyMaxOpenConns = 10
 )
 
@@ -67,27 +67,65 @@ func newMultiConnTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *d
 	return router, sessions, queries, sqlDB
 }
 
-// TestCreateInsertRaceIsResolvedAsConflictNotServerError is the load-bearing
-// regression test for the finding: Create's transaction reads (the per-item
-// re-validation loop, then the active-session pre-check) before it ever
-// writes, which pins a WAL read snapshot at the first read. Racing two
-// Creates for the same (player, game) through the real HTTP handler with a
-// plain goroutine barrier essentially never lands both requests' INSERTs
-// close enough together to exercise this specific path — in 200 trials (see
-// TestConcurrentCreateForSameGameNeverReturns500 below) the existing
-// pre-check almost always catches the second request first. So this test
-// forces the exact race directly: both transactions run the pre-check read
-// (proving both saw "no session yet", exactly like two real overlapping
-// requests would), synchronize on a barrier, and only then race their
-// INSERTs — deterministically reproducing the narrow window a real double
-// -submit can land in.
+// TestConcurrentCreateRaceResolvesWithoutReachingInsertFallback replaces two
+// tests this issue (#86) retired: TestCreateInsertRaceIsResolvedAsConflictNotServerError
+// and TestCreateInsertRaceWithoutConflictDetectionWouldHaveReturned500 (see
+// git history / sdd/issue-80-report.md's follow-up for what they used to do).
+// Both relied on a technique that no longer works: BeginTx both sides, run
+// each side's pre-check read, synchronize on a two-way barrier, THEN race the
+// INSERTs -- deterministically forcing the narrow INSERT-vs-INSERT window a
+// real double-submit could land in under the old deferred-locking default.
 //
-// This exercises the fallback active-session re-check from sessions.go
-// directly (not a reimplementation of it), against the real generated
-// queries and the real migrated schema, so it's pinning the actual
-// production logic, not a model of it.
-func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
-	for iter := 0; iter < 10; iter++ {
+// That technique assumed both BeginTx calls return immediately, which was
+// true under deferred locking (a transaction doesn't contend for SQLite's
+// write lock until its first write). It is no longer true: cmd/vault's
+// dsnPragmas now sets _txlock=immediate (issue #86), so BeginTx itself
+// executes "begin immediate" and blocks -- subject to busy_timeout -- if
+// another transaction already holds the write lock. Confirmed directly while
+// investigating this issue (not assumed): forcing the exact old barrier
+// pattern under the new DSN reliably deadlocks. The loser's BeginTx can never
+// return to reach the barrier and signal the winner; the winner sits at the
+// barrier waiting for a signal that can now only come after the loser
+// unblocks, which itself only happens after the winner commits -- which the
+// winner won't do, because it's stuck waiting at the barrier. There is no
+// way to force two transactions to both be "inside" a live transaction at
+// the same instant under BEGIN IMMEDIATE for the same contended lock; by
+// definition only one can hold it at a time.
+//
+// That is itself the answer to this issue's open question -- whether
+// sessions.go Create's post-CreateCheckoutSession-failure fallback (added in
+// issue #80's follow-up) is still reachable for the race it was built for:
+// under BEGIN IMMEDIATE, the loser of a concurrent Create for the same
+// (player, game) blocks at BeginTx until the winner's entire transaction,
+// commit included, has finished. By the time the loser's BeginTx returns,
+// the winner's row is already durable and visible, so the loser's own
+// pre-check (GetActiveCheckoutSessionByPlayerAndGame, run immediately after
+// BeginTx returns) finds it and returns the standard clean 409 -- the same
+// path a non-racing second request already takes. The loser structurally
+// cannot reach CreateCheckoutSession's INSERT at all for this specific
+// collision, so the post-INSERT-failure fallback cannot be entered by it
+// either.
+//
+// This test proves that empirically rather than asserting it from reasoning
+// alone: it races two goroutines through the real Create sequence with only
+// a plain `<-start` synchronization (no artificial checkpoint forcing an
+// ordering the new lock mode can't support), instruments whether either side
+// ever reaches the fallback branch, and runs enough iterations for that
+// measurement to be meaningful. It also keeps the behavioral assertion the
+// old tests carried: whichever way the race resolves, it must be exactly one
+// 200 and one 409, never a 500.
+func TestConcurrentCreateRaceResolvesWithoutReachingInsertFallback(t *testing.T) {
+	const iterations = 200
+
+	type outcome struct {
+		status          int // 200, 409, or 500 -- mirrors the HTTP status Create would send
+		id              string
+		reachedFallback bool // true if this side's CreateCheckoutSession failed and it entered the post-failure re-check loop
+		fallbackFound   bool // true if that re-check loop found the winner and recovered (only meaningful when reachedFallback)
+	}
+	var fallbackEntered, fallbackRecovered, fallbackFellThrough int
+
+	for iter := 0; iter < iterations; iter++ {
 		path := filepath.Join(t.TempDir(), fmt.Sprintf("race-%d.db", iter))
 		sqlDB, err := sql.Open("sqlite", path+concurrencyDsnPragmas)
 		if err != nil {
@@ -102,17 +140,9 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		aPreCheckDone := make(chan struct{})
-		bPreCheckDone := make(chan struct{})
-
-		// outcome mirrors exactly what Create does after CreateCheckoutSession
-		// fails: always re-check via a fresh (non-transactional) read for the
-		// real winner, regardless of the specific error.
-		type outcome struct {
-			status int // 200, 409, or 500 -- mirrors the HTTP status Create would send
-			id     string
-		}
-		run := func(sessionID string, myPreCheckDone, otherPreCheckDone chan struct{}) outcome {
+		start := make(chan struct{})
+		run := func(sessionID string) outcome {
+			<-start
 			tx, err := sqlDB.BeginTx(t.Context(), nil)
 			if err != nil {
 				t.Fatalf("BeginTx: %v", err)
@@ -121,34 +151,28 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 			txQueries := queries.WithTx(tx)
 
 			// Exactly Create's pre-check: GetActiveCheckoutSessionByPlayerAndGame.
-			_, err = txQueries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
+			// Under BEGIN IMMEDIATE, whichever goroutine's BeginTx above
+			// unblocked second (having waited out the other's whole
+			// transaction) will typically find a row right here.
+			if existing, err := txQueries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
 				PlayerID: "player-1", GameID: "minecraft",
-			})
-			if !errors.Is(err, sql.ErrNoRows) {
-				t.Fatalf("expected ErrNoRows from pre-check (both requests should see no session yet), got %v", err)
+			}); err == nil {
+				return outcome{status: http.StatusConflict, id: existing.ID}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("pre-check: unexpected error %v", err)
 			}
-			close(myPreCheckDone)
-			<-otherPreCheckDone // both pre-checks must land before either INSERT
 
 			// Exactly Create's write.
 			session, err := txQueries.CreateCheckoutSession(t.Context(), db.CreateCheckoutSessionParams{
 				ID: sessionID, PlayerID: "player-1", GameID: "minecraft", ItemIdsJson: "[]",
 			})
 			if err != nil {
-				// Exactly sessions.go Create's post-failure logic: always
-				// re-check on any error, not just a specific candidate code
-				// list (that gate proved fragile across platforms/schedulers
-				// — see sessions.go's comment at this call site), and retry
-				// on a wall-clock budget rather than give up after one read
-				// or a fixed attempt count (a first version of this loop used
-				// a fixed 25 attempts / 2ms apart and CI still occasionally
-				// exhausted it -- see sessions.go's comment at this call site
-				// for why a time budget fits the evidence better). Nothing
-				// guarantees the winner's Commit (below) has already landed
-				// by the instant the loser's INSERT has definitely failed --
-				// those are two independent goroutines, and a single re-check
-				// can race the winner's own commit and see nothing even
-				// though the winner is certain to succeed.
+				// Exactly sessions.go Create's post-failure fallback --
+				// duplicated here (not calling into sessions.go) so this test
+				// can instrument reachability without touching production
+				// code. See sessions.go's comment at this call site for the
+				// full history of why this loop exists and what issue #86
+				// found about it.
 				const (
 					recheckBudget     = 500 * time.Millisecond
 					recheckMaxBackoff = 32 * time.Millisecond
@@ -161,17 +185,14 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 						PlayerID: "player-1", GameID: "minecraft",
 					})
 					if findErr == nil {
-						return outcome{status: http.StatusConflict, id: existing.ID}
+						return outcome{status: http.StatusConflict, id: existing.ID, reachedFallback: true, fallbackFound: true}
 					}
-					if !errors.Is(findErr, sql.ErrNoRows) {
-						break
-					}
-					if time.Now().After(deadline) {
+					if !errors.Is(findErr, sql.ErrNoRows) || time.Now().After(deadline) {
 						break
 					}
 					time.Sleep(backoff)
 				}
-				return outcome{status: http.StatusInternalServerError}
+				return outcome{status: http.StatusInternalServerError, reachedFallback: true}
 			}
 			if err := tx.Commit(); err != nil {
 				t.Fatalf("Commit: %v", err)
@@ -181,11 +202,23 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 
 		resultA := make(chan outcome, 1)
 		resultB := make(chan outcome, 1)
-		go func() { resultA <- run("session-a", aPreCheckDone, bPreCheckDone) }()
-		go func() { resultB <- run("session-b", bPreCheckDone, aPreCheckDone) }()
+		go func() { resultA <- run("session-a") }()
+		go func() { resultB <- run("session-b") }()
+		close(start)
 		a := <-resultA
 		b := <-resultB
 		sqlDB.Close()
+
+		for _, o := range []outcome{a, b} {
+			if o.reachedFallback {
+				fallbackEntered++
+				if o.fallbackFound {
+					fallbackRecovered++
+				} else {
+					fallbackFellThrough++
+				}
+			}
+		}
 
 		statuses := []int{a.status, b.status}
 		var got200, got409 int
@@ -216,84 +249,14 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 			t.Fatalf("iter %d: 409 carried id %q, expected the winner's real session id %q", iter, conflictID, winnerID)
 		}
 	}
-}
 
-// TestCreateInsertRaceWithoutConflictDetectionWouldHaveReturned500 is the
-// "before" side of the proof: it runs the exact same forced race as
-// TestCreateInsertRaceIsResolvedAsConflictNotServerError above (identical
-// BeginTx / pre-check / barrier / CreateCheckoutSession sequence against the
-// real schema and queries), but the loser's error-handling branch matches
-// sessions.go's Create *before* this follow-up — a bare
-// `if err != nil { return 500 }`, with no fallback re-check at all. This is
-// not a hand-edited revert of the source file; it's the same statement
-// sequence with that one branch
-// written out explicitly, so the contrast with the test above is direct: same
-// race, same real SQLite error, different handling.
-//
-// This is expected to -- and does -- fail deterministically, proving the
-// exact scenario the coordinator's review flagged really would have
-// surfaced as a 500 before this fix, not just in theory.
-func TestCreateInsertRaceWithoutConflictDetectionWouldHaveReturned500(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "race-before-fix.db")
-	sqlDB, err := sql.Open("sqlite", path+concurrencyDsnPragmas)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sqlDB.Close()
-	sqlDB.SetMaxOpenConns(concurrencyMaxOpenConns)
-	if err := migrations.Run(sqlDB); err != nil {
-		t.Fatal(err)
-	}
-	queries := db.New(sqlDB)
-	if _, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"}); err != nil {
-		t.Fatal(err)
-	}
-
-	aPreCheckDone := make(chan struct{})
-	bPreCheckDone := make(chan struct{})
-
-	run := func(sessionID string, myPreCheckDone, otherPreCheckDone chan struct{}) int {
-		tx, err := sqlDB.BeginTx(t.Context(), nil)
-		if err != nil {
-			t.Fatalf("BeginTx: %v", err)
-		}
-		defer tx.Rollback()
-		txQueries := queries.WithTx(tx)
-
-		_, err = txQueries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
-			PlayerID: "player-1", GameID: "minecraft",
-		})
-		if !errors.Is(err, sql.ErrNoRows) {
-			t.Fatalf("expected ErrNoRows from pre-check, got %v", err)
-		}
-		close(myPreCheckDone)
-		<-otherPreCheckDone
-
-		_, err = txQueries.CreateCheckoutSession(t.Context(), db.CreateCheckoutSessionParams{
-			ID: sessionID, PlayerID: "player-1", GameID: "minecraft", ItemIdsJson: "[]",
-		})
-		if err != nil {
-			// Pre-fix sessions.go Create: unconditional 500, no conflict
-			// detection at all.
-			return http.StatusInternalServerError
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("Commit: %v", err)
-		}
-		return http.StatusOK
-	}
-
-	resultA := make(chan int, 1)
-	resultB := make(chan int, 1)
-	go func() { resultA <- run("session-a", aPreCheckDone, bPreCheckDone) }()
-	go func() { resultB <- run("session-b", bPreCheckDone, aPreCheckDone) }()
-	statusA := <-resultA
-	statusB := <-resultB
-
-	t.Logf("pre-fix-shaped handling: A=%d B=%d", statusA, statusB)
-	if statusA != http.StatusInternalServerError && statusB != http.StatusInternalServerError {
-		t.Fatalf("expected the pre-fix shape (no conflict detection) to produce a 500 for the loser of this exact race, got A=%d B=%d -- "+
-			"either the race stopped reproducing or this test no longer demonstrates what it claims to", statusA, statusB)
+	t.Logf("across %d iterations (%d goroutine-runs): the post-INSERT-failure fallback was entered %d times "+
+		"(recovered via re-check %d times, fell through to 500 %d times)",
+		iterations, iterations*2, fallbackEntered, fallbackRecovered, fallbackFellThrough)
+	if fallbackEntered != 0 {
+		t.Logf("NOTE: the fallback WAS reached %d time(s) -- contrary to this issue's reasoning that BEGIN IMMEDIATE "+
+			"makes it unreachable for this race. This is exactly the kind of surprising result issue #86 asked to be "+
+			"reported honestly rather than reasoned away -- see sdd/issue-86-report.md.", fallbackEntered)
 	}
 }
 

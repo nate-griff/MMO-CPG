@@ -31,8 +31,29 @@ import (
 // that could silently drift out of sync with production. See the DSN
 // comment in main() for what each pragma is doing and why it has to be set
 // this way rather than via a post-Open PRAGMA Exec.
+//
+// _txlock=immediate (issue #86): every BeginTx call in this process now
+// executes "BEGIN IMMEDIATE" instead of a plain deferred "BEGIN". A deferred
+// transaction pins a read snapshot at its *first statement*; if it later
+// attempts a write and the database has changed since (from any commit
+// anywhere, not necessarily something the write itself touches), the write
+// fails immediately with SQLITE_BUSY/SQLITE_BUSY_SNAPSHOT -- busy_timeout
+// does not retry that, because waiting longer cannot un-stale an
+// already-pinned snapshot. Under the old SetMaxOpenConns(1) this was
+// impossible (only one transaction could ever be in flight); under real
+// concurrency it could hit any handler that reads before it writes inside
+// one transaction, which is this codebase's standard pattern (see
+// sdd/issue-80-report.md's follow-up section, and sdd/issue-86-report.md for
+// this fix and its empirical verification). BEGIN IMMEDIATE instead acquires
+// SQLite's write lock at BeginTx itself: a transaction is never in a
+// read-then-upgrade state at all, so there is no snapshot to go stale. The
+// tradeoff is that BeginTx can now itself block (subject to busy_timeout)
+// waiting for a concurrent writer to finish, rather than only the first
+// write statement blocking -- see main()'s DSN comment below and
+// sdd/issue-86-report.md for what that changes about how a losing
+// transaction observes a concurrent winner.
 const (
-	dsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
+	dsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on&_txlock=immediate"
 	maxOpenConns = 10
 )
 
@@ -67,6 +88,21 @@ func main() {
 	// so a one-off Exec happens to work for it alone -- but there's no reason
 	// to special-case it when the DSN form is correct for all three and this
 	// is the one place connection setup happens.)
+	//
+	// _txlock=immediate (issue #86, see the const block's comment above for
+	// the mechanism it fixes) is not itself a PRAGMA -- it's a
+	// modernc.org/sqlite driver default recorded per-connection from the DSN
+	// (driver.go's own doc comment: "deferred" (the default), "immediate", or
+	// "exclusive"), consulted when BeginTx executes "begin [mode]" as the
+	// transaction's opening statement. There is no PRAGMA-style readback for
+	// it the way journal_mode has below, so it can't be verified the same
+	// way; being a DSN query parameter, applyQueryParams sets it identically
+	// on every physical connection the pool ever opens (the same mechanism
+	// that makes busy_timeout/foreign_keys safe above), so there's no
+	// per-connection drift risk to check for in the first place. Confirmed
+	// empirically (not just from the doc comment) that BeginTx genuinely
+	// blocks, subject to busy_timeout, waiting for a concurrent write lock
+	// holder -- see sdd/issue-86-report.md.
 	dsn := cfg.DBPath + dsnPragmas
 	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -168,7 +204,10 @@ func main() {
 	// pool size (the pool holds several connections now, see SetMaxOpenConns
 	// above). It comes from SQLite itself: the engine grants its write lock
 	// to only one transaction at a time regardless of how many *sql.DB
-	// connections exist, and sweepSession's writes run inside a single
+	// connections exist -- true under the deferred locking this codebase used
+	// to run under, and still true now that dsnPragmas' _txlock=immediate
+	// (issue #86) makes every BeginTx acquire that lock upfront rather than
+	// at its first write -- and sweepSession's writes run inside a single
 	// transaction that re-checks the same staleness cutoff via a
 	// compare-and-swap (MarkCheckoutSessionAbandoned / MarkCanonicalItemLocked)
 	// rather than trusting the candidate list read outside that transaction --

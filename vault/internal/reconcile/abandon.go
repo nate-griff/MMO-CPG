@@ -87,11 +87,20 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, t
 // and its compare-and-swap read all happen inside one transaction, not how
 // many physical connections the process has open.)
 //
-// The session compare-and-swap runs first, before the item writes, for two
-// reasons: it is the single decision point (a miss means some other path
-// legitimately owns this session now, so nothing at all should be written),
-// and being a write it takes SQLite's write lock at the very first statement
-// of the transaction, so no reader-to-writer upgrade race is possible later.
+// The session compare-and-swap runs first, before the item writes, because
+// it is the single decision point: a miss means some other path legitimately
+// owns this session now, so nothing at all -- not even the item writes --
+// should happen.
+//
+// It no longer needs to *also* be the transaction's first write to pin
+// SQLite's write lock the way it used to: this transaction (like every
+// BeginTx in this process) now runs BEGIN IMMEDIATE (issue #86,
+// dsnPragmas' _txlock=immediate in cmd/vault/main.go), which acquires that
+// lock at BeginTx itself, before any statement -- read or write -- runs.
+// There is no reader-to-writer upgrade race to avoid here any more, because
+// this transaction is never in a read-first state to upgrade from. The
+// ordering above is kept anyway, and is still exactly correct, for the
+// decision-point reason alone.
 func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID string, cutoff time.Time) (bool, error) {
 	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {

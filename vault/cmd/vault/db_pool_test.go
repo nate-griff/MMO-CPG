@@ -240,3 +240,120 @@ func TestSameProcessCannotDisableWALViaMultipleOpens(t *testing.T) {
 		t.Fatalf("expected the on-disk database to already be in WAL mode regardless of how it was opened, got %q", journalMode)
 	}
 }
+
+// TestReadThenWriteTransactionSurvivesUnrelatedConcurrentCommit is the direct
+// regression test for issue #86, reproducing the exact mechanism
+// sdd/issue-80-report.md's follow-up section characterized: "a transaction
+// that reads table A, waits for a completely unrelated commit to table B by
+// a different transaction, then writes to table A" used to fail instantly
+// with SQLITE_BUSY/SQLITE_BUSY_SNAPSHOT under deferred locking (the old
+// default) -- not because of any real conflict with what it wrote, but
+// because a deferred transaction pins its read snapshot at its first
+// statement, and that snapshot going stale (anything committing in between,
+// anywhere) makes the later write fail immediately; busy_timeout cannot
+// retry that, because waiting longer cannot un-stale an already-pinned
+// snapshot.
+//
+// dsnPragmas now sets _txlock=immediate, so every BeginTx acquires SQLite's
+// write lock at BeginTx itself, before any statement runs. That structurally
+// prevents the failure mode above rather than papering over it: a
+// transaction that has already acquired the write lock via its own BeginTx
+// cannot have anything commit "underneath" it in the first place, so there
+// is no stale snapshot to fail on later. This test proves that by forcing
+// the scenario deliberately -- txA begins and reads table A first (so it
+// provably holds the write lock before the read even runs), then an
+// unrelated goroutine attempts to write to a completely different table B
+// while txA is still open, then txA writes to table A -- and asserting txA's
+// write succeeds outright, never with a BUSY/BUSY_SNAPSHOT error.
+//
+// Confidence this is a real fix and not a coincidental pass: this isn't
+// inferred from documentation or reasoned from the driver's behavior alone.
+// sdd/issue-86-report.md documents directly confirming, via a throwaway
+// probe (written, run, and deleted -- not part of this diff, mirroring how
+// issue #80's own DSN mechanism was verified), that BeginTx genuinely blocks
+// on busy_timeout waiting for a concurrent write-lock holder under
+// _txlock=immediate, which is the exact mechanism this test exercises: txB's
+// write attempt below is expected to block until txA finishes, not race it.
+// sdd/issue-80-report.md's own follow-up section separately confirmed the
+// "before" side directly (the identical read-table-A/commit-table-B/
+// write-table-A shape failing with SQLITE_BUSY_SNAPSHOT under deferred
+// locking) while investigating issue #80 -- this test's structure is the
+// same repro, now run against the fixed configuration.
+func TestReadThenWriteTransactionSurvivesUnrelatedConcurrentCommit(t *testing.T) {
+	sqlDB := newPoolTestDB(t)
+	if _, err := sqlDB.Exec(`CREATE TABLE table_b (id INTEGER PRIMARY KEY, v INTEGER NOT NULL)`); err != nil {
+		t.Fatalf("creating table_b: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO table_b (id, v) VALUES (1, 0)`); err != nil {
+		t.Fatalf("seeding table_b: %v", err)
+	}
+
+	txA, err := sqlDB.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("txA BeginTx: %v", err)
+	}
+	defer txA.Rollback()
+
+	// Reading table A first is the shape #80's report characterized: a
+	// transaction that reads before it writes. Under _txlock=immediate, txA
+	// already acquired the write lock when BeginTx returned above -- before
+	// this read even executes -- so what follows exercises "does an
+	// unrelated write elsewhere still get through, or does it corrupt/stale
+	// this transaction's later write" rather than "does the lock get
+	// acquired at the right moment" (already covered by
+	// TestConcurrentWritersSerializeButBothSucceed and the standalone probe
+	// referenced above).
+	var counter int
+	if err := txA.QueryRow(`SELECT counter FROM pool_probe WHERE id = 1`).Scan(&counter); err != nil {
+		t.Fatalf("txA read of table A: %v", err)
+	}
+
+	// A completely unrelated transaction attempts to write to table B --
+	// a different table, no overlap with what txA read or is about to write
+	// -- while txA is still open. Under the fix this must block (txA holds
+	// the only write lock), not succeed and "go unrelated commit" underneath
+	// txA. Run in a goroutine with its own completion signal so the main
+	// goroutine can assert it has NOT completed yet before txA proceeds.
+	bDone := make(chan error, 1)
+	go func() {
+		_, err := sqlDB.Exec(`UPDATE table_b SET v = v + 1 WHERE id = 1`)
+		bDone <- err
+	}()
+
+	select {
+	case err := <-bDone:
+		t.Fatalf("table B's unrelated write completed (err=%v) before txA released the write lock -- "+
+			"expected it to block, since txA should already hold SQLite's write lock via BEGIN IMMEDIATE", err)
+	case <-time.After(300 * time.Millisecond):
+		// Expected: table B's write is still blocked, waiting on busy_timeout
+		// for txA's write lock, exactly as TestProbeImmediateLockBlocksAtBeginTx
+		// (see sdd/issue-86-report.md) confirmed BeginTx itself does.
+	}
+
+	// txA now writes to table A -- the read/write straddling table B's
+	// unrelated in-flight write is exactly the shape that used to fail
+	// instantly with SQLITE_BUSY_SNAPSHOT under deferred locking. Under the
+	// fix it must simply succeed: there was no commit to race against in the
+	// first place, since table B's write couldn't land until txA is done.
+	if _, err := txA.Exec(`UPDATE pool_probe SET counter = counter + 1 WHERE id = 1`); err != nil {
+		t.Fatalf("txA's write to table A failed: %v -- this is exactly the SQLITE_BUSY/SQLITE_BUSY_SNAPSHOT "+
+			"deferred-transaction-snapshot-staleness failure issue #86 fixed; it should never occur under "+
+			"_txlock=immediate, regardless of what unrelated writes are queued elsewhere", err)
+	}
+	if err := txA.Commit(); err != nil {
+		t.Fatalf("txA commit: %v", err)
+	}
+
+	// Now that txA released the lock, table B's write should complete (via
+	// busy_timeout's blocking retry, not a fresh error) and land.
+	if err := <-bDone; err != nil {
+		t.Fatalf("table B's unrelated write ultimately failed: %v", err)
+	}
+	var v int
+	if err := sqlDB.QueryRow(`SELECT v FROM table_b WHERE id = 1`).Scan(&v); err != nil {
+		t.Fatalf("reading table_b: %v", err)
+	}
+	if v != 1 {
+		t.Fatalf("expected table_b's write to have landed (v=1), got v=%d", v)
+	}
+}

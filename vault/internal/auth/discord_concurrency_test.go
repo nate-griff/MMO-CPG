@@ -17,7 +17,7 @@ import (
 // internal/api/sessions_concurrency_test.go — main.go's package can't be
 // imported from here either). Keep in sync if either changes.
 const (
-	concurrencyDsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
+	concurrencyDsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on&_txlock=immediate"
 	concurrencyMaxOpenConns = 10
 )
 

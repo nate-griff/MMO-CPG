@@ -243,6 +243,30 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// as fast -- most races resolve in well under a millisecond -- while
 		// giving a slow CI scheduler realistic room to land the winner's
 		// commit before this gives up.
+		//
+		// issue #86 update: cmd/vault's dsnPragmas now sets _txlock=immediate,
+		// so every BeginTx (including this one) acquires SQLite's write lock
+		// at BeginTx itself rather than at this INSERT. That changes what
+		// "the loser" of this race actually experiences: the loser's own
+		// BeginTx now blocks (subject to busy_timeout) until the winner's
+		// entire transaction -- including Commit -- finishes, so by the time
+		// the loser gets past BeginTx, the winner's row is already durable
+		// and visible. In practice that means the loser now resolves via the
+		// active-session pre-check above (a clean 409) before it can ever
+		// reach this INSERT, for this specific (player, game) collision --
+		// confirmed empirically in sdd/issue-86-report.md by reasoning about
+		// and directly testing BEGIN IMMEDIATE's blocking behavior, not
+		// assumed. This loop is left in place regardless: it is a generic
+		// "whatever caused the INSERT to fail, re-check before giving up"
+		// safety net, not specific to the race that originally motivated it,
+		// and still covers a genuinely different failure (e.g. busy_timeout
+		// exhausted for an unrelated reason, or a real DB error) the same way
+		// it always did. See sdd/issue-86-report.md for the full
+		// investigation, including a newly-surfaced edge case this change
+		// does *not* cover: if a losing BeginTx itself exhausts busy_timeout
+		// (a slow winner holding the lock past 5s), that fails at the
+		// "failed to start transaction" branch above, before this fallback
+		// ever runs -- out of scope to fix here, flagged for follow-up.
 		const (
 			recheckBudget     = 500 * time.Millisecond
 			recheckMaxBackoff = 32 * time.Millisecond
