@@ -324,13 +324,27 @@ public class InventoryScanner {
      * Builds {@link #removeImportedStack}'s command string without sending it,
      * so its exact grammar is testable the same way {@code CheckoutTab.buildGiveCommand}
      * is — the {@code minecraft:} prefix toggle is otherwise unverifiable
-     * without a live server. {@code minecraft:air} in the {@code with} argument
-     * is a resource-location item id, not a command name, so it stays
-     * namespaced unconditionally regardless of {@code useNamespacedCommands}.
+     * without a live server.
+     *
+     * <p>The {@code with} argument's item id is bare {@code air}, not
+     * {@code minecraft:air} — issue #78's live-testing follow-up. An earlier
+     * version of this method reasoned that a resource-location item id should
+     * stay namespaced unconditionally, on the theory that vanilla's own
+     * {@code ItemArgument}/{@code ItemInput} parser treats an unqualified id
+     * as shorthand for the {@code minecraft:} namespace either way. Confirmed
+     * live against a real Bukkit-family server with a plugin shadowing
+     * {@code /item} (the exact {@code useNamespacedCommands = true} case this
+     * toggle exists for): that server's own reimplementation of the item
+     * argument rejected the explicit {@code minecraft:} prefix on {@code air}
+     * specifically, even though the bare {@code item}/{@code minecraft:item}
+     * command-name toggle itself worked as designed. Bare {@code air} is used
+     * unconditionally now — it already worked on vanilla (where an unqualified
+     * id has always been valid), and it is what actually works on the plugin
+     * case this toggle is for.
      */
     static String buildRemoveCommand(int slotIndex, boolean useNamespacedCommands) {
         String itemCommandName = useNamespacedCommands ? "minecraft:item" : "item";
-        return itemCommandName + " replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air";
+        return itemCommandName + " replace entity @s " + commandSlotName(slotIndex) + " with air";
     }
 
     /**

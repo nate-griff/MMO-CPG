@@ -110,23 +110,28 @@ class InventoryScannerTest {
     void defaultUsesPlainItemCommand() {
         String command = InventoryScanner.buildRemoveCommand(0, false);
 
-        assertEquals("item replace entity @s container.0 with minecraft:air", command);
+        assertEquals("item replace entity @s container.0 with air", command);
     }
 
     @Test
     void namespacedCommandsFlagPrefixesItemWithMinecraft() {
         String command = InventoryScanner.buildRemoveCommand(0, true);
 
-        assertEquals("minecraft:item replace entity @s container.0 with minecraft:air", command);
+        assertEquals("minecraft:item replace entity @s container.0 with air", command);
     }
 
-    /** {@code minecraft:air} is a resource-location item id, not a command name — it never toggles. */
+    /**
+     * Issue #78's live-testing follow-up: a real Bukkit-family server with a
+     * plugin shadowing {@code /item} rejected the {@code minecraft:}-prefixed
+     * form of the {@code air} item id specifically, even with the command name
+     * itself correctly namespaced. Bare {@code air} is used unconditionally
+     * now, so this never toggles with {@code useNamespacedCommands} — but for
+     * the opposite reason the old version of this test asserted.
+     */
     @Test
-    void airArgumentStaysNamespacedRegardlessOfFlag() {
-        assertEquals(
-            InventoryScanner.buildRemoveCommand(0, false).contains("with minecraft:air"),
-            InventoryScanner.buildRemoveCommand(0, true).contains("with minecraft:air")
-        );
+    void airArgumentStaysBareRegardlessOfFlag() {
+        assertTrue(InventoryScanner.buildRemoveCommand(0, false).endsWith("with air"));
+        assertTrue(InventoryScanner.buildRemoveCommand(0, true).endsWith("with air"));
     }
 
     // -- buildReduceCommand (issue #58) --------------------------------------
