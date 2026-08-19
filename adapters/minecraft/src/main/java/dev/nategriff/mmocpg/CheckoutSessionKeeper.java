@@ -41,6 +41,74 @@ import java.util.concurrent.TimeoutException;
  *       {@code Stored} — while the player is still there for it to happen.</li>
  * </ul>
  *
+ * <h2>The third window: disconnecting mid-claim (issue #73)</h2>
+ *
+ * <p>The "instead of the claim" reasoning above assumes the session really
+ * was never claimed — nothing was given to the player, so returning
+ * everything to {@code Stored} is accurate. That assumption breaks the
+ * instant a claim has actually started: {@code CheckoutTab.dispatchClaim}
+ * (issue #83) sends every {@code /give} command up front and only reconciles
+ * once its own read-back has confirmed which ones landed, a chain that runs
+ * partly on a real-time delay and partly as tasks queued onto the render
+ * thread. A disconnect landing inside that window — the player closes the
+ * game or the connection drops in the second or so between the {@code
+ * /give}s going out and {@code CheckoutTab.finishClaim} getting to call its
+ * own {@code closeSession} — used to have {@link #reconcileActiveSession}
+ * reconcile with an empty item list regardless, exactly as if nothing had
+ * been claimed. The vault would return those items to {@code Stored} while
+ * the player already held them physically: real duplication, not a
+ * bookkeeping artifact.
+ *
+ * <p>That window has two distinct shapes, and {@link #reconcileActiveSession}
+ * now covers both:
+ *
+ * <ul>
+ *   <li><b>The claim is still being confirmed.</b> {@code finishClaim} has not
+ *       run at all yet — {@code closeSession} has not even been attempted.
+ *       {@link #reconcileActiveSession} checks {@link
+ *       PendingReconcileTracker#isClaimInFlight} — the same static,
+ *       cross-instance marker issue #83 built for its own close/reopen race —
+ *       and skips the reconcile entirely when it reports true, since there is
+ *       no confirmed item list yet to report instead.</li>
+ *   <li><b>The claim was confirmed but its own close failed.</b> {@code
+ *       finishClaim} ran {@code closeSession} with the real, read-back-confirmed
+ *       item states, but that reconcile call itself failed (a timeout, a
+ *       transient vault 5xx, ...). {@code finishClaim} clears {@code
+ *       claimInFlight} unconditionally regardless of how {@code closeSession}
+ *       went, so {@code isClaimInFlight} alone cannot see this case — it
+ *       reads {@code false} here even though the session is exactly as
+ *       unresolved as the case above. {@link #reconcileActiveSession} checks
+ *       {@link PendingReconcileTracker#pendingClaimedStates} for this instead
+ *       (the same failure record {@code addClaimButton}'s "Retry closing
+ *       session" button already reads) and, when it is non-null, resends
+ *       those exact recorded states rather than an empty list — completing
+ *       what {@code closeSession} failed to do, using data already known
+ *       correct, instead of merely avoiding corrupting it.</li>
+ * </ul>
+ *
+ * <p>Either branch trades a duplication risk for a strictly safer one when it
+ * cannot fully resolve the session: on a failure, the session is left {@code
+ * Active} and un-reconciled, so the worst case is the abandon sweeper Locking
+ * it five minutes later — a real but contained loss, recoverable only by
+ * manual admin action in Phase 1's current scope, not an at-will duplication
+ * vector. See {@link #onDisconnect}'s own javadoc for the honest limits of
+ * whether {@code CheckoutTab}'s own reconcile gets a chance to run to
+ * completion instead — it does when the player merely quits to the title
+ * screen (the render thread keeps ticking), and it may not when the game
+ * window itself closes (nothing drains the render-thread task queue once the
+ * main loop stops).
+ *
+ * <p>The two new calls above ({@link PendingReconcileTracker#pendingClaimedStates}
+ * and, on success, {@link PendingReconcileTracker#clear}) run on {@link
+ * #reconcileActiveSession}'s disconnect-handling background thread, exactly
+ * like {@link PendingReconcileTracker#isClaimInFlight} already does. {@code
+ * PendingReconcileTracker}'s {@code pending} map (which both of these read
+ * and write) is backed by a {@code ConcurrentHashMap} for exactly that
+ * reason — the same fix already applied to {@code claimInFlight} in issue
+ * #73's original fix, extended to cover this follow-up's own new cross-thread
+ * access. See {@code PendingReconcileTracker}'s own "Threading" javadoc for
+ * the full reasoning.
+ *
  * <h2>Why both calls report an empty item list</h2>
  *
  * <p>{@code heartbeat} and {@code reconcile} both take a list of <em>live</em>
@@ -299,7 +367,85 @@ public class CheckoutSessionKeeper {
             if (!hasId(session)) {
                 return;
             }
-            client.reconcile(session.id(), List.of());
+            String sessionId = session.id();
+
+            // Issue #73 follow-up: a claim that already sent its /give commands
+            // reaches this method through one of two, mutually exclusive
+            // PendingReconcileTracker states (see that class's own javadoc for
+            // why a session can never be in both at once) — checked in this
+            // order for readability, not because the order affects correctness:
+            //
+            //   1. pendingClaimedStates(sessionId) != null: CheckoutTab.finishClaim
+            //      already confirmed these items landed (a read-back, before
+            //      closeSession was ever attempted) and tried to close the
+            //      session with them, but that closeSession call itself failed
+            //      (a timeout, a transient 5xx, ...) and recorded the confirmed
+            //      states here instead — see PendingReconcileTracker.recordFailure.
+            //      finishClaim always clears claimInFlight unconditionally, even
+            //      on this failure path, so by the time a disconnect reaches
+            //      this method the claim is no longer "in flight" by that
+            //      flag's definition, even though it is exactly as unresolved as
+            //      the in-flight case below. Resend the recorded, already-
+            //      confirmed states rather than an empty list, which actually
+            //      completes what closeSession failed to do instead of merely
+            //      avoiding corrupting it.
+            //   2. isClaimInFlight(sessionId): the claim's /give commands are
+            //      still being confirmed and finishClaim/closeSession has not
+            //      run yet at all.
+            //
+            // Both cases share the same underlying danger an empty-list
+            // reconcile creates: the vault's Reconcile handler (sessions.go)
+            // treats "reported nothing" as "return every item the session holds
+            // to Stored," including items the player already has physically via
+            // /give but that have not been (or could not be) reported yet — the
+            // vault would believe those items are available again while a live
+            // copy already sits in the player's inventory. Real duplication,
+            // not a bookkeeping race.
+            List<VaultApiClient.LiveItemState> failedCloseStates =
+                PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId);
+            if (failedCloseStates != null) {
+                // Same reconcile call closeSession itself would have made, with
+                // the same known-correct (already read-back-confirmed) states —
+                // this is not a guess at what to resend. If it succeeds, clear
+                // the failure record: it is now stale (the session is Reconciled,
+                // not merely retried) and leaving it would keep offering a
+                // rebuilt CheckoutTab's "Retry closing session" button for a
+                // session that no longer exists to retry against. If it throws,
+                // control falls into the catch blocks below and the record is
+                // deliberately left in place — the abandon sweeper remains the
+                // fallback, same as any other disconnect-time reconcile failure.
+                client.reconcile(sessionId, failedCloseStates);
+                PendingReconcileTracker.INSTANCE.clear(sessionId);
+                return;
+            }
+            if (PendingReconcileTracker.INSTANCE.isClaimInFlight(sessionId)) {
+                // CheckoutTab.claim's confirm-then-reconcile chain (issue #83)
+                // has already sent this session's /give commands and is still
+                // waiting on its own read-back confirmation and closing
+                // reconcile call — see PendingReconcileTracker's "Also tracks a
+                // claim genuinely in flight" section for why that is exactly
+                // what this flag means. Unlike the failedCloseStates case above,
+                // there is no confirmed item list to resend yet — closeSession
+                // has not even been attempted for this run — so the only safe
+                // move is the same one that case falls back to on its own
+                // failure: skip the reconcile entirely.
+                //
+                // Skipping this call leaves the session Active and
+                // un-reconciled. That is a strictly safer failure mode: the
+                // worst case is the abandon sweeper Locking this session's
+                // items five minutes from now (a real but contained loss,
+                // recoverable only by manual admin action in Phase 1's
+                // current scope) rather than an at-will duplication vector.
+                // The claim run's own finishClaim still reconciles this
+                // session with the real, confirmed item states once its
+                // chain completes — when it gets the chance to; see this
+                // class's own onDisconnect javadoc and issue #73's report
+                // for the honest limits of when that chance actually comes.
+                MmoCpgMod.LOGGER.debug(
+                    "skipping disconnect reconcile for session {} -- a claim is still in flight for it", sessionId);
+                return;
+            }
+            client.reconcile(sessionId, List.of());
         } catch (VaultApiClient.VaultApiException e) {
             if (e.statusCode != HTTP_NOT_FOUND) {
                 MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);

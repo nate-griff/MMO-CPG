@@ -302,7 +302,7 @@ public class VaultApiClient {
      */
     public List<EligibilityResult> getEligibility(String gameId) throws IOException, InterruptedException {
         EligibilityResult[] result = request("POST", "/api/games/" + gameId + "/eligibility", null, EligibilityResult[].class);
-        return List.of(result);
+        return result == null ? List.of() : List.of(result);
     }
 
     public SessionResponse createSession(String gameId, List<String> itemIds) throws IOException, InterruptedException {
@@ -327,7 +327,7 @@ public class VaultApiClient {
 
     public List<ShopListing> getShopListing(String gameId) throws IOException, InterruptedException {
         ShopListing[] result = request("GET", "/api/shop/" + gameId, null, ShopListing[].class);
-        return List.of(result);
+        return result == null ? List.of() : List.of(result);
     }
 
     public WalletResponse getWallet() throws IOException, InterruptedException {
@@ -336,7 +336,7 @@ public class VaultApiClient {
 
     public List<CanonicalItem> getMyItems() throws IOException, InterruptedException {
         CanonicalItem[] result = request("GET", "/api/players/me/items", null, CanonicalItem[].class);
-        return List.of(result);
+        return result == null ? List.of() : List.of(result);
     }
 
     public void buyShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {

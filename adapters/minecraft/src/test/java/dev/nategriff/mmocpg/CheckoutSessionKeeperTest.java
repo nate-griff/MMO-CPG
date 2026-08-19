@@ -13,6 +13,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -205,6 +207,136 @@ class CheckoutSessionKeeperTest {
 
         assertEquals(1, reconciles.get(), "an unclaimed session must be reconciled on the way out");
         assertEquals("{\"items\":[]}", reconcileBody.get());
+    }
+
+    /**
+     * Issue #73: {@code CheckoutTab.dispatchClaim} (issue #83) sends every
+     * {@code /give} up front and marks {@link PendingReconcileTracker#markClaimInFlight}
+     * before its own confirm-then-reconcile chain has a chance to call {@code
+     * closeSession}. A disconnect landing in that window used to reconcile with
+     * an empty item list regardless — telling the vault "nothing was claimed"
+     * for a session that, from the player's actual inventory, already had
+     * confirmed items in it. The vault's {@code Reconcile} handler returns
+     * everything a session holds to {@code Stored} when told that (see
+     * {@code sessions.go}'s "everything else" branch), which is real
+     * duplication: the vault believes those items are available again while
+     * the player already holds them.
+     *
+     * <p>This pins the fix directly against the same marker {@code
+     * dispatchClaim} sets in production — not a hand-rolled boolean standing in
+     * for it — so it fails if a future change swaps out {@link
+     * PendingReconcileTracker#isClaimInFlight}'s semantics without updating
+     * this guard to match. The tracker is left marked (never cleared) for the
+     * whole test, "holding" the claim in flight exactly the way a real
+     * confirm-then-reconcile chain would still be pending when disconnect
+     * fires.
+     */
+    @Test
+    void disconnectSkipsReconcileWhenAClaimIsInFlightForTheSession(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(SESSION_ID);
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            assertDoesNotThrow(keeper::onDisconnect);
+
+            assertEquals(0, reconciles.get(),
+                "a session whose claim is still in flight must not be reconciled with an empty list out from under it");
+        } finally {
+            // Static singleton -- must not leak this session's marker into any
+            // other test, including disconnectReconcilesOnceTheInFlightClaimClears
+            // below if test order ever changes.
+            PendingReconcileTracker.INSTANCE.clearClaimInFlight(SESSION_ID);
+        }
+    }
+
+    /**
+     * The guard above is not a permanent block: once whatever claim run set the
+     * marker finishes (production always clears it in {@code
+     * CheckoutTab.finishClaim}, unconditionally, regardless of how the claim's
+     * own reconcile went), a later disconnect for the same session id must
+     * reconcile normally again. Otherwise a session already correctly claimed
+     * and closed on the render thread — but whose {@code CheckoutTab.finishClaim}
+     * has not yet run when a *different*, no-longer-relevant marker is still
+     * set — is one failure mode; this pins the opposite one, that clearing the
+     * marker genuinely restores this class's ordinary behaviour rather than the
+     * guard sticking forever.
+     */
+    @Test
+    void disconnectReconcilesOnceTheInFlightClaimClears(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(SESSION_ID);
+        PendingReconcileTracker.INSTANCE.clearClaimInFlight(SESSION_ID);
+
+        linkedKeeper(configDir, baseUrl()).onDisconnect();
+
+        assertEquals(1, reconciles.get(), "once the in-flight marker clears, disconnect must reconcile as before");
+        assertEquals("{\"items\":[]}", reconcileBody.get());
+    }
+
+    /**
+     * Issue #73 follow-up: the other, wider door to the same duplication the
+     * in-flight guard above closes. {@code CheckoutTab.finishClaim} already
+     * confirmed these items landed (a read-back, before {@code closeSession}
+     * was ever attempted) and clears {@code claimInFlight} unconditionally —
+     * even when {@code closeSession} itself then fails and records a
+     * {@link PendingReconcileTracker#recordFailure} entry instead. So a
+     * session in this state reads {@code isClaimInFlight() == false} (per
+     * that class's own javadoc, the two states are mutually exclusive by
+     * construction) while still being exactly as unresolved as an in-flight
+     * claim — and a disconnect landing here, any time later, used to fall
+     * straight through to the empty-list reconcile just like an ordinary
+     * unclaimed session, sending the same already-given items back to
+     * {@code Stored}.
+     *
+     * <p>This seeds that exact state directly via {@link
+     * PendingReconcileTracker#recordFailure}, matching how the existing
+     * in-flight tests above seed their state via {@code markClaimInFlight}
+     * rather than driving a real failing {@code closeSession} through {@code
+     * CheckoutTab} (unreachable from this test class anyway — see the
+     * in-flight test's own note on the package boundary). The recorded
+     * states are deliberately non-empty and distinguishable from the plain
+     * {@code {"items":[]}} body the unguarded path would have sent, so the
+     * assertion below can only pass if the recorded states actually made it
+     * onto the wire.
+     */
+    @Test
+    void disconnectResendsRecordedStatesWhenAClaimsCloseHadAlreadyFailed(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        List<VaultApiClient.LiveItemState> claimedStates =
+            List.of(new VaultApiClient.LiveItemState("item-confirmed-1", null, 0L));
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID, claimedStates);
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            assertDoesNotThrow(keeper::onDisconnect);
+
+            assertEquals(1, reconciles.get(),
+                "a session whose claim was already confirmed-but-unclosed must still be reconciled, "
+                    + "just not with an empty list");
+            // Contains-based, matching VaultApiClientTest.reconcileSendsItemStatesWithZeroQuantity's
+            // own style, rather than one brittle exact-body match tied to Gson's
+            // field-serialization order.
+            String body = reconcileBody.get();
+            assertTrue(body.contains("\"itemId\":\"item-confirmed-1\""),
+                "the recorded, already-confirmed item id must be resent, not dropped: " + body);
+            assertTrue(body.contains("\"quantity\":0"), "the recorded quantity must be resent as-is: " + body);
+            assertTrue(!body.equals("{\"items\":[]}"),
+                "must not degrade into the same empty-list body the unguarded path would have sent: " + body);
+            assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+                "a successful resend must clear the failure record -- it is now stale, the session is Reconciled");
+        } finally {
+            // Static singleton -- must not leak this session's record into any
+            // other test, whether or not the resend above already cleared it.
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
     }
 
     /**

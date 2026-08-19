@@ -1,10 +1,9 @@
 package dev.nategriff.mmocpg;
 
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Remembers which checkout sessions had their items successfully claimed
@@ -88,12 +87,20 @@ import java.util.Set;
  *
  * <h2>Threading</h2>
  *
- * <p>Not synchronized. Every call site this mod has — {@code
- * CheckoutTab.claim}/{@code dispatchClaim}/{@code finishClaim}, the tab's
- * own button-build path, and the retry button's handler — runs on the
- * render thread, the same "no second thread, no edge to establish"
- * reasoning the rest of the checkout flow's render-thread-only state
- * already relies on.
+ * <p>Every call site for {@link #pending} and {@link #claimInFlight} used to
+ * be {@code CheckoutTab.claim}/{@code dispatchClaim}/{@code finishClaim}, the
+ * tab's own button-build path, and the retry button's handler — all render
+ * thread, the same "no second thread, no edge to establish" reasoning the
+ * rest of the checkout flow's render-thread-only state already relies on.
+ * That stopped being true for both fields as of issue #73: {@code
+ * CheckoutSessionKeeper.reconcileActiveSession} reads {@link
+ * #isClaimInFlight} and (as of that issue's own follow-up) {@link
+ * #pendingClaimedStates}/{@link #clear} from its own disconnect-handling
+ * background thread, a genuine second thread with no ordering relationship to
+ * the render thread that every write to either field comes from. Both are
+ * backed by a concurrent collection rather than a plain one for exactly the
+ * same reason — see {@link #pending} and {@link #claimInFlight}'s own javadoc
+ * for the field-specific detail.
  */
 public final class PendingReconcileTracker {
     /**
@@ -103,15 +110,38 @@ public final class PendingReconcileTracker {
      */
     public static final PendingReconcileTracker INSTANCE = new PendingReconcileTracker();
 
-    private final Map<String, List<VaultApiClient.LiveItemState>> pending = new HashMap<>();
+    /**
+     * Backed by {@link ConcurrentHashMap} rather than a plain {@code HashMap}
+     * — originally safe as a plain map (every call site was render-thread
+     * only), but issue #73's disconnect-race follow-up added a second reader
+     * and writer on {@code CheckoutSessionKeeper.reconcileActiveSession}'s own
+     * background thread ({@link #pendingClaimedStates} and, on a successful
+     * resend, {@link #clear}), with no ordering relationship to the render
+     * thread that {@link #recordFailure} still writes from. A plain {@code
+     * HashMap} gives no happens-before guarantee between those two threads —
+     * a stale or, worse, structurally corrupt read under concurrent
+     * modification is not merely unlikely, it is unspecified by the JLS —
+     * while {@code ConcurrentHashMap} establishes one by contract, at the
+     * cost of nothing behaviourally different for this class's existing
+     * render-thread-only callers. Never stores a {@code null} value (the only
+     * caller, {@code CheckoutTab.finishClaim}, always passes a freshly built
+     * {@code ArrayList}), so {@code ConcurrentHashMap}'s null-value
+     * restriction is not a concern here.
+     */
+    private final Map<String, List<VaultApiClient.LiveItemState>> pending = new ConcurrentHashMap<>();
 
     /**
      * Session ids with a claim genuinely in flight right now — see the class
      * javadoc's "Also tracks a claim genuinely in flight" section. A
      * separate {@link Set}, not folded into {@link #pending}: see that same
      * section for why.
+     *
+     * <p>Backed by {@link ConcurrentHashMap#newKeySet()} for the same
+     * cross-thread reason {@link #pending} above now is — see that field's
+     * own javadoc for the shared reasoning; this field was the first to need
+     * it, in issue #73's original fix.
      */
-    private final Set<String> claimInFlight = new HashSet<>();
+    private final Set<String> claimInFlight = ConcurrentHashMap.newKeySet();
 
     /**
      * Package-private: production code reaches this class through {@link

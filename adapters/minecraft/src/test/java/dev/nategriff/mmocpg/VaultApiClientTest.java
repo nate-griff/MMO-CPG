@@ -44,6 +44,21 @@ class VaultApiClientTest {
         });
     }
 
+    /**
+     * A literal bodyless 2xx — {@code Content-Length: -1}, no bytes written at
+     * all, matching {@code ShopTabTest}'s {@code acceptAt} helper. This is what
+     * a reverse proxy returning an empty 200 (or a vault that restarted
+     * mid-request and got fronted by a proxy default) actually produces on the
+     * wire, as opposed to a hand-constructed {@code "null"} string standing in
+     * for it.
+     */
+    private void respondBodyless(String path) {
+        server.createContext(path, exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+    }
+
     @Test
     void linkStartParsesCodeAndExpiry() throws IOException, InterruptedException {
         respondJson("/api/adapter/link/start", "{\"code\":\"ABCD1234\",\"expiresAt\":\"2026-08-03T12:00:00Z\"}");
@@ -220,6 +235,53 @@ class VaultApiClientTest {
         assertNull(results.get(0).reason());
         assertFalse(results.get(1).eligible());
         assertEquals("tier too high", results.get(1).reason());
+    }
+
+    // ------------------------------------------------------------------
+    // null/empty 2xx body handling (issue #73 part 1). `request()` returns
+    // Gson's `null` for a literal-bodyless or literal-`null` 2xx body — a
+    // reverse proxy returning an empty 200, or a vault restart mid-request,
+    // both produce exactly this on the wire. Each array-returning method must
+    // hand that back as an empty list, not `List.of(null)`'s
+    // NullPointerException (which the caller's `catch (Exception e)` used to
+    // swallow into a raw "...: null" status line instead of a clean empty
+    // state).
+    // ------------------------------------------------------------------
+
+    @Test
+    void getEligibilityReturnsEmptyListOnBodylessResponse() throws IOException, InterruptedException {
+        respondBodyless("/api/games/minecraft/eligibility");
+        assertEquals(List.of(), client.getEligibility("minecraft"));
+    }
+
+    @Test
+    void getEligibilityReturnsEmptyListOnLiteralNullBody() throws IOException, InterruptedException {
+        respondJson("/api/games/minecraft/eligibility", "null");
+        assertEquals(List.of(), client.getEligibility("minecraft"));
+    }
+
+    @Test
+    void getShopListingReturnsEmptyListOnBodylessResponse() throws IOException, InterruptedException {
+        respondBodyless("/api/shop/minecraft");
+        assertEquals(List.of(), client.getShopListing("minecraft"));
+    }
+
+    @Test
+    void getShopListingReturnsEmptyListOnLiteralNullBody() throws IOException, InterruptedException {
+        respondJson("/api/shop/minecraft", "null");
+        assertEquals(List.of(), client.getShopListing("minecraft"));
+    }
+
+    @Test
+    void getMyItemsReturnsEmptyListOnBodylessResponse() throws IOException, InterruptedException {
+        respondBodyless("/api/players/me/items");
+        assertEquals(List.of(), client.getMyItems());
+    }
+
+    @Test
+    void getMyItemsReturnsEmptyListOnLiteralNullBody() throws IOException, InterruptedException {
+        respondJson("/api/players/me/items", "null");
+        assertEquals(List.of(), client.getMyItems());
     }
 
     @Test
