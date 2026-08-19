@@ -5,6 +5,7 @@ import {
   getWallet,
   getVaultCapacity,
   purchaseSlots,
+  setUnauthorizedHandler,
   type Player,
   type CanonicalItem,
   type Wallet,
@@ -62,6 +63,24 @@ export default function App() {
       .catch((err) => setError(err instanceof Error ? err.message : "Something went wrong"))
       .finally(() => setLoading(false));
   }, []);
+
+  // Registered once so api.ts (a plain module with no direct access to React
+  // state) can drop the app back to the login screen when a session expires
+  // mid-use — the same outcome an ordinary logout produces.
+  useEffect(() => {
+    setUnauthorizedHandler(() => setPlayer(null));
+    return () => setUnauthorizedHandler(() => {});
+  }, []);
+
+  // Re-fetches items after a mutation elsewhere (Shop Sell/Buy, Checkout)
+  // changes what's in the vault server-side. A failed refresh shouldn't
+  // crash the view that triggered it — the mutation itself already
+  // succeeded — so this only logs on failure rather than throwing.
+  function refreshItems() {
+    getMyItems()
+      .then(setItems)
+      .catch((err) => console.error("Failed to refresh items:", err));
+  }
 
   // Only persist once the player is actually logged in — no point recording a
   // view before the nav that lets them pick one is even rendered.
@@ -136,10 +155,15 @@ export default function App() {
 
       {view === "link" && <LinkView />}
 
-      {view === "checkout" && <CheckoutView items={items} />}
+      {view === "checkout" && (
+        <CheckoutView items={items} onItemsChanged={refreshItems} />
+      )}
 
       {view === "shop" && (
-        <ShopView onBalanceChange={(balance) => setWallet({ balance })} />
+        <ShopView
+          onBalanceChange={(balance) => setWallet({ balance })}
+          onItemsChanged={refreshItems}
+        />
       )}
     </main>
   );

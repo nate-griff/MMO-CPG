@@ -14,8 +14,19 @@ const GAME_ID = "minecraft"; // only game in Phase 1 — see spec Scope
  *              fetched again here: App already holds the result of
  *              `getMyItems()` for the items view, and eligibility results carry
  *              nothing but an id, so this view needs that list to name a row.
+ * @param onItemsChanged called after a successful checkout so App can
+ *              re-fetch `items` — a checkout flips affected items from
+ *              Stored to CheckedOut server-side, and without this the items
+ *              list (and this view's own eligibility list, on next load)
+ *              would silently show stale state.
  */
-export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
+export default function CheckoutView({
+  items,
+  onItemsChanged,
+}: {
+  items: CanonicalItem[];
+  onItemsChanged?: () => void;
+}) {
   const [results, setResults] = useState<EligibilityResult[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [status, setStatus] = useState<string | null>(null);
@@ -49,6 +60,7 @@ export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
     try {
       await createSession(GAME_ID, Array.from(selected));
       setStatus("Checkout started — claim it in Minecraft.");
+      onItemsChanged?.();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Checkout failed");
     } finally {

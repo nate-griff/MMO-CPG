@@ -5,8 +5,10 @@ const GAME_ID = "minecraft";
 
 export default function ShopView({
   onBalanceChange,
+  onItemsChanged,
 }: {
   onBalanceChange?: (balance: number) => void;
+  onItemsChanged?: () => void;
 }) {
   const [listings, setListings] = useState<ShopListing[]>([]);
   const [status, setStatus] = useState<string | null>(null);
@@ -26,6 +28,7 @@ export default function ShopView({
       const { balance } = await sellShopItem(GAME_ID, subcategory, 1);
       setStatus(`Sold 1 ${subcategory}`);
       onBalanceChange?.(balance);
+      onItemsChanged?.();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Sell failed");
     } finally {
@@ -39,6 +42,7 @@ export default function ShopView({
       const { balance } = await buyShopItem(GAME_ID, subcategory, 1);
       setStatus(`Bought 1 ${subcategory}`);
       onBalanceChange?.(balance);
+      onItemsChanged?.();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Buy failed");
     } finally {

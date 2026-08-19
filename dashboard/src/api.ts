@@ -26,6 +26,33 @@ export interface CanonicalItem {
   vaultState: string;
 }
 
+// unauthorizedHandler is a single registered callback that apiFetch invokes
+// whenever any request comes back 401 — this codebase has no Context/Redux
+// for a plain module like this to reach into React state with, so App
+// registers a handler (via setUnauthorizedHandler) that drops it back to the
+// login screen. Defaults to a no-op so apiFetch never has to null-check it.
+let unauthorizedHandler: () => void = () => {};
+
+export function setUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
+}
+
+// apiFetch is the shared entry point every exported call below routes
+// through (getMe excepted — see its own comment). A 401 means the session
+// expired mid-use, so on top of returning the response normally — each call
+// site's own `if (!res.ok) throw ...` keeps working exactly as before — it
+// also notifies the registered unauthorized handler as an additive side
+// effect.
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(path, { credentials: "include", ...init });
+  if (res.status === 401) unauthorizedHandler();
+  return res;
+}
+
+// getMe() deliberately does NOT route through apiFetch: a 401 here is the
+// normal "not logged in yet" signal on initial load, not a surprise
+// mid-session expiry, and returning null (rather than notifying/throwing)
+// already correctly drives the login screen.
 export async function getMe(): Promise<Player | null> {
   const res = await fetch("/api/players/me", { credentials: "include" });
   if (res.status === 401) return null;
@@ -34,7 +61,7 @@ export async function getMe(): Promise<Player | null> {
 }
 
 export async function getMyItems(): Promise<CanonicalItem[]> {
-  const res = await fetch("/api/players/me/items", { credentials: "include" });
+  const res = await apiFetch("/api/players/me/items");
   if (!res.ok) throw new Error(`GET /api/players/me/items failed: ${res.status}`);
   return res.json();
 }
@@ -52,13 +79,13 @@ export interface VaultCapacity {
 }
 
 export async function getWallet(): Promise<Wallet> {
-  const res = await fetch("/api/players/me/wallet", { credentials: "include" });
+  const res = await apiFetch("/api/players/me/wallet");
   if (!res.ok) throw new Error(`GET /api/players/me/wallet failed: ${res.status}`);
   return res.json();
 }
 
 export async function getVaultCapacity(): Promise<VaultCapacity> {
-  const res = await fetch("/api/players/me/vault-capacity", { credentials: "include" });
+  const res = await apiFetch("/api/players/me/vault-capacity");
   if (!res.ok) throw new Error(`GET /api/players/me/vault-capacity failed: ${res.status}`);
   return res.json();
 }
@@ -68,9 +95,8 @@ export async function purchaseSlots(): Promise<{
   used: number;
   balance: number;
 }> {
-  const res = await fetch("/api/players/me/vault-capacity/purchase", {
+  const res = await apiFetch("/api/players/me/vault-capacity/purchase", {
     method: "POST",
-    credentials: "include",
   });
   if (!res.ok) {
     const message = await res.text();
@@ -80,9 +106,8 @@ export async function purchaseSlots(): Promise<{
 }
 
 export async function linkDevice(code: string): Promise<void> {
-  const res = await fetch("/api/players/me/link-device", {
+  const res = await apiFetch("/api/players/me/link-device", {
     method: "POST",
-    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
   });
@@ -99,15 +124,14 @@ export interface EligibilityResult {
 }
 
 export async function getEligibility(gameId: string): Promise<EligibilityResult[]> {
-  const res = await fetch(`/api/games/${gameId}/eligibility`, { method: "POST", credentials: "include" });
+  const res = await apiFetch(`/api/games/${gameId}/eligibility`, { method: "POST" });
   if (!res.ok) throw new Error(`POST eligibility failed: ${res.status}`);
   return res.json();
 }
 
 export async function createSession(gameId: string, itemIds: string[]): Promise<{ id: string }> {
-  const res = await fetch("/api/sessions", {
+  const res = await apiFetch("/api/sessions", {
     method: "POST",
-    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ gameId, itemIds }),
   });
@@ -126,7 +150,7 @@ export interface ShopListing {
 }
 
 export async function getShopListing(gameId: string): Promise<ShopListing[]> {
-  const res = await fetch(`/api/shop/${gameId}`, { credentials: "include" });
+  const res = await apiFetch(`/api/shop/${gameId}`);
   if (!res.ok) throw new Error(`GET shop failed: ${res.status}`);
   return res.json();
 }
@@ -136,9 +160,8 @@ async function shopTransact(
   subcategory: string,
   quantity: number,
 ): Promise<{ balance: number }> {
-  const res = await fetch(path, {
+  const res = await apiFetch(path, {
     method: "POST",
-    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ subcategory, quantity }),
   });

@@ -124,6 +124,66 @@ describe("CheckoutView", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("calls onItemsChanged after a successful checkout", async () => {
+    const onItemsChanged = vi.fn();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ itemId: "item-1", eligible: true }],
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "session-1" }) }),
+      );
+
+    render(
+      <CheckoutView
+        items={[makeItem({ id: "item-1" })]}
+        onItemsChanged={onItemsChanged}
+      />,
+    );
+
+    await userEvent.click(await screen.findByLabelText("Sword"));
+    expect(onItemsChanged).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /start checkout/i }));
+
+    expect(await screen.findByText(/checkout started/i)).toBeInTheDocument();
+    expect(onItemsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call onItemsChanged when checkout fails", async () => {
+    const onItemsChanged = vi.fn();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ itemId: "item-1", eligible: true }],
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: false, status: 400, text: async () => "item no longer stored" }),
+      );
+
+    render(
+      <CheckoutView
+        items={[makeItem({ id: "item-1" })]}
+        onItemsChanged={onItemsChanged}
+      />,
+    );
+
+    await userEvent.click(await screen.findByLabelText("Sword"));
+    await userEvent.click(screen.getByRole("button", { name: /start checkout/i }));
+
+    expect(await screen.findByText("item no longer stored")).toBeInTheDocument();
+    expect(onItemsChanged).not.toHaveBeenCalled();
+  });
+
   it("shows the stack size for stacked items", async () => {
     globalThis.fetch = vi.fn().mockImplementationOnce(() =>
       Promise.resolve({

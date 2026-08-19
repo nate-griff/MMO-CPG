@@ -143,4 +143,63 @@ describe("ShopView", () => {
     expect(await screen.findByText(/sold/i)).toBeInTheDocument();
     expect(onBalanceChange).toHaveBeenCalledWith(17);
   });
+
+  it("calls onItemsChanged after a successful sell", async () => {
+    const onItemsChanged = vi.fn();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }] }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 17 }) }),
+      );
+
+    render(<ShopView onItemsChanged={onItemsChanged} />);
+
+    expect(onItemsChanged).not.toHaveBeenCalled();
+
+    await userEvent.click(await screen.findByRole("button", { name: /sell 1 coal/i }));
+
+    expect(await screen.findByText(/sold/i)).toBeInTheDocument();
+    expect(onItemsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("calls onItemsChanged after a successful buy", async () => {
+    const onItemsChanged = vi.fn();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }] }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 93 }) }),
+      );
+
+    render(<ShopView onItemsChanged={onItemsChanged} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /buy 1 coal/i }));
+
+    expect(await screen.findByText(/bought/i)).toBeInTheDocument();
+    expect(onItemsChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not call onItemsChanged when a sell fails", async () => {
+    const onItemsChanged = vi.fn();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }] }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: false, status: 400, text: async () => "insufficient stock" }),
+      );
+
+    render(<ShopView onItemsChanged={onItemsChanged} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /sell 1 coal/i }));
+
+    expect(await screen.findByText("insufficient stock")).toBeInTheDocument();
+    expect(onItemsChanged).not.toHaveBeenCalled();
+  });
 });
