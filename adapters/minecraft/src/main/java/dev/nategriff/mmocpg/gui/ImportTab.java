@@ -14,7 +14,8 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.IntConsumer;
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 
 /**
  * Pushes chosen stacks from the player's inventory into the vault: a scrollable
@@ -145,16 +146,20 @@ public class ImportTab implements VaultTab {
 
     /**
      * Deliberately <em>not</em> {@code volatile}, unlike {@link LinkTab}'s
-     * field of the same name. Every write happens either in {@link #build} or
-     * inside a button's {@code onPress}, and the only read is in
-     * {@link #renderExtra} — all three run on the render thread, since the
-     * import loop below is fully synchronous and never hands work to another
-     * thread. {@code LinkTab} needs {@code volatile} because {@code LinkManager}
-     * fires its callbacks from a background poll thread; there is no such
-     * second thread here, so there is no cross-thread visibility edge to
-     * establish and {@code volatile} would be cargo cult. The same goes for
-     * every other field on this class, including the plain {@link HashSet}
-     * below.
+     * field of the same name. Every write happens either in {@link #build},
+     * inside a button's {@code onPress}, or inside a completion callback
+     * dispatched through {@link #renderThreadExecutor} — and the only read is
+     * in {@link #renderExtra}. All of those run on the render thread: issues
+     * #76/#78 moved the import loop off strict same-call-stack synchronicity
+     * (it now waits on a background-scheduled read-back between sending a
+     * removal and calling the vault — see {@link #importSelected}), but every
+     * hop back into code that touches this field is still marshalled through
+     * {@link #renderThreadExecutor}, so there remains no cross-thread write to
+     * this field and {@code volatile} would still be cargo cult. {@code
+     * LinkTab} needs {@code volatile} because {@code LinkManager} fires its
+     * callbacks directly from a background poll thread with no such
+     * marshalling. The same reasoning covers every other field on this class,
+     * including the plain {@link HashSet} below.
      */
     private String statusMessage = "";
 
@@ -179,6 +184,74 @@ public class ImportTab implements VaultTab {
      */
     private boolean sendLocked;
 
+    /**
+     * Set the instant {@link #importSelected} dispatches its (now
+     * asynchronous — issues #76/#78) run and cleared, unconditionally, only
+     * once that run actually finishes — see {@link #finishImportRun}.
+     * Distinct from {@link #sendLocked}, which is the <em>after</em>-a-run
+     * state: this one exists so a second press cannot start a second run
+     * while the first is still waiting on a removal confirmation or a vault
+     * call, the same "not reachable by clicking, here as enforcement" guard
+     * {@code ShopTab.inventorySellInFlight} is for its own bulk sell.
+     *
+     * <p><b>Race-fix Finding 1 (see {@code
+     * sdd/issues-76-78-race-fix-brief.md}):</b> deliberately <em>not</em>
+     * reset by {@link #layout} — unlike {@link #sendLocked}, the selection or
+     * the scan, this field tracks whether a real, already-dispatched
+     * asynchronous chain is still executing anywhere between
+     * {@link #dispatchImportStack} starting and {@link #finishImportRun}
+     * running, which a UI rebuild cannot change the truth of. The original
+     * #76/#78 fix reset this in {@link #layout} alongside the UI fields, which
+     * let {@code VaultScreen.switchTo} re-selecting this already-active tab —
+     * a rebuild on the very same live instance, not a fresh one — re-arm the
+     * send button and start a second run while the first was still genuinely
+     * waiting on a background read-back (up to ~1.75s: 250+500+1000ms across
+     * 3 attempts). Both chains' removals would then target the same slots,
+     * and once the (idempotent) removal landed, both confirmations could
+     * succeed and both mint into the vault — duplication, not merely stale
+     * UI. This field now changes only at the two points named above: set the
+     * instant a chain actually starts, cleared the instant it actually ends,
+     * regardless of how many rebuilds happened in between.
+     */
+    private boolean importRunInFlight;
+
+    /**
+     * Bumped every time {@link #layout} runs — i.e. every {@link #build} and
+     * every direct test call — and captured by {@link #importSelected} at the
+     * start of a run. An in-flight run's completion callbacks compare their
+     * captured value against this field before touching {@link #sendLocked}
+     * or {@link #statusMessage}, and skip those two writes if it no longer
+     * matches — but, per {@link #importRunInFlight}'s own javadoc (race-fix
+     * Finding 1), the completion callback still clears {@code
+     * importRunInFlight} and refreshes the send button unconditionally,
+     * generation match or not: that field tracks whether any chain, current
+     * or superseded, is still genuinely running, not this build's displayed
+     * UI state, so gating its clear on a generation match that a rebuild can
+     * change out from under it would leave it stuck true forever the first
+     * time a rebuild happened mid-run.
+     *
+     * <p>This exists because issues #76/#78 gave this class a real
+     * asynchronous gap for the first time: a run now waits on a
+     * background-scheduled read-back (see {@link #importSelected}) before
+     * calling the vault for each stack, so a player can switch away from
+     * Import and back — which calls {@link #build} again on this <em>same</em>
+     * instance, per {@code VaultScreen.switchTo} — while a run from before
+     * the switch is still waiting. Without this guard, that stale run's
+     * eventual completion would clobber the fresh build's reset state. This
+     * follows {@code LinkManager}'s {@code generation} and {@code
+     * ShopTab.buildGeneration}'s shape rather than {@code ShopTab}'s other
+     * static, cross-instance-surviving fields ({@code inFlight}, {@code
+     * tradeButtons}): unlike a vault trade, an in-flight import run whose
+     * <em>screen</em> is closed and reopened (not just tab-switched) still
+     * needs to run to completion against the live player and vault — the
+     * command was already sent by the time confirmation starts, so abandoning
+     * the vault call after a confirmed removal would be a guaranteed loss,
+     * not just a redundant retry — it only needs to stop touching a
+     * particular {@code ImportTab} instance's own now-superseded UI state,
+     * which a per-instance counter is enough for.
+     */
+    private int buildGeneration;
+
     /** The row checkboxes currently on screen, so a scroll can take them off it again. */
     private final List<Checkbox> rowCheckboxes = new ArrayList<>();
 
@@ -191,6 +264,34 @@ public class ImportTab implements VaultTab {
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
+
+    /**
+     * Marshals a finished removal confirmation (or, in production, a
+     * background {@code ScheduledExecutorService} tick) onto the render
+     * thread — see {@link InventoryScanner#confirmSlotState}. Same shape
+     * {@code ShopTab.RENDER_THREAD} uses.
+     */
+    private static final Executor RENDER_THREAD = task -> Minecraft.getInstance().execute(task);
+
+    private final InventoryScanner.DelayScheduler confirmScheduler;
+    private final Executor renderThreadExecutor;
+
+    public ImportTab() {
+        this(InventoryScanner.PRODUCTION_DELAY_SCHEDULER, RENDER_THREAD);
+    }
+
+    /**
+     * Package-private seam for {@code ImportTabTest}: production's real
+     * {@link InventoryScanner.DelayScheduler} runs on a real background
+     * scheduler and the real render-thread executor needs a running game,
+     * neither of which a unit test can step through. Same testability
+     * concession {@code ShopTab}'s multi-arg constructor takes, and for the
+     * same reason.
+     */
+    ImportTab(InventoryScanner.DelayScheduler confirmScheduler, Executor renderThreadExecutor) {
+        this.confirmScheduler = confirmScheduler;
+        this.renderThreadExecutor = renderThreadExecutor;
+    }
 
     @Override
     public String label() {
@@ -231,6 +332,11 @@ public class ImportTab implements VaultTab {
      * provides, except that this one is on the production path too.
      */
     void layout(List<InventoryScanner.ScannedStack> scanned, int rowCapacity) {
+        // Invalidates any run dispatched before this call — see buildGeneration's
+        // own javadoc. Bumped unconditionally, including on a test's direct
+        // call: a test that calls layout() a second time mid-run is asking for
+        // exactly the same "this is a fresh state" semantics a real rebuild gets.
+        ++buildGeneration;
         this.scanned = List.copyOf(scanned);
         this.selectedSlots.clear();
         for (InventoryScanner.ScannedStack stack : this.scanned) {
@@ -239,6 +345,15 @@ public class ImportTab implements VaultTab {
         this.visibleCount = Math.min(this.scanned.size(), Math.max(0, rowCapacity));
         this.scrollOffset = 0;
         this.sendLocked = false;
+        // importRunInFlight is deliberately NOT reset here -- see its own
+        // javadoc (race-fix Finding 1, sdd/issues-76-78-race-fix-brief.md).
+        // Resetting it on every rebuild -- including VaultScreen.switchTo
+        // re-selecting this already-active tab, which discards and rebuilds
+        // on this SAME live instance -- let a run genuinely still waiting on
+        // a background read-back get re-armed and started a second time over
+        // the same physical slots: closeable duplication, not merely stale
+        // UI. It only changes at dispatchImportStack's first call and
+        // finishImportRun's unconditional clear.
     }
 
     /**
@@ -343,7 +458,10 @@ public class ImportTab implements VaultTab {
      * Keeps the send button honest about what a press would do right now. The
      * lock wins over the count: a run that removed stacks leaves the button dead
      * until the next {@link #build}, and ticking more rows afterwards must not
-     * quietly re-arm it.
+     * quietly re-arm it. {@link #importRunInFlight} wins too — not reachable by
+     * clicking (the button is already disabled the instant a run starts), but
+     * enforced here the same way {@code ShopTab.buildInventorySellButton} enforces
+     * its own in-flight flag, rather than merely hoped for.
      */
     private void refreshSendButton() {
         Button button = this.sendButton;
@@ -352,7 +470,7 @@ public class ImportTab implements VaultTab {
         }
         button.setMessage(Component.literal(
             sendLocked ? LOCKED_LABEL : "Send Selected (" + selectedSlots.size() + ")"));
-        button.active = !sendLocked && !selectedSlots.isEmpty();
+        button.active = !sendLocked && !importRunInFlight && !selectedSlots.isEmpty();
     }
 
     /** The stacks the window currently puts on screen. */
@@ -417,6 +535,21 @@ public class ImportTab implements VaultTab {
     record ImportRunResult(int importedCount, int rejectedCount, String abortReason) {}
 
     /**
+     * Confirms a slot's removal command actually took effect and reports the
+     * outcome — the seam {@link #importSelected} dispatches through for each
+     * selected stack, so its own dispatch loop stays drivable from a unit
+     * test without a live {@code LocalPlayer}. Production wires this to
+     * {@link InventoryScanner#removeImportedStackAndConfirm}; {@code
+     * ImportTabTest} wires it to a fake that decides confirmed/not-confirmed
+     * synchronously per slot, the same "a live-player dependency becomes a
+     * plain functional seam" split {@code ShopTab.StackAdjuster} already uses.
+     */
+    @FunctionalInterface
+    interface ConfirmingRemover {
+        void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed);
+    }
+
+    /**
      * Resolves the player and hands the selection to {@link #importSelected}.
      * The production half of the pair: everything that needs a live game — the
      * player and the removal command — lives here, so the loop itself stays
@@ -428,10 +561,11 @@ public class ImportTab implements VaultTab {
      * the stacks from {@link #build}'s scan. Re-scanning would either re-key the
      * selection against slots the player never looked at or throw the selection
      * away, and neither is what the ticks meant. Sending a stale slot is safe on
-     * its own terms: the vault confirms an item before anything is removed, and
-     * the removal names a slot rather than a stack, so the worst a stale entry
-     * can do is import an item the player has since moved — the same exposure
-     * the previous version had between its scan and its first request.
+     * its own terms: the removal is confirmed by a read-back before anything is
+     * sent to the vault (see {@link #importSelected}), and the removal names a
+     * slot rather than a stack, so the worst a stale entry can do is import an
+     * item the player has since moved into that slot — the same exposure the
+     * previous version had between its scan and its first request.
      *
      * <p>Also where issue #59's permission gate lives: {@link
      * PermissionGate#hasGamemasterPermission} is checked once here, fresh
@@ -451,106 +585,298 @@ public class ImportTab implements VaultTab {
             statusMessage = "No player in world — nothing to import.";
             return;
         }
-        // Issue #59: /item replace, which importSelected's removeStack callback
-        // eventually sends, is gated server-side at Commands.LEVEL_GAMEMASTERS —
-        // see PermissionGate's javadoc for the javap corroboration. Checked fresh
-        // here, before importSelected mints anything vault-side, rather than
-        // cached: a lacking permission means the removal would silently no-op and
-        // the vault mint would still have gone through, leaving the player with
-        // both the physical stack and a vault duplicate.
+        // Issue #59: /item replace, which the ConfirmingRemover below eventually
+        // sends, is gated server-side at Commands.LEVEL_GAMEMASTERS — see
+        // PermissionGate's javadoc for the javap corroboration. Checked fresh
+        // here, before importSelected sends anything, rather than cached: a
+        // lacking permission means the removal would silently no-op, which
+        // issues #76/#78's read-back confirmation now correctly detects and
+        // reports — but there is no reason to make the player wait through that
+        // detection when the answer is already knowable up front.
         if (!PermissionGate.hasGamemasterPermission(player.permissions())) {
             statusMessage = "Insufficient permission to import — this requires cheats enabled "
                 + "(singleplayer) or operator status (server).";
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
-        importSelected(currentScreen.client(), slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands));
+        importSelected(currentScreen.client(), (slotIndex, onConfirmed) ->
+            InventoryScanner.removeImportedStackAndConfirm(
+                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed));
     }
 
     /**
-     * Imports and removes one selected stack at a time, in slot order.
+     * Imports one selected stack at a time, in slot order, and reports the
+     * finished run's tally through {@code onComplete} rather than a
+     * synchronous return value.
      *
-     * <p>Package-private, taking a slot remover rather than a
-     * {@code LocalPlayer}, so {@code ImportTabTest} can drive it: a
-     * {@code ScannedStack} is a record over an int and a DTO, but a player needs
-     * a running game. Same seam {@link ShopTab#sellFromInventory} takes.
+     * <h2>The fix (issues #76/#78)</h2>
      *
-     * <p>{@link InventoryScanner#removeImportedStack} removes a stack by sending
-     * a server-authoritative {@code item replace} command, and that send is
-     * fire-and-forget: it enqueues the packet and returns immediately, without
-     * waiting for the server to process the removal and sync the result back to
-     * the client. So a second press right after a successful run cannot safely
-     * re-send anything — the just-"removed" stacks may still be sitting in the
-     * client's inventory view, and sending them again would mint a duplicate
-     * copy of each in the vault. Double-press safety therefore comes from
-     * {@link #sendLocked}, which only {@link #build} clears: switching tabs away
-     * and back (or reopening the screen) is both the fresh scan and the pause
-     * that makes another run safe.
+     * <p>Before this fix, a stack was minted into the vault first and removed
+     * from the inventory second — so a removal that silently failed (a
+     * permission gap, or a command a server plugin shadows; see {@code
+     * InventoryScanner}'s and {@code PermissionGate}'s own javadoc) left the
+     * player holding both the physical item and a fresh vault copy.
+     * Reordering alone does not fix this: {@code sendCommand} is
+     * fire-and-forget, so sending the removal first and immediately minting
+     * next still assumes success blindly, just in the other order. The real
+     * fix is confirmation — for each selected stack, {@code remover} (in
+     * production, {@link InventoryScanner#removeImportedStackAndConfirm})
+     * sends the removal and then re-reads the same slot back, on a short
+     * delay with a couple of retries, before this method decides anything:
+     *
+     * <ul>
+     *   <li><b>Confirmed empty</b> — {@code client.importItems(...)} is called
+     *       for that stack, exactly as before.</li>
+     *   <li><b>Not confirmed</b> — the vault is never called for that stack.
+     *       Nothing was removed (the read-back never matched), so the item is
+     *       still exactly where it started; the run counts it alongside an
+     *       ordinary vault rejection and moves on to the next selected stack,
+     *       the same "one bad item does not end the run" rule the vault-side
+     *       rejection branch below already followed.</li>
+     * </ul>
+     *
+     * <p>One residual risk this reordering cannot fully close: once a
+     * removal <em>is</em> confirmed, the stack is genuinely gone before the
+     * vault has been asked about it. Two different things can then happen,
+     * and this method treats them differently on purpose:
+     *
+     * <ul>
+     *   <li><b>The vault rejects it in-band</b> ({@code imported} empty,
+     *       {@code rejected} non-empty — "not in catalog" and the like). This
+     *       is the vault's ordinary, expected per-item verdict: a real
+     *       inventory routinely holds items the vault's catalog does not
+     *       track, the same reason a rejection was never an abort condition
+     *       even before this fix. The item is now lost rather than merely
+     *       un-imported — an honest change from before — but the run still
+     *       continues to the next selected stack rather than stopping over
+     *       what a multi-item selection should expect to hit some fraction
+     *       of the time. Aborting here would make importing a mixed
+     *       selection next to useless.</li>
+     *   <li><b>The vault call itself fails</b> (a thrown exception — a
+     *       network blip, the vault down, or an unexpected response shape).
+     *       This is not an ordinary per-item outcome; it is a sign the vault
+     *       itself may be unhealthy, so the run stops here rather than
+     *       risking the same loss again on every remaining stack.</li>
+     * </ul>
+     *
+     * <p>Neither of these is an oversight: the alternative (crediting the
+     * vault before confirming removal, or removing after) is exactly the
+     * duplication bug this fix exists to close, and duplication — repeatable,
+     * at-will value creation — is the more damaging failure mode for a shared
+     * economy than an occasional, non-repeatable loss on an item the vault
+     * was never going to accept anyway. See {@code sdd/issues-76-78-report.md}
+     * for the full reasoning.
+     *
+     * <p>Package-private, taking a {@link ConfirmingRemover} rather than a
+     * {@code LocalPlayer}, so {@code ImportTabTest} can drive it: a {@code
+     * ScannedStack} is a record over an int and a DTO, but a player needs a
+     * running game. Same seam {@link ShopTab#sellFromInventory} takes for its
+     * own removal callback.
      */
-    ImportRunResult importSelected(VaultApiClient client, IntConsumer removeStack) {
+    void importSelected(VaultApiClient client, ConfirmingRemover remover) {
+        importSelected(client, remover, result -> { });
+    }
+
+    /**
+     * The five-argument counterpart {@code ImportTabTest} actually drives:
+     * {@code onComplete} is the seam a synchronous return value used to be,
+     * back when this method could finish (and report a tally) before
+     * returning to its caller. Production has nothing to do with the result
+     * — the tab's own fields are already updated by the time this fires, the
+     * same convention {@code ShopTab.sellFromInventory}'s four/five-argument
+     * split uses.
+     */
+    void importSelected(VaultApiClient client, ConfirmingRemover remover, Consumer<ImportRunResult> onComplete) {
         List<InventoryScanner.ScannedStack> selected = selectedStacks();
         if (selected.isEmpty()) {
             statusMessage = scanned.isEmpty()
                 ? "Nothing in your inventory to import."
                 : "Nothing selected — tick the items you want to send.";
-            return new ImportRunResult(0, 0, null);
+            onComplete.accept(new ImportRunResult(0, 0, null));
+            return;
         }
+        if (importRunInFlight) {
+            // Not reachable by clicking — refreshSendButton disables the
+            // button for as long as this is true — here as enforcement of
+            // that invariant rather than a hope about it, mirroring
+            // ShopTab.sellFromInventory's identical guard.
+            return;
+        }
+        importRunInFlight = true;
+        refreshSendButton();
+        int myGeneration = buildGeneration;
+        dispatchImportStack(client, remover, selected, 0, 0, 0, new LinkedHashSet<>(), myGeneration, onComplete);
+    }
 
-        int importedCount = 0;
-        int rejectedCount = 0;
-        Set<String> rejectionReasons = new LinkedHashSet<>();
-        String abortReason = null;
-
-        for (InventoryScanner.ScannedStack stack : selected) {
+    /**
+     * Sends and confirms {@code selected.get(index)}'s removal, then — only
+     * once that confirmation answers — either mints it into the vault and
+     * moves on, or (not confirmed) moves on without ever calling the vault.
+     * See {@link #importSelected}'s javadoc for the full reasoning behind
+     * this order and for the one residual risk it does not close.
+     *
+     * <p>Reads as recursion but never grows the call stack in production: a
+     * real {@link ConfirmingRemover} always hands its callback to an {@link
+     * java.util.concurrent.Executor} rather than invoking it inline, so the
+     * stack unwinds between stacks regardless of how many are selected — the
+     * same shape {@code ShopTab.dispatchInventorySellStack} uses. A test's
+     * fake remover is free to call back synchronously instead, which is what
+     * lets most of {@code ImportTabTest} stay as direct, synchronous
+     * assertions despite this method's production asynchrony.
+     *
+     * <p>{@code myGeneration} guards every write this method (or its
+     * callback) makes to {@link #sendLocked} or {@link #statusMessage} — see
+     * {@link #buildGeneration}'s own javadoc for why a stale run must stop
+     * touching those fields, but must still finish sending the commands and
+     * calling the vault it already started (nothing here is skipped by the
+     * generation check except the bookkeeping writes at the very end of each
+     * branch). {@link #importRunInFlight} is deliberately excluded from that
+     * list — see its own javadoc (race-fix Finding 1): it clears
+     * unconditionally in {@link #finishImportRun} regardless of generation,
+     * because it tracks whether any chain is still running at all, not this
+     * build's displayed state.
+     */
+    private void dispatchImportStack(
+        VaultApiClient client,
+        ConfirmingRemover remover,
+        List<InventoryScanner.ScannedStack> selected,
+        int index,
+        int importedCount,
+        int rejectedCount,
+        Set<String> rejectionReasons,
+        int myGeneration,
+        Consumer<ImportRunResult> onComplete
+    ) {
+        if (index >= selected.size()) {
+            finishImportRun(importedCount, rejectedCount, rejectionReasons, null, myGeneration, onComplete);
+            return;
+        }
+        InventoryScanner.ScannedStack stack = selected.get(index);
+        remover.removeAndConfirm(stack.slotIndex(), confirmed -> {
+            if (!confirmed) {
+                // The read-back never matched the expected post-removal state
+                // — the command may have been silently blocked (no permission,
+                // a shadowed /item — see InventoryScanner's javadoc) or simply
+                // not landed in time. Either way nothing was removed, so this
+                // is safe to treat like an ordinary vault rejection: leave the
+                // stack alone, say why, and move on to the next one rather than
+                // ending the whole run over what may be one flaky slot.
+                rejectionReasons.add(
+                    "could not confirm the item left your inventory — nothing was sent to the vault");
+                dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
+                    rejectionReasons, myGeneration, onComplete);
+                return;
+            }
             try {
                 VaultApiClient.ImportResult result = client.importItems(List.of(stack.item()));
                 if (result != null && size(result.imported()) == 1 && size(result.rejected()) == 0) {
                     // A single-element request can only produce a single-element
                     // response, so this imported item is unambiguously the stack
-                    // sitting in stack.slotIndex(). Nothing to reconcile.
-                    importedCount++;
-                    removeStack.accept(stack.slotIndex());
+                    // that was just confirmed removed. Nothing to reconcile.
+                    dispatchImportStack(client, remover, selected, index + 1, importedCount + 1, rejectedCount,
+                        rejectionReasons, myGeneration, onComplete);
                 } else {
-                    // Anything else — a rejection, or a shape the server should
-                    // never produce for a one-item batch — leaves the stack
-                    // exactly where it is. Never remove on an ambiguous answer.
-                    rejectedCount++;
-                    collectReasons(result, rejectionReasons);
+                    // The removal was already confirmed — the item is physically
+                    // gone — and the vault still would not take it (e.g. "not in
+                    // catalog"): unlike the pre-fix world this is now a real loss,
+                    // not a safe no-op. But an in-band rejection is the vault's
+                    // *ordinary* per-item verdict, not a sign anything is broken —
+                    // exactly the ownership/catalog gaps this run always expected
+                    // to hit for some fraction of a real inventory (a player
+                    // routinely carries items the vault's catalog does not track).
+                    // Aborting the whole run over the first such item would make a
+                    // multi-item import next to useless, so this is recorded as a
+                    // loss and the run continues, the same "one bad item does not
+                    // end the run" shape a rejection always had — only now it also
+                    // has to say the stack is gone, not merely refused.
+                    Set<String> lossReasons = new LinkedHashSet<>();
+                    collectReasons(result, lossReasons);
+                    rejectionReasons.add("the item was removed from your inventory, but the vault did not "
+                        + "accept it (" + String.join("; ", lossReasons) + ") — this item may be lost, "
+                        + "please report this");
+                    dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
+                        rejectionReasons, myGeneration, onComplete);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                abortReason = "interrupted";
-                break;
+                finishImportRun(importedCount, rejectedCount, rejectionReasons,
+                    "the item was removed from your inventory, but confirming the vault transfer was "
+                        + "interrupted — this item may be lost, please report this",
+                    myGeneration, onComplete);
             } catch (Exception e) {
-                // A thrown exception is transport- or server-level (per-item
-                // refusals come back inside a 200 body), so the rest of the
-                // selection would almost certainly fail the same way. Stopping
-                // here keeps an unreachable vault to one connect timeout
-                // (VaultApiClient.CONNECT_TIMEOUT) instead of one per ticked
-                // stack.
-                abortReason = String.valueOf(e.getMessage());
-                break;
+                // A thrown exception is transport- or server-level, and — as
+                // above — the removal already happened, so this stack is a
+                // loss rather than a safe skip. Stopping here also keeps an
+                // unreachable vault to one connect timeout instead of one per
+                // remaining selected stack.
+                finishImportRun(importedCount, rejectedCount, rejectionReasons,
+                    "the item was removed from your inventory, but the vault call failed ("
+                        + e.getMessage() + ") — this item may be lost, please report this",
+                    myGeneration, onComplete);
             }
-        }
+        });
+    }
 
-        StringBuilder status = new StringBuilder()
-            .append("Imported ").append(importedCount)
-            .append(", rejected ").append(rejectedCount).append('.');
-        if (!rejectionReasons.isEmpty()) {
-            status.append(" Reason(s): ").append(String.join("; ", rejectionReasons)).append('.');
-        }
-        if (abortReason != null) {
-            status.append(" Stopped early: ").append(abortReason);
-        }
-        statusMessage = status.toString();
+    /**
+     * Runs exactly once per import run, whether it reached the end of the
+     * selection, ran out of unconfirmed-removal patience, or hit a
+     * post-confirmation vault failure. See {@link #dispatchImportStack}'s
+     * javadoc for why {@code myGeneration} guards {@link #statusMessage} and
+     * {@link #sendLocked} here.
+     *
+     * <p><b>Race-fix Finding 1:</b> {@link #importRunInFlight}'s own clear
+     * (and the {@link #refreshSendButton} that follows it) is deliberately
+     * <em>outside</em> that generation check, unlike those two fields — see
+     * {@link #importRunInFlight}'s javadoc for why. A run whose generation
+     * has been superseded by a rebuild still genuinely finishes here (its
+     * commands were already sent, its vault calls already made), and this
+     * is the only place that clears the flag, so clearing it has to happen
+     * regardless of whether this run's generation is still the current one.
+     */
+    private void finishImportRun(
+        int importedCount,
+        int rejectedCount,
+        Set<String> rejectionReasons,
+        String abortReason,
+        int myGeneration,
+        Consumer<ImportRunResult> onComplete
+    ) {
+        if (myGeneration == buildGeneration) {
+            StringBuilder status = new StringBuilder()
+                .append("Imported ").append(importedCount)
+                .append(", rejected ").append(rejectedCount).append('.');
+            if (!rejectionReasons.isEmpty()) {
+                status.append(" Reason(s): ").append(String.join("; ", rejectionReasons)).append('.');
+            }
+            if (abortReason != null) {
+                status.append(" Stopped early: ").append(abortReason);
+            }
+            statusMessage = status.toString();
 
-        // At least one removal command went out this run — see above for why
-        // that makes an immediate second run unsafe. A run that imported nothing
-        // removed nothing, so the inventory is exactly what it was when the
-        // press started and an immediate retry costs nothing.
-        sendLocked = importedCount > 0;
+            // At least one removal was confirmed this run — see importSelected's
+            // javadoc for why that makes an immediate second run unsafe. A run
+            // that imported nothing removed nothing, so the inventory is exactly
+            // what it was when the press started and an immediate retry costs
+            // nothing.
+            sendLocked = importedCount > 0;
+        }
+        // importRunInFlight must clear here regardless of the generation check
+        // above: it tracks whether ANY dispatched chain -- current or stale --
+        // is still running, not this build's UI state, and layout() deliberately
+        // never resets it (see its own javadoc, race-fix Finding 1). Gating this
+        // on the generation match too would leave the flag stuck true forever
+        // the first time a rebuild happened mid-run, since nothing else would
+        // ever clear it -- refusing every future run, not just the racing one
+        // this guard exists to stop. refreshSendButton() reads the CURRENT
+        // sendLocked/selectedSlots either way, so re-arming the button here is
+        // correct for whichever build is actually live now, stale run or not.
+        importRunInFlight = false;
         refreshSendButton();
-        return new ImportRunResult(importedCount, rejectedCount, abortReason);
+        // The completion callback still fires even for a superseded run: a test
+        // driving dispatchImportStack directly (without going through a second
+        // layout() call) never sees myGeneration diverge, and production's own
+        // no-op default callback makes this branch inert there regardless.
+        onComplete.accept(new ImportRunResult(importedCount, rejectedCount, abortReason));
     }
 
     private static void collectReasons(VaultApiClient.ImportResult result, Set<String> into) {

@@ -8,25 +8,34 @@ import net.minecraft.server.permissions.Permissions;
  * gamemaster gate vanilla imposes on the two live-item-mutating commands this
  * mod sends: {@code /give} (used by {@link CheckoutTab#claim}) and {@code
  * /item replace entity ... with ...} (used by {@link
- * dev.nategriff.mmocpg.InventoryScanner#removeImportedStack}, called from
- * {@link ImportTab#runImport}). See issue #59.
+ * dev.nategriff.mmocpg.InventoryScanner#removeImportedStack}/{@link
+ * dev.nategriff.mmocpg.InventoryScanner#reduceImportedStack}). Issue #59
+ * added the first two call sites — {@link ImportTab#runImport} and {@link
+ * CheckoutTab#claim} — and issue #76 added {@link ShopTab}'s two
+ * inventory-sell entry points, {@link ShopTab#runInventorySell} and {@link
+ * ShopTab#sellRowFromInventory(VaultScreen, String, Button)}, which minted/
+ * removed without this same gate despite dispatching the identical {@code
+ * /item replace} command.
  *
  * <h2>Why this exists at all</h2>
  *
- * <p>{@code LocalPlayer.connection.sendCommand(String)} — what both call
- * sites eventually use — is fire-and-forget: it enqueues the command packet
- * and returns immediately, with no reply the client can use to learn whether
- * the server actually ran it. Without a client-side permission check first,
- * a claim on a fresh survival world (cheats off, no server op) silently
- * no-ops the {@code /give} while the vault is told the item was successfully
- * handed over and marks it {@code Consumed} — permanent, silent item loss.
- * An import fails the opposite way: the vault mint is a plain HTTP call that
- * always succeeds on its own terms, so a rejected {@code /item replace}
- * leaves the player holding the physical stack <em>and</em> a fresh vault
- * copy — duplication, repeatable at will. Neither failure produces an
- * exception or a return value this mod can see; the only fix available on
- * the client is to not send the command at all when the gate is not going to
- * pass server-side anyway.
+ * <p>{@code LocalPlayer.connection.sendCommand(String)} — what every call
+ * site above eventually uses — is fire-and-forget: it enqueues the command
+ * packet and returns immediately, with no reply the client can use to learn
+ * whether the server actually ran it. Without a client-side permission check
+ * first, a claim on a fresh survival world (cheats off, no server op)
+ * silently no-ops the {@code /give} while the vault is told the item was
+ * successfully handed over and marks it {@code Consumed} — permanent, silent
+ * item loss. An import or a Shop inventory-sell fails the opposite way: the
+ * vault call is a plain HTTP request that always succeeds on its own terms
+ * regardless of whether the paired {@code /item replace} actually landed, so
+ * a rejected removal (pre-issues-#76/#78, immediately; post-fix, only once
+ * confirmation is added to the picture — see {@code InventoryScanner}'s own
+ * javadoc) leaves the player holding the physical stack <em>and</em> the
+ * vault's credit for it — duplication, repeatable at will. Neither failure
+ * produces an exception or a return value this mod can see; the only fix
+ * available on the client is to not send the command at all when the gate is
+ * not going to pass server-side anyway.
  *
  * <h2>The exact permission check, corroborated against the real 26.2 jar</h2>
  *

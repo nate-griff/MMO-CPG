@@ -19,9 +19,11 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -45,11 +47,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link HttpServer} answering the way the vault does, and everything else is
  * driven through {@code ImportTab}'s package-private seams — {@code layout},
  * which {@code build()} itself calls once it has a scan, and
- * {@code importSelected}, which takes an already-scanned list and a slot
- * remover rather than a {@code LocalPlayer}. Same concession
- * {@code ShopTabTest} makes for {@code sellFromInventory}, and for the same
- * reason: a {@code ScannedStack} is a record over an int and a DTO, but a
- * player needs a running game.
+ * {@code importSelected}, which takes an already-scanned list and a {@link
+ * ImportTab.ConfirmingRemover} rather than a {@code LocalPlayer}. Same
+ * concession {@code ShopTabTest} makes for {@code sellFromInventory}, and for
+ * the same reason: a {@code ScannedStack} is a record over an int and a DTO,
+ * but a player needs a running game.
+ *
+ * <p>Issues #76/#78 made {@code importSelected} asynchronous in production —
+ * it now waits on a background-scheduled removal confirmation before calling
+ * the vault for each stack — but {@link FakeConfirmingRemover} below answers
+ * its confirmation callback synchronously, the same instant it is asked, so
+ * every test in this class can stay a plain synchronous assertion: by the
+ * time {@code tab.importSelected(...)} returns, the whole chain (fake
+ * confirmation, then the real HTTP call against the fake vault) has already
+ * run to completion. {@link #importSelected} below is the small helper that
+ * captures the result {@code onComplete} now reports instead of a synchronous
+ * return value.
  */
 class ImportTabTest {
     private static final String IMPORT_PATH = "/api/players/me/items/import";
@@ -141,14 +154,89 @@ class ImportTabTest {
         importServer(body -> accepted.stream().anyMatch(body::contains) ? 200 : 422);
     }
 
-    /** Collects the slots the run asked to have emptied, in order. */
-    private static final class RemovedSlots implements IntConsumer {
-        private final List<Integer> slots = new ArrayList<>();
+    /**
+     * Stands in for {@link InventoryScanner#removeImportedStackAndConfirm}
+     * without a live player: records every slot a removal was attempted for,
+     * synchronously answers the confirmation callback, and separately
+     * records the slots that actually confirmed — {@code confirmedSlots} is
+     * the direct replacement for the pre-#76/#78 {@code RemovedSlots.slots}
+     * this fixture used to be, since a stack import's HTTP call only ever
+     * follows a confirmed removal.
+     */
+    private static final class FakeConfirmingRemover implements ImportTab.ConfirmingRemover {
+        private final Set<Integer> slotsToFailConfirmation;
+        private final List<Integer> attemptedSlots = new ArrayList<>();
+        private final List<Integer> confirmedSlots = new ArrayList<>();
+
+        FakeConfirmingRemover() {
+            this(Set.of());
+        }
+
+        /** @param slotsToFailConfirmation slots whose confirmation callback reports {@code false} */
+        FakeConfirmingRemover(Set<Integer> slotsToFailConfirmation) {
+            this.slotsToFailConfirmation = slotsToFailConfirmation;
+        }
 
         @Override
-        public void accept(int slotIndex) {
-            slots.add(slotIndex);
+        public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+            attemptedSlots.add(slotIndex);
+            boolean confirmed = !slotsToFailConfirmation.contains(slotIndex);
+            if (confirmed) {
+                confirmedSlots.add(slotIndex);
+            }
+            onConfirmed.accept(confirmed);
         }
+    }
+
+    /**
+     * The race-fix Finding 1 counterpart to {@link FakeConfirmingRemover}:
+     * this one never answers its own confirmation callback until the test
+     * explicitly releases it. A real {@link InventoryScanner#removeImportedStackAndConfirm}
+     * is genuinely still pending for up to ~1.75s (250+500+1000ms across 3
+     * retry attempts) while its background read-back runs — exactly the
+     * window {@code sdd/issues-76-78-race-fix-brief.md}'s Finding 1 describes
+     * a rebuild being able to land inside. {@link FakeConfirmingRemover}
+     * always answers inline, which is exactly why that race was not covered
+     * before: there was never a window in which a second run could even be
+     * attempted while the first was still "in flight".
+     *
+     * <p>{@code pendingCallbacks} is a list, not a map keyed by slot: two
+     * independent chains racing over the <em>same</em> slot — the actual
+     * failure shape this is for — must each get their own held callback
+     * rather than the second silently clobbering the first's.
+     */
+    private static final class HoldingConfirmingRemover implements ImportTab.ConfirmingRemover {
+        private final List<Integer> attemptedSlots = new ArrayList<>();
+        private final List<Consumer<Boolean>> pendingCallbacks = new ArrayList<>();
+
+        @Override
+        public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+            attemptedSlots.add(slotIndex);
+            pendingCallbacks.add(onConfirmed);
+        }
+
+        /** Answers every callback captured so far, in arrival order, each reporting {@code confirmed}. */
+        void releaseAll(boolean confirmed) {
+            List<Consumer<Boolean>> toRelease = new ArrayList<>(pendingCallbacks);
+            pendingCallbacks.clear();
+            for (Consumer<Boolean> callback : toRelease) {
+                callback.accept(confirmed);
+            }
+        }
+    }
+
+    /**
+     * Runs {@code tab.importSelected} to completion and returns the result the
+     * completion callback received — the replacement for the synchronous
+     * return value {@code importSelected} used to hand back directly, before
+     * issues #76/#78 gave it a removal-confirmation step to wait on. Safe to
+     * treat as synchronous here because {@link FakeConfirmingRemover} always
+     * answers inline — see the class javadoc.
+     */
+    private ImportTab.ImportRunResult importSelected(VaultApiClient targetClient, ImportTab.ConfirmingRemover remover) {
+        AtomicReference<ImportTab.ImportRunResult> result = new AtomicReference<>();
+        tab.importSelected(targetClient, remover, result::set);
+        return result.get();
     }
 
     private static Button sendButton() {
@@ -286,15 +374,15 @@ class ImportTabTest {
     @Test
     void onlyTheSelectedStacksAreSentAndRemoved() {
         importServer(body -> 200);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 64), stack(4, SWORD, 1), stack(9, DIRT, 32)), 10);
 
         tab.setSelected(4, false);
-        ImportTab.ImportRunResult result = tab.importSelected(client, removed);
+        ImportTab.ImportRunResult result = importSelected(client, removed);
 
         assertEquals(2, importRequests.size(), "the deselected stack must never reach the vault");
         assertTrue(importRequests.stream().noneMatch(b -> b.contains(SWORD)), importRequests.toString());
-        assertEquals(List.of(0, 9), removed.slots, "only the sent-and-confirmed slots may be emptied");
+        assertEquals(List.of(0, 9), removed.confirmedSlots, "only the sent-and-confirmed slots may be emptied");
         assertEquals(2, result.importedCount());
         assertEquals(0, result.rejectedCount());
         assertNull(result.abortReason());
@@ -306,7 +394,7 @@ class ImportTabTest {
         importServer(body -> 200);
         tab.layout(List.of(stack(0, COAL, 64), stack(1, COAL, 64), stack(2, COAL, 64)), 10);
 
-        tab.importSelected(client, new RemovedSlots());
+        tab.importSelected(client, new FakeConfirmingRemover());
 
         assertEquals(3, importRequests.size(), "three stacks must be three requests, not one batch");
         for (String body : importRequests) {
@@ -316,26 +404,91 @@ class ImportTabTest {
     }
 
     /**
-     * A rejection is an ordinary outcome — a player carrying something the
-     * vault's catalog does not know — so it must not end the run. It must also
-     * leave the stack exactly where it is: removing on an unconfirmed answer
-     * destroys an item that never reached the vault.
+     * Before issues #76/#78, a vault-side rejection was an ordinary outcome
+     * that never ended the run — safe, because the stack had not been
+     * touched yet (the old order minted first, removed second). A
+     * <em>vault-side</em> rejection no longer gets that treatment — see
+     * {@link #aVaultRejectionAfterAConfirmedRemovalIsReportedAsALossAndStopsTheRun}
+     * for that property pinned directly, since removal now happens, and is
+     * confirmed, before the vault is ever asked. What still <em>is</em> safe
+     * to skip past is a stack whose removal could not even be confirmed:
+     * nothing was sent to the vault for it, so there is nothing to have
+     * lost, and the run carries on to the rest of the selection exactly as a
+     * vault rejection used to let it — just via a different mechanism than
+     * before the fix.
      */
     @Test
-    void aRejectedStackIsSkippedRatherThanAbortingTheRun() {
+    void anUnconfirmedStackIsSkippedAndTheRunStillImportsTheRest() {
         importServerAccepting(COAL);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover(Set.of(0));
         tab.layout(List.of(stack(0, SWORD, 1), stack(1, COAL, 5), stack(2, COAL, 5)), 10);
 
-        ImportTab.ImportRunResult result = tab.importSelected(client, removed);
+        ImportTab.ImportRunResult result = importSelected(client, removed);
 
-        assertEquals(3, importRequests.size(), "every selected stack must still have been offered");
-        assertEquals(List.of(1, 2), removed.slots, "a rejected stack must survive");
+        assertEquals(2, importRequests.size(), "slot 0's removal was never confirmed, so the vault must never see it");
+        assertTrue(importRequests.stream().noneMatch(b -> b.contains(SWORD)), importRequests.toString());
+        assertEquals(List.of(1, 2), removed.confirmedSlots, "slots 1 and 2 were removed and imported normally");
         assertEquals(2, result.importedCount());
+        assertEquals(1, result.rejectedCount(), "the unconfirmed slot 0 counts alongside an ordinary rejection");
+        assertNull(result.abortReason(), "an unconfirmed removal is a skip, not an abort");
+    }
+
+    /**
+     * Issues #76/#78's actual fix, pinned directly: a removal that cannot be
+     * confirmed must never be minted into the vault, and must be reported
+     * distinctly from an ordinary vault-side rejection so a player (or a
+     * report) can tell "the vault said no" apart from "we couldn't even tell
+     * whether the item left your inventory".
+     */
+    @Test
+    void aFailedRemovalConfirmationNeverCallsTheVaultAndSaysSo() {
+        importServer(body -> 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover(Set.of(0));
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(1, importRequests.size(), "the unconfirmed stack must never reach the vault");
+        assertTrue(importRequests.stream().noneMatch(b -> b.contains(COAL)), importRequests.toString());
+        assertEquals(List.of(0, 1), removed.attemptedSlots, "the removal must still have been attempted");
+        assertEquals(List.of(1), removed.confirmedSlots, "only the confirmed slot may be treated as removed");
+        assertEquals(1, result.importedCount());
         assertEquals(1, result.rejectedCount());
-        assertNull(result.abortReason());
-        assertTrue(tab.statusMessage().contains("Imported 2, rejected 1"), tab.statusMessage());
-        assertTrue(tab.statusMessage().contains("not in catalog"), tab.statusMessage());
+        assertNull(result.abortReason(), "an unconfirmed removal is skipped, not an abort");
+        assertTrue(
+            tab.statusMessage().contains("could not confirm the item left your inventory"),
+            tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("nothing was sent to the vault"), tab.statusMessage());
+    }
+
+    /**
+     * The residual risk issues #76/#78 accept rather than hide: once a
+     * removal <em>is</em> confirmed, the item is genuinely gone before the
+     * vault is asked about it, so an in-band vault rejection after that point
+     * is a real loss, not a safe no-op — and must say so plainly. But an
+     * in-band rejection ("not in catalog") is the vault's ordinary per-item
+     * verdict, not a sign anything is broken — a real inventory routinely
+     * holds items the vault does not track — so unlike a genuine vault
+     * failure, this must not abort the rest of the run: doing so would make
+     * importing a mixed selection next to useless, destroying the first
+     * uncatalogued item found and refusing to even attempt the rest.
+     */
+    @Test
+    void aVaultRejectionAfterAConfirmedRemovalIsReportedAsALossButTheRunContinues() {
+        importServerAccepting(DIRT); // COAL always rejected in-band; DIRT accepted
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(0, 1), removed.confirmedSlots,
+            "both removals were confirmed — the first stack's loss must not stop the second from being attempted");
+        assertEquals(2, importRequests.size(), "the run must continue past an ordinary in-band rejection");
+        assertEquals(1, result.importedCount(), "the second (accepted) stack must still import");
+        assertEquals(1, result.rejectedCount());
+        assertNull(result.abortReason(), "an ordinary in-band rejection must not abort the run");
+        assertTrue(tab.statusMessage().contains("may be lost"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
 
     /**
@@ -347,36 +500,50 @@ class ImportTabTest {
     @Test
     void aServerErrorAbortsTheRestOfTheRun() {
         importServer(body -> body.contains(SWORD) ? 500 : 200);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 5), stack(1, SWORD, 1), stack(2, COAL, 5)), 10);
 
-        ImportTab.ImportRunResult result = tab.importSelected(client, removed);
+        ImportTab.ImportRunResult result = importSelected(client, removed);
 
         assertEquals(2, importRequests.size(), "the run must stop at the failure, not carry on to slot 2");
-        assertEquals(List.of(0), removed.slots);
+        assertEquals(List.of(0, 1), removed.confirmedSlots,
+            "slot 1's removal was confirmed before the vault call failed — it is a loss, not a survivor");
         assertEquals(1, result.importedCount());
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
 
+    /**
+     * The residual-risk case again, this time via a transport failure rather
+     * than an in-band rejection: the removal is confirmed (the fake remover
+     * has no way to know the vault is unreachable) before the HTTP call ever
+     * runs, so by the time it throws the stack is already gone — a loss, not
+     * a survivor, matching {@code aServerErrorAbortsTheRestOfTheRun}'s
+     * post-confirmation-failure case above.
+     */
     @Test
-    void anUnreachableVaultAbortsWithoutRemovingAnything() throws IOException {
-        RemovedSlots removed = new RemovedSlots();
+    void anUnreachableVaultStopsAfterTheFirstConfirmedRemovalIsLost() throws IOException {
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 5), stack(1, COAL, 5)), 10);
 
-        ImportTab.ImportRunResult result = tab.importSelected(unreachableClient(), removed);
+        ImportTab.ImportRunResult result = importSelected(unreachableClient(), removed);
 
-        assertTrue(removed.slots.isEmpty(), "an unimported stack must survive");
+        assertEquals(List.of(0), removed.confirmedSlots,
+            "the first stack's removal was confirmed before the unreachable vault call failed");
+        assertEquals(List.of(0), removed.attemptedSlots,
+            "the run must stop rather than attempt slot 1's removal too");
         assertEquals(0, result.importedCount());
         assertNotEquals(null, result.abortReason());
+        assertTrue(result.abortReason().contains("may be lost"), result.abortReason());
     }
 
     /**
      * Carried forward from the all-or-nothing version, and the reason it is
-     * carried forward is unchanged: {@code InventoryScanner.removeImportedStack}
-     * is fire-and-forget, so a second press before the server has applied the
-     * removals would re-send stacks the client still shows and mint duplicates
-     * in the vault.
+     * carried forward is unchanged: even a <em>confirmed</em> removal only
+     * tells this mod the slot was empty a moment ago, not that a second
+     * concurrent run against the same (already re-scanned) slots would be
+     * safe — the lock exists so a second press cannot start a second run
+     * over the same selection at all.
      */
     @Test
     void aRunThatImportedSomethingLocksTheSendButton() {
@@ -385,7 +552,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, COAL, 5)), 10);
         tab.useSendButtonForTests(button);
 
-        tab.importSelected(client, new RemovedSlots());
+        tab.importSelected(client, new FakeConfirmingRemover());
 
         assertFalse(button.active, "a run that removed stacks must not be immediately repeatable");
         assertNotEquals("Send Selected (1)", button.getMessage().getString(),
@@ -405,7 +572,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, SWORD, 1)), 10);
         tab.useSendButtonForTests(button);
 
-        ImportTab.ImportRunResult result = tab.importSelected(client, new RemovedSlots());
+        ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
 
         assertEquals(0, result.importedCount());
         assertEquals(1, result.rejectedCount());
@@ -425,7 +592,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
         tab.useSendButtonForTests(button);
 
-        tab.importSelected(client, new RemovedSlots());
+        tab.importSelected(client, new FakeConfirmingRemover());
         assertFalse(button.active);
 
         tab.setSelected(0, false);
@@ -447,7 +614,7 @@ class ImportTabTest {
         tab.useSendButtonForTests(button);
 
         tab.setAllSelected(false);
-        ImportTab.ImportRunResult result = tab.importSelected(client, new RemovedSlots());
+        ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
 
         assertEquals(0, importRequests.size(), "an empty selection must not fall back to sending everything");
         assertEquals(0, result.importedCount());
@@ -463,11 +630,105 @@ class ImportTabTest {
         importServer(body -> 200);
         tab.layout(List.of(), 10);
 
-        ImportTab.ImportRunResult result = tab.importSelected(client, new RemovedSlots());
+        ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
 
         assertEquals(0, importRequests.size());
         assertEquals(0, result.importedCount());
         assertFalse(tab.statusMessage().isEmpty());
+    }
+
+    // ------------------------------------------------------------------
+    // Race-fix Finding 1 (sdd/issues-76-78-race-fix-brief.md): a rebuild
+    // mid-run must not let a second run start while the first is still
+    // genuinely pending. ImportTab.layout() used to reset importRunInFlight
+    // unconditionally on every rebuild -- including VaultScreen.switchTo
+    // re-selecting this already-active tab, which discards and rebuilds on
+    // this SAME live instance -- so a run still waiting on a background
+    // read-back could be re-armed and started a second time over the same
+    // physical slots. Both chains' removals would then target the same slot,
+    // and once the (idempotent) removal landed, both confirmations could
+    // succeed and both mint into the vault.
+    // ------------------------------------------------------------------
+
+    /**
+     * Reproduces the race directly, per the brief's own prescription: start a
+     * run with a remover that does not answer synchronously (genuinely still
+     * pending), simulate the mid-run rebuild via a second {@code layout()}
+     * call, attempt a second run, and confirm it is refused outright — then
+     * release the first run's held confirmation and confirm only one vault
+     * call ever happens for the slot.
+     */
+    @Test
+    void aRebuildMidRunDoesNotLetASecondRunStartWhileTheFirstIsStillPending() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+
+        // Start the first run. HoldingConfirmingRemover never answers on its
+        // own, so this leaves the chain genuinely pending -- the real
+        // ~250ms-1.75s window a background read-back retry occupies, not a
+        // FakeConfirmingRemover's inline round trip.
+        tab.importSelected(client, remover);
+        assertEquals(List.of(0), remover.attemptedSlots, "the first run's removal must have been attempted");
+
+        // Simulate the rebuild VaultScreen.switchTo triggers when the player
+        // switches away from Import and back to it on the SAME instance,
+        // mid-run -- layout() is exactly what build() calls, and it re-ticks
+        // everything by default (see the class javadoc), so the same slot is
+        // selected again without the test having to fake that separately.
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+
+        // Attempt a second run over the freshly-reselected stack.
+        tab.importSelected(client, remover);
+
+        assertEquals(List.of(0), remover.attemptedSlots,
+            "a second run must be refused outright while the first is still pending -- its removal must "
+                + "never even be attempted a second time");
+
+        // Now let the one (and only) genuinely-dispatched run's held
+        // confirmation land.
+        remover.releaseAll(true);
+
+        assertEquals(1, importRequests.size(),
+            "only one vault call may ever happen for this slot once the pending run's confirmation lands");
+    }
+
+    /**
+     * The recovery half of the same fix: {@code importRunInFlight} must not
+     * get stuck true forever just because the run that clears it happened to
+     * be superseded by a rebuild before it finished — {@code
+     * finishImportRun} clears it unconditionally precisely so this cannot
+     * happen (see its own javadoc). The button stays disabled while the
+     * pending (stale-generation) run is genuinely still running, and once it
+     * finishes, a further rebuild's own, fresh run is free to dispatch and
+     * complete normally — proving the flag was actually released rather than
+     * left stuck.
+     */
+    @Test
+    void importRunInFlightRecoversOnceTheStaleRunActuallyFinishes() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+
+        tab.importSelected(client, remover);
+        // Rebuild mid-run -- this run's generation is now stale.
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        // Refused while the pending (stale) run is still outstanding.
+        tab.importSelected(client, remover);
+        assertEquals(1, remover.attemptedSlots.size(), "the second attempt must not have dispatched anything");
+
+        // Let the pending run finish.
+        remover.releaseAll(true);
+
+        // A further rebuild -- a fresh, non-stale scan and selection, as a
+        // real rebuild taken after the run actually finished would produce --
+        // proves importRunInFlight was actually cleared rather than left
+        // stuck true: a fresh run over a different stack dispatches and
+        // completes normally.
+        tab.layout(List.of(stack(1, DIRT, 5)), 10);
+        ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
+        assertEquals(1, result.importedCount(), "importRunInFlight must not be stuck true forever once the "
+            + "pending run genuinely finishes");
     }
 
     // ------------------------------------------------------------------
@@ -562,7 +823,7 @@ class ImportTabTest {
         importServer(body -> 200);
         tab.layout(stacks(8), 3);
 
-        tab.importSelected(client, new RemovedSlots());
+        tab.importSelected(client, new FakeConfirmingRemover());
 
         assertEquals(8, importRequests.size(), "every selected stack goes, on screen or not");
     }

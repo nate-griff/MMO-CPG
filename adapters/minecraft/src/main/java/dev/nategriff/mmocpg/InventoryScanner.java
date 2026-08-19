@@ -13,6 +13,13 @@ import net.minecraft.world.item.enchantment.ItemEnchantments;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Reads a player's live inventory into ImportItem candidates the vault's
@@ -95,9 +102,182 @@ public class InventoryScanner {
         return new VaultApiClient.ImportItem(nativeItemId, stack.getCount(), currentDurability, maxDurability, enchantments);
     }
 
+    // ------------------------------------------------------------------
+    // Read-back confirmation (issues #76/#78).
+    //
+    // sendCommand (below) is fire-and-forget: it enqueues the packet and
+    // returns immediately, with no reply this mod can use to learn whether
+    // the server actually applied the removal. Simply calling it and then
+    // immediately calling the vault next, in sequence, does not confirm
+    // anything -- it only changes which blind operation happens first. The
+    // only way to know the removal actually took effect is to read the same
+    // slot back, on the render thread, after giving the server a moment to
+    // process the command and sync the result back to the client -- the same
+    // ClientboundSetPlayerInventoryPacket / ClientboundContainerSetSlotPacket
+    // / ClientboundContainerSetContentPacket path any other inventory change
+    // takes (confirmed against the real 26.2 jar; see
+    // sdd/command-confirmation-research.md), landing on the exact
+    // Inventory.getItem(int) this class already calls from scanForImport.
+    //
+    // There is no existing tick-based delay mechanism in this mod to reuse.
+    // What exists three times -- LinkManager, WalletHud, CheckoutSessionKeeper
+    // -- is a background ScheduledExecutorService (daemon thread) firing
+    // after a wall-clock delay, with the result marshalled back to the render
+    // thread via Minecraft.getInstance().execute(...). confirmSlotState below
+    // copies that shape rather than inventing a new one.
+    // ------------------------------------------------------------------
+
     /**
-     * Called once per successfully-imported stack, right after the vault confirms
-     * the mint, to destroy the physical item now that the vault owns it.
+     * How long to wait before the first read-back check, and the base of the
+     * doubling backoff {@link #confirmSlotState} applies between subsequent
+     * attempts (250ms, then 500ms, then 1000ms for the default {@link
+     * #CONFIRM_MAX_ATTEMPTS} of 3) -- long enough that an ordinary command
+     * round trip has almost always already landed by the first check, short
+     * enough that a genuine removal is confirmed well within a second even
+     * when it is not.
+     */
+    static final long CONFIRM_INITIAL_DELAY_MS = 250;
+
+    /**
+     * How many times the read-back is retried before giving up and reporting
+     * "not confirmed". Covers ordinary network/tick jitter (the server was a
+     * frame or two late applying and syncing the change) without turning a
+     * genuine failure -- the command never ran at all, e.g. EssentialsX
+     * shadowing {@code /item} per {@code VaultConfig}'s
+     * {@code useNamespacedCommands} history -- into an unbounded wait.
+     */
+    static final int CONFIRM_MAX_ATTEMPTS = 3;
+
+    /**
+     * The delay-scheduling capability {@link #confirmSlotState} needs,
+     * narrowed to exactly one method rather than the full JDK {@link
+     * ScheduledExecutorService} interface so a test can fake it the same way
+     * {@code ShopTab}'s {@code ManualExecutor} fakes a plain {@link Executor}
+     * -- a queue of {@code (task, delayMs)} pairs the test runs on demand,
+     * with no real wall-clock wait and no need to implement every method
+     * {@code ScheduledExecutorService} declares.
+     */
+    @FunctionalInterface
+    public interface DelayScheduler {
+        void schedule(Runnable task, long delayMs);
+    }
+
+    /**
+     * Backs {@link #PRODUCTION_DELAY_SCHEDULER}. A single-threaded daemon
+     * executor, process-wide rather than per-call, for {@code ShopTab.TRADE_EXECUTOR}'s
+     * reason: it is created once and never needs shutting down, and every
+     * confirmation this mod ever schedules is happy to queue behind any
+     * other rather than spawn its own thread.
+     */
+    private static final ScheduledExecutorService CONFIRM_EXECUTOR = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "mmocpg-inventory-confirm");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** Production {@link DelayScheduler}, wired to {@link #CONFIRM_EXECUTOR}. */
+    public static final DelayScheduler PRODUCTION_DELAY_SCHEDULER =
+        (task, delayMs) -> CONFIRM_EXECUTOR.schedule(task, delayMs, TimeUnit.MILLISECONDS);
+
+    /**
+     * A slot that a removal command should have emptied entirely -- the
+     * expected post-state for {@link #removeImportedStackAndConfirm}.
+     */
+    static Predicate<ItemStack> expectEmptySlot() {
+        return ItemStack::isEmpty;
+    }
+
+    /**
+     * A slot that a reduce command should have left holding exactly {@code
+     * expectedQuantity} of {@code nativeItemId} -- the expected post-state
+     * for {@link #reduceImportedStackAndConfirm}. Matched on native item id
+     * and count only, not durability/enchantments: those came straight off
+     * the same live stack the command's own component overrides were built
+     * from (see {@link #reduceImportedStack}'s javadoc), so id and count are
+     * exactly the part a broken or shadowed command would actually get
+     * wrong -- either the slot was never touched (still the original id and
+     * count) or the server rejected/ignored the command outright.
+     */
+    static Predicate<ItemStack> expectReducedTo(String nativeItemId, long expectedQuantity) {
+        return stack -> !stack.isEmpty()
+            && stack.getCount() == expectedQuantity
+            && nativeItemId.equals(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
+    }
+
+    /**
+     * Repeatedly re-reads a slot's state, via {@code currentState}, until it
+     * matches {@code matchesExpected} or {@link #CONFIRM_MAX_ATTEMPTS} is
+     * exhausted, and reports the outcome to {@code onResult} exactly once.
+     *
+     * <p>{@code currentState} is a {@link Supplier} rather than a {@code
+     * (LocalPlayer, int)} pair so this method -- the actual retry/backoff/
+     * marshalling logic -- is unit-testable without a live game: {@link
+     * #removeImportedStackAndConfirm}/{@link #reduceImportedStackAndConfirm}
+     * are the only production callers, and they are the ones that close over
+     * a real {@code player.getInventory().getItem(slotIndex)}, the same
+     * split {@code ImportTab}/{@code ShopTab} already use between a
+     * live-player production entry point and a testable core.
+     *
+     * <p>{@code onResult} is always invoked from inside {@code
+     * renderThreadExecutor}'s execution, never directly from {@code
+     * delayScheduler}'s thread -- callers may safely touch render-thread-only
+     * state (widgets, {@code LocalPlayer}) from inside it, exactly as {@link
+     * #removeImportedStack}/{@link #reduceImportedStack} themselves require.
+     */
+    static void confirmSlotState(
+        Supplier<ItemStack> currentState,
+        Predicate<ItemStack> matchesExpected,
+        DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        Consumer<Boolean> onResult
+    ) {
+        confirmSlotState(currentState, matchesExpected, delayScheduler, renderThreadExecutor,
+            CONFIRM_INITIAL_DELAY_MS, CONFIRM_MAX_ATTEMPTS, onResult);
+    }
+
+    /**
+     * Reads as recursion but never grows the call stack: each attempt that
+     * does not confirm ends by handing the next one to {@code delayScheduler},
+     * which enqueues rather than running inline, so the stack unwinds between
+     * attempts regardless of how many are needed -- the same shape {@code
+     * ShopTab.dispatchInventorySellStack} uses for its own per-stack loop.
+     */
+    private static void confirmSlotState(
+        Supplier<ItemStack> currentState,
+        Predicate<ItemStack> matchesExpected,
+        DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        long delayMs,
+        int attemptsRemaining,
+        Consumer<Boolean> onResult
+    ) {
+        delayScheduler.schedule(() -> renderThreadExecutor.execute(() -> {
+            ItemStack current = currentState.get();
+            if (matchesExpected.test(current)) {
+                onResult.accept(true);
+            } else if (attemptsRemaining > 1) {
+                confirmSlotState(currentState, matchesExpected, delayScheduler, renderThreadExecutor,
+                    delayMs * 2, attemptsRemaining - 1, onResult);
+            } else {
+                onResult.accept(false);
+            }
+        }), delayMs);
+    }
+
+    /**
+     * Sends the command that should destroy the physical stack at {@code
+     * slotIndex}, but — as of issues #76/#78 — does not by itself confirm
+     * anything: {@code sendCommand} enqueues the packet and returns
+     * immediately, with no reply this mod can use to learn whether the
+     * server actually applied it. Every production call site now sends this
+     * <em>before</em> the corresponding vault call (mint or sell) rather than
+     * after, and only proceeds to the vault once {@link
+     * #removeImportedStackAndConfirm} (which wraps this call together with
+     * the read-back check) reports the slot is genuinely empty — see that
+     * method's javadoc for why a real removal-then-credit fix needs a
+     * read-back and not just a reorder. This method is still exposed
+     * separately from the confirming wrapper so its exact command string
+     * stays testable via {@link #buildRemoveCommand} without a live player.
      *
      * <h2>Why this sends a command instead of just emptying the stack</h2>
      *
@@ -151,6 +331,46 @@ public class InventoryScanner {
     static String buildRemoveCommand(int slotIndex, boolean useNamespacedCommands) {
         String itemCommandName = useNamespacedCommands ? "minecraft:item" : "item";
         return itemCommandName + " replace entity @s " + commandSlotName(slotIndex) + " with minecraft:air";
+    }
+
+    /**
+     * Issues #76/#78's actual fix for the import/sell duplication bug: sends
+     * {@link #removeImportedStack} and then confirms it took effect by
+     * re-reading the same slot back, rather than trusting the fire-and-forget
+     * send and immediately telling the vault the item is gone.
+     *
+     * <p>{@code onResult} receives {@code true} once the slot reads back
+     * empty, or {@code false} once {@link #CONFIRM_MAX_ATTEMPTS} read-backs
+     * have all still shown the original stack — a permission failure
+     * (no gamemaster level), a shadowed command (EssentialsX et al., see
+     * {@code VaultConfig#useNamespacedCommands}'s history), or ordinary
+     * packet loss all look identical from here: the slot never changed.
+     * Callers must not call the vault until {@code onResult} reports {@code
+     * true}, and must leave the stack alone (nothing left to undo — it was
+     * never removed) when it reports {@code false}. See {@link
+     * #confirmSlotState} for the retry/backoff/marshalling mechanics this
+     * wraps.
+     *
+     * @param delayScheduler production callers pass {@link
+     *                       #PRODUCTION_DELAY_SCHEDULER}; a test passes a fake
+     *                       that runs its queued checks on demand instead of
+     *                       waiting on the real clock
+     * @param renderThreadExecutor where the read-back itself, and {@code
+     *                             onResult}, run — {@code Minecraft.getInstance()::execute}
+     *                             in production, matching every other
+     *                             background-to-render-thread hop in this mod
+     */
+    public static void removeImportedStackAndConfirm(
+        LocalPlayer player,
+        int slotIndex,
+        boolean useNamespacedCommands,
+        DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        Consumer<Boolean> onResult
+    ) {
+        removeImportedStack(player, slotIndex, useNamespacedCommands);
+        confirmSlotState(() -> player.getInventory().getItem(slotIndex), expectEmptySlot(),
+            delayScheduler, renderThreadExecutor, onResult);
     }
 
     /**
@@ -266,6 +486,31 @@ public class InventoryScanner {
         String itemCommandName = useNamespacedCommands ? "minecraft:item" : "item";
         return itemCommandName + " replace entity @s " + commandSlotName(slotIndex)
             + " with " + itemArgument(item) + " " + remainingQuantity;
+    }
+
+    /**
+     * {@link #reduceImportedStack}'s counterpart to {@link
+     * #removeImportedStackAndConfirm} — sends the reduce command and confirms
+     * the slot actually ends up holding exactly {@code remainingQuantity} of
+     * {@code item.nativeItemId()} before {@code onResult} reports success.
+     * See {@link #removeImportedStackAndConfirm}'s javadoc for the full
+     * reasoning; this differs only in which post-state {@link
+     * #expectReducedTo} checks for.
+     */
+    public static void reduceImportedStackAndConfirm(
+        LocalPlayer player,
+        int slotIndex,
+        VaultApiClient.ImportItem item,
+        long remainingQuantity,
+        boolean useNamespacedCommands,
+        DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        Consumer<Boolean> onResult
+    ) {
+        reduceImportedStack(player, slotIndex, item, remainingQuantity, useNamespacedCommands);
+        confirmSlotState(() -> player.getInventory().getItem(slotIndex),
+            expectReducedTo(item.nativeItemId(), remainingQuantity),
+            delayScheduler, renderThreadExecutor, onResult);
     }
 
     /**

@@ -1,11 +1,33 @@
 package dev.nategriff.mmocpg;
 
+import net.minecraft.SharedConstants;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.core.HolderSet;
+import net.minecraft.core.component.DataComponentInitializers;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.tags.TagKey;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Covers {@link InventoryScanner#buildRemoveCommand} and {@link
@@ -17,16 +39,57 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * commandSlotName}'s own slot-index mapping is exercised indirectly here
  * (slot 0) but is not the point of this test class.
  *
- * <p>No {@code Bootstrap.bootStrap()} or real {@code ItemStack} is needed for
- * the reduce-command tests, unlike {@code CheckoutTabTest}'s equivalent
- * coverage for {@code buildGiveCommand}: {@link VaultApiClient.ImportItem}
- * already carries exact durability and enchantment data (see {@link
- * InventoryScanner#damageOverride(VaultApiClient.ImportItem)}'s and {@link
- * InventoryScanner#enchantmentsOverride(VaultApiClient.ImportItem)}'s own
- * javadoc for why), so there is no reference {@code ItemStack} or
- * registry lookup in the path being tested.
+ * <p>Issues #76/#78 added {@link InventoryScanner#confirmSlotState} — the
+ * retry/backoff/render-thread-marshal engine behind {@link
+ * InventoryScanner#removeImportedStackAndConfirm}/{@link
+ * InventoryScanner#reduceImportedStackAndConfirm} — and its own coverage
+ * lives here too, via {@link FakeDelayScheduler} and {@link ManualExecutor}:
+ * {@code confirmSlotState} takes a {@code Supplier<ItemStack>} rather than a
+ * {@code (LocalPlayer, int slotIndex)} pair specifically so this retry logic
+ * is unit-testable without a live game — see that method's own javadoc.
+ * {@code expectEmptySlot}/{@code expectReducedTo} need a real {@link
+ * ItemStack} and {@code Bootstrap.bootStrap()} for the registry lookup
+ * {@code expectReducedTo} makes, unlike the reduce-command tests below.
  */
 class InventoryScannerTest {
+
+    @BeforeAll
+    static void bootstrapGameRegistries() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        bakeItemComponents();
+    }
+
+    /**
+     * {@code Bootstrap.bootStrap()} alone is not enough for {@code new
+     * ItemStack(Items.COAL, 1)} — in 26.2 an item's default components are
+     * baked from {@code BuiltInRegistries.DATA_COMPONENT_INITIALIZERS}
+     * against a {@link HolderLookup.Provider} and bound onto each item's
+     * registry holder at runtime (the server does this in {@code
+     * ReloadableServerResources}); skip the bake and the constructor throws
+     * {@code NullPointerException: Components not bound yet}. Copied
+     * verbatim from {@code CheckoutTabTest.bakeItemComponents} — see that
+     * copy's own javadoc for why {@link TagTolerantLookup} is needed on top
+     * of {@link VanillaRegistries#createLookup()}.
+     */
+    private static void bakeItemComponents() {
+        HolderLookup.Provider vanilla = VanillaRegistries.createLookup();
+        HolderLookup.Provider tagTolerant = HolderLookup.Provider.create(
+            vanilla.listRegistries().map(TagTolerantLookup::new));
+        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(tagTolerant)
+            .forEach(DataComponentInitializers.PendingComponents::apply);
+    }
+
+    private record TagTolerantLookup<T>(HolderLookup.RegistryLookup<T> parent)
+        implements HolderLookup.RegistryLookup.Delegate<T> {
+        /** {@code HolderSet.emptyNamed} is deprecated as a production call; standing in for an unloaded datapack is what it is for. */
+        @Override
+        @SuppressWarnings("deprecation")
+        public Optional<HolderSet.Named<T>> get(TagKey<T> tagKey) {
+            Optional<HolderSet.Named<T>> real = Delegate.super.get(tagKey);
+            return real.isPresent() ? real : Optional.of(HolderSet.emptyNamed(parent, tagKey));
+        }
+    }
 
     private static final String COAL = "minecraft:coal";
     private static final String IRON_SWORD = "minecraft:iron_sword";
@@ -208,5 +271,199 @@ class InventoryScannerTest {
             )), 1, false);
 
         assertEquals("item replace entity @s container.0 with minecraft:diamond_sword 1", command);
+    }
+
+    // ------------------------------------------------------------------
+    // Read-back confirmation (issues #76/#78): expectEmptySlot/expectReducedTo
+    // ------------------------------------------------------------------
+
+    @Test
+    void expectEmptySlotMatchesAnEmptyStackAndNothingElse() {
+        assertTrue(InventoryScanner.expectEmptySlot().test(ItemStack.EMPTY));
+        assertFalse(InventoryScanner.expectEmptySlot().test(new ItemStack(Items.COAL, 1)));
+    }
+
+    @Test
+    void expectReducedToMatchesTheExactItemAndCount() {
+        var predicate = InventoryScanner.expectReducedTo("minecraft:coal", 8);
+
+        assertTrue(predicate.test(new ItemStack(Items.COAL, 8)));
+        assertFalse(predicate.test(new ItemStack(Items.COAL, 9)), "a different count must not match");
+        assertFalse(predicate.test(new ItemStack(Items.DIRT, 8)), "a different item must not match");
+        assertFalse(predicate.test(ItemStack.EMPTY), "an empty slot is not \"reduced to N\" -- it is emptied");
+    }
+
+    // ------------------------------------------------------------------
+    // Read-back confirmation (issues #76/#78): confirmSlotState's retry/
+    // backoff/render-thread-marshal engine. FakeDelayScheduler and
+    // ManualExecutor stand in for InventoryScanner.PRODUCTION_DELAY_SCHEDULER
+    // and Minecraft.getInstance()::execute respectively -- same "make the
+    // background hop explicit and drive it by hand" concession WalletHudTest
+    // and ShopTabTest already use for their own background/render-thread
+    // splits.
+    // ------------------------------------------------------------------
+
+    /** Queues {@code (task, delayMs)} pairs instead of waiting on a real clock. */
+    private static final class FakeDelayScheduler implements InventoryScanner.DelayScheduler {
+        private final Deque<Runnable> tasks = new ArrayDeque<>();
+        private final List<Long> delaysMs = new ArrayList<>();
+
+        @Override
+        public void schedule(Runnable task, long delayMs) {
+            delaysMs.add(delayMs);
+            tasks.add(task);
+        }
+
+        boolean hasPending() {
+            return !tasks.isEmpty();
+        }
+
+        void runNext() {
+            Runnable task = tasks.poll();
+            if (task == null) {
+                throw new IllegalStateException("nothing scheduled");
+            }
+            task.run();
+        }
+    }
+
+    /** Queues tasks instead of running them inline, so a test can assert what ran on which "thread". */
+    private static final class ManualExecutor implements Executor {
+        private final Deque<Runnable> tasks = new ArrayDeque<>();
+
+        @Override
+        public void execute(Runnable command) {
+            tasks.add(command);
+        }
+
+        boolean hasPending() {
+            return !tasks.isEmpty();
+        }
+
+        void runNext() {
+            Runnable task = tasks.poll();
+            if (task == null) {
+                throw new IllegalStateException("nothing queued");
+            }
+            task.run();
+        }
+    }
+
+    /** A slot whose state a test can flip mid-run, standing in for a live {@code player.getInventory().getItem(slot)}. */
+    private static final class MutableSlot implements Supplier<ItemStack> {
+        private ItemStack current;
+
+        MutableSlot(ItemStack initial) {
+            this.current = initial;
+        }
+
+        @Override
+        public ItemStack get() {
+            return current;
+        }
+
+        void set(ItemStack next) {
+            this.current = next;
+        }
+    }
+
+    @Test
+    void confirmSlotStateSucceedsOnTheFirstAttemptWhenTheStateAlreadyMatches() {
+        FakeDelayScheduler scheduler = new FakeDelayScheduler();
+        ManualExecutor renderThread = new ManualExecutor();
+        MutableSlot slot = new MutableSlot(ItemStack.EMPTY);
+        AtomicBoolean result = new AtomicBoolean(false);
+        AtomicInteger callCount = new AtomicInteger();
+
+        InventoryScanner.confirmSlotState(slot, InventoryScanner.expectEmptySlot(), scheduler, renderThread,
+            confirmed -> { result.set(confirmed); callCount.incrementAndGet(); });
+
+        assertTrue(scheduler.hasPending(), "the first check must be scheduled, not run inline");
+        assertFalse(renderThread.hasPending());
+        assertEquals(0, callCount.get(), "onResult must not fire before the scheduled check runs");
+
+        scheduler.runNext();
+        assertTrue(renderThread.hasPending(), "the actual read-back must run on the render thread, not the scheduler");
+        assertEquals(0, callCount.get());
+
+        renderThread.runNext();
+
+        assertEquals(1, callCount.get());
+        assertTrue(result.get());
+        assertFalse(scheduler.hasPending(), "a match on the first attempt must not schedule a retry");
+    }
+
+    @Test
+    void confirmSlotStateRetriesWithDoublingBackoffUntilTheStateMatches() {
+        FakeDelayScheduler scheduler = new FakeDelayScheduler();
+        ManualExecutor renderThread = new ManualExecutor();
+        MutableSlot slot = new MutableSlot(new ItemStack(Items.COAL, 5)); // does not match "empty" yet
+        AtomicReference<Boolean> result = new AtomicReference<>();
+
+        InventoryScanner.confirmSlotState(slot, InventoryScanner.expectEmptySlot(), scheduler, renderThread, result::set);
+
+        // Attempt 1: does not match.
+        scheduler.runNext();
+        renderThread.runNext();
+        assertNull(result.get(), "an unmatched attempt must not report a result yet");
+        assertTrue(scheduler.hasPending(), "a retry must be scheduled after an unmatched attempt");
+
+        // The slot changes between attempts, the same way a real removal
+        // eventually syncs back to the client after the first check or two.
+        slot.set(ItemStack.EMPTY);
+
+        // Attempt 2: matches.
+        scheduler.runNext();
+        renderThread.runNext();
+
+        assertEquals(Boolean.TRUE, result.get());
+        assertFalse(scheduler.hasPending(), "confirming must stop retrying once it succeeds");
+        assertEquals(
+            List.of(InventoryScanner.CONFIRM_INITIAL_DELAY_MS, InventoryScanner.CONFIRM_INITIAL_DELAY_MS * 2),
+            scheduler.delaysMs,
+            "the second attempt's delay must be longer than the first -- backoff, not a fixed interval");
+    }
+
+    @Test
+    void confirmSlotStateGivesUpAfterTheMaxAttemptsAndStopsScheduling() {
+        FakeDelayScheduler scheduler = new FakeDelayScheduler();
+        ManualExecutor renderThread = new ManualExecutor();
+        MutableSlot slot = new MutableSlot(new ItemStack(Items.COAL, 5)); // never matches "empty"
+        AtomicReference<Boolean> result = new AtomicReference<>();
+
+        InventoryScanner.confirmSlotState(slot, InventoryScanner.expectEmptySlot(), scheduler, renderThread, result::set);
+
+        for (int attempt = 1; attempt <= InventoryScanner.CONFIRM_MAX_ATTEMPTS; attempt++) {
+            assertNull(result.get(), "no result before the last attempt has even run: attempt " + attempt);
+            scheduler.runNext();
+            renderThread.runNext();
+        }
+
+        assertEquals(Boolean.FALSE, result.get(), "exhausting every attempt without a match must report false");
+        assertFalse(scheduler.hasPending(), "a failed confirmation must not schedule a fourth attempt");
+        assertEquals(InventoryScanner.CONFIRM_MAX_ATTEMPTS, scheduler.delaysMs.size());
+    }
+
+    @Test
+    void expectReducedToConfirmsAPartialReduceTheSameWay() {
+        FakeDelayScheduler scheduler = new FakeDelayScheduler();
+        ManualExecutor renderThread = new ManualExecutor();
+        // Simulates a stack of 9 that the server reduced to 8 -- issue #58's
+        // reduce-in-place path, now wrapped in a read-back confirmation.
+        MutableSlot slot = new MutableSlot(new ItemStack(Items.COAL, 9));
+        AtomicReference<Boolean> result = new AtomicReference<>();
+
+        InventoryScanner.confirmSlotState(slot, InventoryScanner.expectReducedTo("minecraft:coal", 8),
+            scheduler, renderThread, result::set);
+
+        scheduler.runNext();
+        renderThread.runNext();
+        assertNull(result.get(), "the count has not changed yet -- must not confirm early");
+
+        slot.set(new ItemStack(Items.COAL, 8));
+        scheduler.runNext();
+        renderThread.runNext();
+
+        assertEquals(Boolean.TRUE, result.get());
     }
 }

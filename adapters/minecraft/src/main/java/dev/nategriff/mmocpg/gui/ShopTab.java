@@ -17,7 +17,6 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
-import java.util.function.IntConsumer;
 
 /**
  * Buys and sells the vault's allowlisted resources.
@@ -432,10 +431,54 @@ import java.util.function.IntConsumer;
  * only {@code Math.min(stack.item().quantity(), targetQuantity -
  * soldQuantity)} from each stack, replacing it in place with whatever
  * remains rather than always clearing the slot outright. {@link
- * #StackAdjuster} is the seam that carries whichever of the two — clear or
- * reduce — is correct for a given stack from {@link #dispatchRowSellStack}
- * out to {@link InventoryScanner}, decided once, in {@link
- * #sellRowFromInventory(VaultScreen, String, Button)}, per stack.
+ * #ConfirmingStackAdjuster} is the seam that carries whichever of the two —
+ * clear or reduce — is correct for a given stack from {@link
+ * #dispatchRowSellStack} out to {@link InventoryScanner}, decided once, in
+ * {@link #sellRowFromInventory(VaultScreen, String, Button)}, per stack.
+ *
+ * <h2>Confirm before crediting the vault (issues #76/#78)</h2>
+ *
+ * <p>Both inventory-sell paths above originally sold first and only adjusted
+ * the physical stack after a confirmed 200 — so a removal/reduce command
+ * that silently failed (no gamemaster permission, or a command a server
+ * plugin shadows) left the player holding both the physical item and the
+ * vault's payment for it: duplication. Reordering alone does not fix this,
+ * because {@code sendCommand} is fire-and-forget and gives no feedback
+ * either way; the actual fix is a read-back confirmation between sending the
+ * removal and calling the vault. See {@link #sellFromInventory}'s and {@link
+ * #sellRowFromInventory(VaultApiClient, String, long, List,
+ * ConfirmingStackAdjuster, Button)}'s own javadoc for the full mechanics,
+ * {@link InventoryScanner#confirmSlotState} for the retry/backoff/marshalling
+ * primitive both build on, and {@code sdd/issues-76-78-report.md} for the
+ * residual once-confirmed-then-vault-fails loss case this reordering
+ * accepts rather than hides. Issue #76 also gated both paths' entry points
+ * ({@link #runInventorySell}, {@link #sellRowFromInventory(VaultScreen,
+ * String, Button)}) on the same gamemaster permission check {@code
+ * ImportTab.runImport} and {@code CheckoutTab.claim} already use, which this
+ * class had been missing.
+ *
+ * <h2>One outstanding Inventory-mode sell at a time (race-fix Finding 2)</h2>
+ *
+ * <p>Confirming a removal before crediting the vault, as the section above
+ * describes, is correct <em>within</em> one dispatch chain but says nothing
+ * about two independent chains targeting the same physical slot at once — a
+ * follow-up review of the #76/#78 fix (see {@code
+ * sdd/issues-76-78-race-fix-brief.md}) found that the bulk "Sell inventory"
+ * button and a row's own Inventory-mode Sell shared no common guard at all:
+ * {@link #dispatchInventorySellStack} never referenced {@link #inFlight},
+ * and {@link #dispatchRowSellStack}/{@link
+ * #sellRowFromInventory(VaultApiClient, String, long, List,
+ * ConfirmingStackAdjuster, Button, Consumer)} never referenced {@link
+ * #inventorySellInFlight}. Since each path's confirmation is purely
+ * state-based, two overlapping runs could each independently observe a slot
+ * as confirmed and each independently call the vault for it — real
+ * duplication from two ordinary clicks. {@link #inventorySellInFlight} is now
+ * shared by both paths, coarsely: whichever starts first holds it for its
+ * whole run, and the other is refused outright until it clears. See {@link
+ * #inventorySellInFlight}'s own javadoc for the field, and {@link
+ * #sellRowFromInventory(VaultApiClient, String, long, List,
+ * ConfirmingStackAdjuster, Button, Consumer)}'s for why a coarse shared flag
+ * was chosen over a finer-grained per-slot lock.
  */
 public class ShopTab implements VaultTab {
     /**
@@ -550,29 +593,52 @@ public class ShopTab implements VaultTab {
     }
 
     /**
-     * Reconciles the physical stack a row Inventory-mode sell just took some
-     * or all of — issue #58's fix. {@link IntConsumer}, which {@link
-     * #dispatchInventorySellStack} still uses, is not enough here: that
-     * method always sells (and always removes) a whole stack, so a slot index
-     * is the only thing its removal callback ever needed. A row sell can now
-     * take less than a whole stack (selling x1 against a stack of 9 must
-     * leave 8 behind), and reconstructing that reduced stack needs the
-     * original stack's full item data — durability, enchantments — not just
-     * its slot, hence {@code stack} rather than a bare {@code int}.
-     *
-     * <p>{@code remainingQuantity} is 0 when the sale took the whole stack —
-     * the caller is expected to clear the slot outright, the same way {@link
-     * InventoryScanner#removeImportedStack} already did before this fix —
-     * and positive when it did not, in which case the slot should hold
-     * exactly that many of the same item, same components, via {@link
-     * InventoryScanner#reduceImportedStack}. {@link #dispatchRowSellStack} is
-     * the only caller and always computes {@code remainingQuantity} the same
-     * way: {@code stack.item().quantity() - amountSold}, so it is never
-     * negative.
+     * Confirms a slot's removal/reduction actually took effect before
+     * reporting so — the seam {@link #dispatchInventorySellStack} dispatches
+     * through for the bulk "Sell inventory" button, so its own loop stays
+     * drivable from a unit test without a live {@code LocalPlayer}.
+     * Production wires this to {@link
+     * InventoryScanner#removeImportedStackAndConfirm}; {@code ShopTabTest}
+     * wires it to a fake that decides confirmed/not-confirmed synchronously
+     * per slot. See issues #76/#78 and {@link #sellFromInventory}'s javadoc
+     * for why confirmation, not just a reorder, is the actual fix.
      */
     @FunctionalInterface
-    interface StackAdjuster {
-        void adjust(InventoryScanner.ScannedStack stack, long remainingQuantity);
+    interface ConfirmingRemover {
+        void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed);
+    }
+
+    /**
+     * Confirms the physical stack a row Inventory-mode sell is about to take
+     * some or all of has actually been cleared or reduced — issue #58's
+     * {@code remainingQuantity} split, now wrapped with issues #76/#78's
+     * read-back confirmation. {@link ConfirmingRemover}, which {@link
+     * #dispatchInventorySellStack} uses, is not enough here: that method
+     * always sells (and always removes) a whole stack, so a slot index is the
+     * only thing its removal callback ever needed. A row sell can now take
+     * less than a whole stack (selling x1 against a stack of 9 must leave 8
+     * behind), and reconstructing that reduced stack needs the original
+     * stack's full item data — durability, enchantments — not just its slot,
+     * hence {@code stack} rather than a bare {@code int}.
+     *
+     * <p>{@code remainingQuantity} is 0 when the sale would take the whole
+     * stack — the implementation is expected to clear the slot outright via
+     * {@link InventoryScanner#removeImportedStackAndConfirm} — and positive
+     * when it would not, in which case the slot should end up holding exactly
+     * that many of the same item, same components, via {@link
+     * InventoryScanner#reduceImportedStackAndConfirm}. {@link
+     * #dispatchRowSellStack} is the only caller and always computes {@code
+     * remainingQuantity} the same way: {@code stack.item().quantity() -
+     * amountToSell}, so it is never negative.
+     *
+     * <p>{@code onConfirmed} reports whether the read-back actually matched
+     * the expected post-command state — {@code true} before {@link
+     * #dispatchRowSellStack} calls the vault for this stack, {@code false} to
+     * skip it (nothing to undo — it was never touched) and move on.
+     */
+    @FunctionalInterface
+    interface ConfirmingStackAdjuster {
+        void adjustAndConfirm(InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed);
     }
 
     /**
@@ -624,15 +690,36 @@ public class ShopTab implements VaultTab {
     private static final Map<String, Button> tradeButtons = new HashMap<>();
 
     /**
-     * Whether a sell-from-inventory run is currently outstanding. Static, not
-     * per-instance — see the class javadoc's Selling from inventory section.
-     * In short: this run used to be synchronous, so the click handler could
-     * not return until it was over and no second click could ever land
-     * mid-run; now that the loop spans render-thread turns that protection has
-     * to be explicit, and it has to survive a screen close/reopen the same way
-     * {@link #inFlight} does, so a fresh instance's freshly built button does
-     * not start enabled while an earlier instance's run is still working
-     * through the inventory.
+     * Whether either of the two Inventory-mode sell paths — the bulk "Sell
+     * inventory" button ({@link #sellFromInventory}) or a row's own
+     * Inventory-mode Sell ({@link #sellRowFromInventory(VaultApiClient,
+     * String, long, List, ConfirmingStackAdjuster, Button, Consumer)}) — is
+     * currently outstanding. Static, not per-instance — see the class
+     * javadoc's Selling from inventory section. In short: this run used to be
+     * synchronous, so the click handler could not return until it was over
+     * and no second click could ever land mid-run; now that the loop spans
+     * render-thread turns that protection has to be explicit, and it has to
+     * survive a screen close/reopen the same way {@link #inFlight} does, so a
+     * fresh instance's freshly built button does not start enabled while an
+     * earlier instance's run is still working through the inventory.
+     *
+     * <p><b>Race-fix Finding 2 (see {@code
+     * sdd/issues-76-78-race-fix-brief.md}):</b> this field was originally
+     * checked and set only by the bulk path. {@link #inFlight}'s
+     * {@code sell:<subcategory>} key stops two attempts at the <em>same
+     * row</em> from overlapping, but nothing stopped the bulk run and a row's
+     * Inventory-mode sell — which scan and mutate the same live inventory
+     * independently, each with its own purely state-based removal/reduce
+     * confirmation ("does this slot currently look empty/reduced", not tied
+     * to which command produced that state) — from running at once. Both are
+     * now gated on this one shared, coarser flag: whichever starts first sets
+     * it, and the other is refused for as long as it stays set, regardless of
+     * which subcategory or slot either one is touching. This deliberately
+     * also blocks pairs that would not actually have collided (a row sell for
+     * an item not among the bulk run's remaining stacks) — an accepted
+     * trade-off; see {@link #sellRowFromInventory(VaultApiClient, String,
+     * long, List, ConfirmingStackAdjuster, Button, Consumer)}'s javadoc for
+     * why a finer-grained per-slot lock was considered and rejected.
      */
     private static boolean inventorySellInFlight;
 
@@ -674,6 +761,21 @@ public class ShopTab implements VaultTab {
      * field alongside the one the trade handlers already have.
      */
     private final Executor fetchExecutor;
+
+    /**
+     * Where {@link InventoryScanner#removeImportedStackAndConfirm}/{@link
+     * InventoryScanner#reduceImportedStackAndConfirm} schedule the delayed
+     * read-back check issues #76/#78 added — {@link
+     * InventoryScanner#PRODUCTION_DELAY_SCHEDULER} in production, a fake that
+     * runs its queued checks on demand in {@code ShopTabTest}. Only
+     * {@link #runInventorySell} and {@link #sellRowFromInventory(VaultScreen,
+     * String, Button)} — the two production entry points that build a real
+     * {@link InventoryScanner.DelayScheduler}-consuming call — ever read this
+     * field; the testable dispatch loops below take an already-built {@link
+     * ConfirmingRemover}/{@link ConfirmingStackAdjuster} instead, so a test
+     * never needs to exercise this field at all.
+     */
+    private final InventoryScanner.DelayScheduler confirmScheduler;
 
     /**
      * Set the instant {@link #fetchListing} dispatches and cleared the
@@ -744,7 +846,7 @@ public class ShopTab implements VaultTab {
     private VaultScreen screen;
 
     public ShopTab() {
-        this(TRADE_EXECUTOR, RENDER_THREAD, BuildFetchExecutor.EXECUTOR);
+        this(TRADE_EXECUTOR, RENDER_THREAD, BuildFetchExecutor.EXECUTOR, InventoryScanner.PRODUCTION_DELAY_SCHEDULER);
     }
 
     /**
@@ -765,16 +867,36 @@ public class ShopTab implements VaultTab {
      * regardless of whether trades and the listing fetch happen to share one
      * queue or use two. A test that specifically wants the fetch on its own
      * queue can use the three-executor constructor below instead.
+     *
+     * <p>Defaults {@link #confirmScheduler} to {@link
+     * InventoryScanner#PRODUCTION_DELAY_SCHEDULER} — the real one, not a fake
+     * — because none of this constructor's existing callers exercise the two
+     * production entry points ({@link #runInventorySell}, {@link
+     * #sellRowFromInventory(VaultScreen, String, Button)}) that ever read it;
+     * every test in {@code ShopTabTest} drives {@link #sellFromInventory}/
+     * {@link #sellRowFromInventory(VaultApiClient, String, long, List,
+     * ConfirmingStackAdjuster, Button, Consumer)} directly with an
+     * already-built fake remover/adjuster instead.
      */
     ShopTab(Executor tradeExecutor, Executor renderThreadExecutor) {
-        this(tradeExecutor, renderThreadExecutor, tradeExecutor);
+        this(tradeExecutor, renderThreadExecutor, tradeExecutor, InventoryScanner.PRODUCTION_DELAY_SCHEDULER);
     }
 
     /** Full control over all three executors, for tests that need the listing fetch isolated from trade dispatch. */
     ShopTab(Executor tradeExecutor, Executor renderThreadExecutor, Executor fetchExecutor) {
+        this(tradeExecutor, renderThreadExecutor, fetchExecutor, InventoryScanner.PRODUCTION_DELAY_SCHEDULER);
+    }
+
+    ShopTab(
+        Executor tradeExecutor,
+        Executor renderThreadExecutor,
+        Executor fetchExecutor,
+        InventoryScanner.DelayScheduler confirmScheduler
+    ) {
         this.tradeExecutor = tradeExecutor;
         this.renderThreadExecutor = renderThreadExecutor;
         this.fetchExecutor = fetchExecutor;
+        this.confirmScheduler = confirmScheduler;
     }
 
     @Override
@@ -1296,26 +1418,31 @@ public class ShopTab implements VaultTab {
     /**
      * Production entry point for a row Sell click while {@link #sellSource}
      * is {@link SellSource#INVENTORY}. Everything that needs a live game —
-     * the player, the inventory scan, the removal/reduce command — lives
-     * here, so the dispatch loop itself ({@link #sellRowFromInventory(VaultApiClient,
-     * String, long, List, StackAdjuster, Button)} below) stays drivable from a
-     * unit test, the same production/testable split {@link #runInventorySell}
-     * and {@link #sellFromInventory} already use for the bulk button.
+     * the player, the inventory scan, the removal/reduce-and-confirm command
+     * — lives here, so the dispatch loop itself ({@link
+     * #sellRowFromInventory(VaultApiClient, String, long, List,
+     * ConfirmingStackAdjuster, Button)} below) stays drivable from a unit
+     * test, the same production/testable split {@link #runInventorySell} and
+     * {@link #sellFromInventory} already use for the bulk button.
      *
-     * <p>Two ways this can fail before ever reaching the vault, both reported
+     * <p>Three ways this can fail before ever reaching the vault, all reported
      * on the row-trade status line rather than the "Sell inventory" line
      * beside it, since this <em>is</em> a row trade as far as the player is
      * concerned: no player in the world (mirrors {@link #runInventorySell}'s
-     * own guard), and a listing whose native item id the vault could not
-     * resolve (mirrors {@link #dispatchTrade}'s status-line convention for a
-     * rejected trade, just decided locally instead of by the vault).
+     * own guard), no gamemaster permission (issue #76 — mirrors {@link
+     * #runInventorySell}'s own gate, and {@code ImportTab.runImport}'s and
+     * {@code CheckoutTab.claim}'s before it), and a listing whose native item
+     * id the vault could not resolve (mirrors {@link #dispatchTrade}'s
+     * status-line convention for a rejected trade, just decided locally
+     * instead of by the vault).
      *
-     * <p>The {@link StackAdjuster} built here is issue #58's fix: a slot whose
-     * whole stack was consumed still goes through {@link
-     * InventoryScanner#removeImportedStack} exactly as before, but a slot
-     * left with a remainder now goes through {@link
-     * InventoryScanner#reduceImportedStack} instead of losing that remainder
-     * to a full clear.
+     * <p>The {@link ConfirmingStackAdjuster} built here is issue #58's fix,
+     * wrapped in issues #76/#78's read-back confirmation: a slot whose whole
+     * stack would be consumed goes through {@link
+     * InventoryScanner#removeImportedStackAndConfirm} exactly as before, but a
+     * slot left with a remainder goes through {@link
+     * InventoryScanner#reduceImportedStackAndConfirm} instead of losing that
+     * remainder to a full clear.
      */
     private void sellRowFromInventory(VaultScreen currentScreen, String subcategory, Button button) {
         LocalPlayer player = Minecraft.getInstance().player;
@@ -1323,6 +1450,17 @@ public class ShopTab implements VaultTab {
             // Not reachable through the in-game keybind, but VaultScreen makes
             // no hard guarantee it was opened from a world.
             setStatus("No player in world — nothing to sell.", true);
+            return;
+        }
+        // Issue #76: gated the same way ImportTab.runImport and CheckoutTab.claim
+        // already are for the same reason — the removal/reduce command this
+        // dispatches is gated server-side at Commands.LEVEL_GAMEMASTERS, so a
+        // player without it would otherwise get exactly the silent-failure
+        // shape issues #76/#78's confirmation exists to detect, for no reason:
+        // the answer is already knowable before sending anything.
+        if (!PermissionGate.hasGamemasterPermission(player.permissions())) {
+            setStatus("Insufficient permission to sell from inventory — this requires cheats enabled "
+                + "(singleplayer) or operator status (server).", true);
             return;
         }
         String nativeItemId = nativeItemIdFor(subcategory);
@@ -1335,12 +1473,15 @@ public class ShopTab implements VaultTab {
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .toList();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
-            (stack, remainingQuantity) -> {
+            (stack, remainingQuantity, onConfirmed) -> {
                 if (remainingQuantity <= 0) {
-                    InventoryScanner.removeImportedStack(player, stack.slotIndex(), useNamespacedCommands);
+                    InventoryScanner.removeImportedStackAndConfirm(
+                        player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                        onConfirmed);
                 } else {
-                    InventoryScanner.reduceImportedStack(
-                        player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands);
+                    InventoryScanner.reduceImportedStackAndConfirm(
+                        player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
+                        confirmScheduler, renderThreadExecutor, onConfirmed);
                 }
             },
             button);
@@ -1361,7 +1502,7 @@ public class ShopTab implements VaultTab {
      * testability seam {@link #sellFromInventory} provides for the bulk
      * button. This four/five-argument pair mirrors that method's exactly:
      * the four-argument overload is production's "fire and forget" (see
-     * {@link #sellFromInventory(VaultApiClient, List, IntConsumer, Button)}),
+     * {@link #sellFromInventory(VaultApiClient, List, ConfirmingRemover, Button)}),
      * the five-argument one below adds the completion callback a test needs.
      */
     void sellRowFromInventory(
@@ -1369,7 +1510,7 @@ public class ShopTab implements VaultTab {
         String subcategory,
         long targetQuantity,
         List<InventoryScanner.ScannedStack> matchingStacks,
-        StackAdjuster adjustStack,
+        ConfirmingStackAdjuster adjustStack,
         Button button
     ) {
         sellRowFromInventory(client, subcategory, targetQuantity, matchingStacks, adjustStack, button, result -> { });
@@ -1385,27 +1526,41 @@ public class ShopTab implements VaultTab {
      * selling x1 against a stack of 9 sold and removed all 9. {@link
      * InventoryScanner#reduceImportedStack} closes that gap — see its own
      * javadoc for the command grammar this now relies on — so the stack that
-     * reaches the target is now sold (and the vault charged) for only the
-     * amount still needed, with the remainder replaced in place rather than
+     * reaches the target is sold (and the vault charged) for only the amount
+     * still needed, with the remainder replaced in place rather than
      * destroyed. Two whole 32-stacks summing to exactly a x64 request still
-     * works exactly as it did before this fix — see {@link
+     * works exactly as it did before that fix — see {@link
      * #dispatchRowSellStack} for how the per-stack amount is computed, which
-     * is what makes both the old whole-stack-spanning case and the new
+     * is what makes both the old whole-stack-spanning case and the
      * partial-final-stack case fall out of the same arithmetic rather than
      * needing separate paths.
      *
-     * <p>The loop itself — {@link #dispatchRowSellStack} — reuses {@link
-     * #dispatchInventorySellStack}'s shape (one {@link #sellDirectItem} call
-     * per stack on {@link #tradeExecutor}; adjust the stack only after a
-     * confirmed 200; a 400 skips the stack and moves on; anything else
-     * aborts; the next stack is dispatched only from inside the render-thread
-     * continuation that just reconciled the previous one) without
-     * re-deriving why that shape is safe — see that method's own javadoc for
-     * the sequencing and removal-safety reasoning, which is identical here.
-     * What differs is the stack list is pre-filtered to one native item id,
-     * the stop condition is a unit total against {@code targetQuantity} — not
-     * "drain the whole list" — and the per-stack amount sold is capped at
-     * what is still needed rather than always the whole stack.
+     * <h2>The fix (issues #76/#78)</h2>
+     *
+     * <p>Before this fix, {@link #dispatchRowSellStack} sold first and only
+     * adjusted the physical stack after a confirmed 200 — so a removal/reduce
+     * command that silently failed left the player holding the physical item
+     * <em>and</em> the vault's payment for it. {@code adjustStack} (in
+     * production, wrapping {@link InventoryScanner#removeImportedStackAndConfirm}/
+     * {@link InventoryScanner#reduceImportedStackAndConfirm}) is now called
+     * <em>before</em> the vault, and {@link #dispatchRowSellStack} only calls
+     * {@link #sellDirectItem} once that confirms — see {@link
+     * #sellFromInventory}'s javadoc for the full reasoning shared with the
+     * bulk button, including the residual once-confirmed-then-vault-fails
+     * loss case this reordering cannot fully close.
+     *
+     * <p>One consequence of the reorder: a stack whose removal cannot be
+     * confirmed is skipped exactly as an old-world 400 rejection was (nothing
+     * was touched, so it is safe to move on to the next matching stack). An
+     * ordinary 400 <em>after</em> a confirmed removal/reduce is now reported
+     * as a loss for that portion but still lets the run continue toward the
+     * rest of {@code targetQuantity} from the remaining matching stacks — the
+     * same "one stack's refusal must not end a multi-stack sell" property a
+     * 400 always provided, just with an honest "that portion is gone" note
+     * attached now that it happens after the physical removal rather than
+     * before. Only a non-400 vault failure still ends the run early, since
+     * that is a sign the vault itself may be unhealthy rather than an
+     * ordinary per-item verdict.
      *
      * <p>Shares {@link #inFlight}/{@link #tradeButtons} with {@link
      * #dispatchTrade} under the row's ordinary {@code sell:<subcategory>}
@@ -1419,19 +1574,65 @@ public class ShopTab implements VaultTab {
      * is answered immediately with no vault round trip, {@link #inFlight}
      * left untouched, and the button never disabled: nothing here can change
      * without a fresh inventory scan, so there is nothing to wait on.
+     *
+     * <h2>Shared guard with the bulk button (race-fix Finding 2)</h2>
+     *
+     * <p>{@link #inFlight}'s {@code sell:<subcategory>} key only ever stopped
+     * two attempts at <em>this row</em> from overlapping; it says nothing
+     * about the bulk "Sell inventory" button, which scans and mutates the
+     * same live inventory independently and — like this method — only ever
+     * calls the vault after its own, purely state-based removal confirmation.
+     * A player who clicks bulk sell and then, while it is still working
+     * through the inventory, clicks a row's Inventory-mode Sell for an item
+     * the bulk run has not reached yet can have both chains target the same
+     * physical slot; each can independently observe "confirmed" and each
+     * independently call the vault for it. {@link #inventorySellInFlight} —
+     * originally only the bulk button's own flag, now shared by both paths —
+     * closes that: this method refuses to dispatch anything while it is
+     * already set, with a clear status message rather than a silent no-op,
+     * and sets it itself (after the {@link #inFlight} check above, so a
+     * losing race here never leaves it stuck set) for the duration of its own
+     * run, clearing it in {@link #finishRowSell} the same way {@link
+     * #finishInventorySell} always has for the bulk path.
+     *
+     * <p>This is a coarser lock than a per-slot one — it also blocks pairs
+     * that would not actually have collided, e.g. a row sell for an item type
+     * the bulk run's remaining stacks do not even include. That is a
+     * deliberate trade-off, not an oversight: a per-slot lock would need to
+     * know, ahead of time, every slot the bulk run's <em>remaining</em>
+     * un-scanned inventory might still touch, which is not knowable until
+     * each stack's own removal actually confirms — building that correctly is
+     * meaningfully harder than this one shared boolean, and getting it wrong
+     * would silently reopen exactly the duplication window this fix exists to
+     * close. The two Inventory-mode paths are not something a player needs to
+     * run concurrently in practice, so the (small, honestly-reported) cost of
+     * over-blocking is worth it here.
      */
     void sellRowFromInventory(
         VaultApiClient client,
         String subcategory,
         long targetQuantity,
         List<InventoryScanner.ScannedStack> matchingStacks,
-        StackAdjuster adjustStack,
+        ConfirmingStackAdjuster adjustStack,
         Button button,
         Consumer<RowSellResult> onComplete
     ) {
         if (matchingStacks.isEmpty()) {
             setStatus("You don't have any " + subcategory + " in your inventory to sell.", true);
             onComplete.accept(new RowSellResult(0, false, null));
+            return;
+        }
+        if (inventorySellInFlight) {
+            // Race-fix Finding 2: the bulk "Sell inventory" run (or another
+            // row's Inventory-mode sell) is still outstanding and may not yet
+            // have reached every slot this scan matched — see this method's
+            // own javadoc for why one shared, coarser flag is the safe answer
+            // here rather than trying to reason per-slot about a run that has
+            // not finished scanning yet. Reported plainly rather than as a
+            // silent no-op, since a player who clicked expecting something to
+            // happen deserves to know why nothing did.
+            setStatus("The bulk \"Sell inventory\" run is still in progress — wait for it to finish before "
+                + "selling " + subcategory + " from inventory.", true);
             return;
         }
         String key = SELL_KEY_PREFIX + subcategory;
@@ -1443,21 +1644,24 @@ public class ShopTab implements VaultTab {
             // enforcement rather than a hope.
             return;
         }
+        inventorySellInFlight = true;
         button.active = false;
         setStatus("Selling up to " + targetQuantity + " " + subcategory + " from inventory...", false);
-        dispatchRowSellStack(client, key, subcategory, matchingStacks, 0, targetQuantity, 0, adjustStack, button, onComplete);
+        dispatchRowSellStack(client, key, subcategory, matchingStacks, 0, targetQuantity, 0, adjustStack, button,
+            new ArrayList<>(), onComplete);
     }
 
     /**
-     * Sells exactly as much of {@code matchingStacks.get(index)} as is still
-     * needed — {@code Math.min(stack.item().quantity(), targetQuantity -
-     * soldQuantity)}, issue #58's fix — on {@link #tradeExecutor}, then
-     * reconciles on {@link #renderThreadExecutor} and — if neither stop
-     * condition below has been met — dispatches {@code index + 1} from
-     * inside that same continuation, exactly as {@link
-     * #dispatchInventorySellStack} does; see that method's javadoc for why
-     * the loop has to stay sequential and why the stack is only ever adjusted
-     * on the render thread, neither of which is repeated here.
+     * Confirms {@code matchingStacks.get(index)}'s removal/reduction for
+     * exactly as much as is still needed — {@code Math.min(stack.item().quantity(),
+     * targetQuantity - soldQuantity)}, issue #58's fix — and only once that
+     * confirms does it call {@link #sellDirectItem} on {@link #tradeExecutor},
+     * reconcile on {@link #renderThreadExecutor}, and — if neither stop
+     * condition below has been met — dispatch {@code index + 1} from inside
+     * that same continuation. Reads as recursion but never grows the call
+     * stack in production, the same shape {@link #dispatchInventorySellStack}
+     * uses: a real {@link ConfirmingStackAdjuster} always hands its callback
+     * to an {@link Executor} rather than invoking it inline.
      *
      * <p>{@code amountToSell} is capped at the stack's own quantity, so a
      * stack smaller than what is still needed still sells (and is removed)
@@ -1469,21 +1673,19 @@ public class ShopTab implements VaultTab {
      * the whole-slot-clear one. The boundary case — the stack's quantity
      * exactly equals what is still needed — lands {@code remainingQuantity}
      * at exactly 0, which {@link #sellRowFromInventory(VaultScreen, String,
-     * Button)}'s {@link StackAdjuster} treats identically to "sold the whole
-     * stack": a plain {@link InventoryScanner#removeImportedStack} clear, not
-     * a reduce-to-zero, since {@code with <item> 0} is not legal grammar
-     * (the command's {@code count} argument is {@code integer(1, 99)} — see
-     * {@link InventoryScanner#reduceImportedStack}'s javadoc) and would be
-     * pointless even if it were.
+     * Button)}'s {@link ConfirmingStackAdjuster} treats identically to "sold
+     * the whole stack": a plain {@link InventoryScanner#removeImportedStackAndConfirm}
+     * clear, not a reduce-to-zero, since {@code with <item> 0} is not legal
+     * grammar (the command's {@code count} argument is {@code integer(1, 99)}
+     * — see {@link InventoryScanner#reduceImportedStack}'s javadoc) and would
+     * be pointless even if it were.
      *
      * <p>The other thing this checks that the bulk loop does not:
      * {@code soldQuantity >= targetQuantity}, which ends the run as soon as
      * enough has been sold rather than only once the list itself is
      * exhausted. Because {@code amountToSell} is capped at exactly what is
      * still needed, {@code soldQuantity} can only ever reach {@code
-     * targetQuantity} precisely, never overshoot it — unlike before this fix,
-     * when a whole stack larger than the remainder could carry the total
-     * past the target.
+     * targetQuantity} precisely, never overshoot it.
      */
     private void dispatchRowSellStack(
         VaultApiClient client,
@@ -1493,52 +1695,86 @@ public class ShopTab implements VaultTab {
         int index,
         long targetQuantity,
         long soldQuantity,
-        StackAdjuster adjustStack,
+        ConfirmingStackAdjuster adjustStack,
         Button button,
+        List<String> lossNotes,
         Consumer<RowSellResult> onComplete
     ) {
         if (index >= matchingStacks.size() || soldQuantity >= targetQuantity) {
-            finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, null, onComplete);
+            finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes, null, onComplete);
             return;
         }
         InventoryScanner.ScannedStack stack = matchingStacks.get(index);
         long amountToSell = Math.min(stack.item().quantity(), targetQuantity - soldQuantity);
-        tradeExecutor.execute(() -> {
-            boolean sold = false;
-            String abortReason = null;
-            try {
-                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
-                sold = true;
-            } catch (VaultApiClient.VaultApiException e) {
-                if (e.statusCode != 400) {
-                    abortReason = String.valueOf(e.getMessage());
-                }
-                // else: an expected refusal, mirroring dispatchInventorySellStack's
-                // identical branch — the stack stays exactly where it is.
-            } catch (InterruptedException e) {
-                // Re-assert rather than swallow, matching the rest of this
-                // package: this thread is the shared trade executor's, so
-                // leaving the flag set is what lets it wind down properly.
-                Thread.currentThread().interrupt();
-                abortReason = "interrupted";
-            } catch (Exception e) {
-                abortReason = String.valueOf(e.getMessage());
-            }
+        long remainingQuantity = stack.item().quantity() - amountToSell;
 
-            boolean finalSold = sold;
-            String finalAbortReason = abortReason;
-            renderThreadExecutor.execute(() -> {
-                if (finalSold) {
-                    long remainingQuantity = stack.item().quantity() - amountToSell;
-                    adjustStack.adjust(stack, remainingQuantity);
-                    dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
-                        soldQuantity + amountToSell, adjustStack, button, onComplete);
-                } else if (finalAbortReason == null) {
-                    dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
-                        soldQuantity, adjustStack, button, onComplete);
-                } else {
-                    finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, finalAbortReason, onComplete);
+        adjustStack.adjustAndConfirm(stack, remainingQuantity, confirmed -> {
+            if (!confirmed) {
+                // The read-back never matched the expected post-command state:
+                // nothing was actually removed/reduced, so this stack is safe to
+                // skip — the same "leave it exactly where it is" treatment a 400
+                // used to get before this fix, just detected a different way.
+                dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
+                    soldQuantity, adjustStack, button, lossNotes, onComplete);
+                return;
+            }
+            tradeExecutor.execute(() -> {
+                boolean sold = false;
+                boolean ordinaryRefusal = false;
+                String failureReason = null;
+                try {
+                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
+                    sold = true;
+                } catch (VaultApiClient.VaultApiException e) {
+                    failureReason = String.valueOf(e.getMessage());
+                    // 400 is the vault's ordinary "not sellable" verdict — see
+                    // dispatchInventorySellStack's identical branch for why that
+                    // must not abort the rest of the run even though the item
+                    // (already confirmed removed/reduced) is now genuinely lost.
+                    ordinaryRefusal = e.statusCode == 400;
+                } catch (InterruptedException e) {
+                    // Re-assert rather than swallow, matching the rest of this
+                    // package: this thread is the shared trade executor's, so
+                    // leaving the flag set is what lets it wind down properly.
+                    Thread.currentThread().interrupt();
+                    failureReason = "interrupted";
+                } catch (Exception e) {
+                    failureReason = String.valueOf(e.getMessage());
                 }
+
+                boolean finalSold = sold;
+                boolean finalOrdinaryRefusal = ordinaryRefusal;
+                String finalFailureReason = failureReason;
+                renderThreadExecutor.execute(() -> {
+                    if (finalSold) {
+                        dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
+                            soldQuantity + amountToSell, adjustStack, button, lossNotes, onComplete);
+                        return;
+                    }
+                    // The removal/reduce was already confirmed — the item (or
+                    // this much of it) is physically gone — and the vault still
+                    // refused the sale. Unlike the pre-fix world this is now a
+                    // real loss, not a safe no-op.
+                    String lossNote = "removed " + amountToSell + " " + subcategory
+                        + " from your inventory, but the vault did not accept the sale ("
+                        + finalFailureReason + ") — that portion may be lost, please report this";
+                    if (finalOrdinaryRefusal) {
+                        // An ordinary per-item refusal — a stale listing, a
+                        // capacity/price edge case — is exactly the kind of thing
+                        // a multi-stack sell should expect to hit for one stack
+                        // without abandoning the rest of the target quantity.
+                        lossNotes.add(lossNote);
+                        dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
+                            soldQuantity, adjustStack, button, lossNotes, onComplete);
+                    } else {
+                        // Anything else means the vault itself may be unhealthy,
+                        // so the run stops here rather than risking the same
+                        // loss again on the next stack.
+                        lossNotes.add(lossNote);
+                        finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                            finalFailureReason, onComplete);
+                    }
+                });
             });
         });
     }
@@ -1554,6 +1790,17 @@ public class ShopTab implements VaultTab {
      * #inFlight} (not the button's own {@code active} flag) is what stops a
      * second click on <em>this</em> row from landing while one is still
      * outstanding, exactly as it already does for a Vault-mode sell.
+     *
+     * @param lossNotes issues #76/#78: one entry per stack whose removal/
+     *                   reduction was confirmed but the vault then refused
+     *                   with an ordinary 400 — reported alongside the result
+     *                   even when the run otherwise finished normally
+     *                   (non-empty {@code lossNotes} with a {@code null}
+     *                   {@code abortReason} means "reached the target, but
+     *                   lost part of one stack along the way")
+     * @param abortReason non-null only for a genuine vault failure (not an
+     *                     ordinary 400), which is the one condition that
+     *                     still stops the run early
      */
     private void finishRowSell(
         String key,
@@ -1561,10 +1808,18 @@ public class ShopTab implements VaultTab {
         String subcategory,
         long soldQuantity,
         long targetQuantity,
+        List<String> lossNotes,
         String abortReason,
         Consumer<RowSellResult> onComplete
     ) {
         inFlight.remove(key);
+        // Race-fix Finding 2: clears the shared guard sellRowFromInventory set
+        // before dispatching — see its javadoc and inventorySellInFlight's own.
+        // Only one of the two Inventory-mode paths can ever be running at a
+        // time (each checks-and-sets this before touching inFlight/dispatching
+        // anything), so it is always this run's own flag being cleared here,
+        // never another's.
+        inventorySellInFlight = false;
         tradeButtons.getOrDefault(key, pressed).active = true;
 
         boolean reachedTarget = soldQuantity >= targetQuantity;
@@ -1575,8 +1830,11 @@ public class ShopTab implements VaultTab {
             message = "Sold " + soldQuantity + " of " + targetQuantity + " " + subcategory
                 + " from your inventory (that's all you had).";
         }
-        boolean isError = abortReason != null;
-        if (isError) {
+        if (!lossNotes.isEmpty()) {
+            message += " " + String.join(" ", lossNotes);
+        }
+        boolean isError = abortReason != null || !lossNotes.isEmpty();
+        if (abortReason != null) {
             message += " Stopped early: " + abortReason;
         }
         setStatus(message, isError);
@@ -1587,8 +1845,15 @@ public class ShopTab implements VaultTab {
      * What one sell-from-inventory run did. {@code abortReason} is null when
      * the run reached the end of the inventory, which is the only case where
      * {@code skippedCount} can be read as "and that was everything else".
+     *
+     * @param skippedCount stacks whose removal could not be confirmed —
+     *                      nothing was sent to the vault, so these survive
+     * @param lostCount issues #76/#78: stacks whose removal <em>was</em>
+     *                  confirmed but the vault then refused an ordinary
+     *                  (400) sale — these are genuinely gone, distinct from
+     *                  {@code skippedCount}'s survivors
      */
-    record InventorySellResult(int soldCount, int skippedCount, String abortReason) {}
+    record InventorySellResult(int soldCount, int skippedCount, int lostCount, String abortReason) {}
 
     /**
      * Scans the player's inventory and hands the whole thing to
@@ -1612,11 +1877,20 @@ public class ShopTab implements VaultTab {
             setInventorySellStatus("No player in world — nothing to sell.", true);
             return;
         }
+        // Issue #76: gated the same way ImportTab.runImport and CheckoutTab.claim
+        // already are, and for the identical reason — see sellRowFromInventory's
+        // own comment on its matching gate just above.
+        if (!PermissionGate.hasGamemasterPermission(player.permissions())) {
+            setInventorySellStatus("Insufficient permission to sell from inventory — this requires cheats "
+                + "enabled (singleplayer) or operator status (server).", true);
+            return;
+        }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
         sellFromInventory(
             currentScreen.client(),
             InventoryScanner.scanForImport(player),
-            slot -> InventoryScanner.removeImportedStack(player, slot, useNamespacedCommands),
+            (slotIndex, onConfirmed) -> InventoryScanner.removeImportedStackAndConfirm(
+                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed),
             button
         );
     }
@@ -1631,15 +1905,15 @@ public class ShopTab implements VaultTab {
     void sellFromInventory(
         VaultApiClient client,
         List<InventoryScanner.ScannedStack> scanned,
-        IntConsumer removeStack,
+        ConfirmingRemover remover,
         Button button
     ) {
-        sellFromInventory(client, scanned, removeStack, button, result -> { });
+        sellFromInventory(client, scanned, remover, button, result -> { });
     }
 
     /**
-     * Sells each scanned stack outright, one request at a time, removing only
-     * the ones the vault confirms it bought.
+     * Sells each scanned stack outright, one request at a time, only ever
+     * removing a stack whose removal has itself been confirmed.
      *
      * <h2>Why one request per stack</h2>
      *
@@ -1652,13 +1926,56 @@ public class ShopTab implements VaultTab {
      * stack makes the answer unambiguous by construction: a 200 refers to the
      * one stack that was sent, and nothing else is ever removed.
      *
-     * <p>A 400 is the vault saying this particular item is not sellable (no
-     * catalog mapping, or a subcategory the shop does not price) — an ordinary
-     * outcome for a player carrying a pickaxe, so the stack is left alone and
-     * the run moves on. Anything else means the vault itself is unhappy, and
-     * the run stops there rather than repeating the failure once per occupied
-     * inventory slot — {@code VaultApiClient}'s 3s connect timeout would
-     * otherwise be paid once per stack for a single unreachable vault.
+     * <h2>The fix (issues #76/#78)</h2>
+     *
+     * <p>Before this fix, a stack was sold first and removed only after a
+     * confirmed 200 — so a removal command that silently failed (a permission
+     * gap, or a command a server plugin shadows; see {@code InventoryScanner}'s
+     * and {@code PermissionGate}'s own javadoc) left the player holding both
+     * the physical item and the vault's payment for it. Reordering alone does
+     * not fix this: {@code sendCommand} is fire-and-forget, so removing first
+     * and immediately selling next still assumes success blindly, just in the
+     * other order. The real fix is confirmation — {@code remover} (in
+     * production, {@link InventoryScanner#removeImportedStackAndConfirm})
+     * sends the removal and re-reads the same slot back, on a short delay
+     * with a couple of retries, before this method decides anything:
+     *
+     * <ul>
+     *   <li><b>Confirmed empty</b> — {@link #sellDirectItem} is called for that
+     *       stack, exactly as before.</li>
+     *   <li><b>Not confirmed</b> — the vault is never called for that stack.
+     *       Nothing was removed, so it is safe to skip and move on to the
+     *       next scanned stack — the same "one bad stack does not end the
+     *       run" property a 400 used to provide, just detected a different
+     *       way.</li>
+     * </ul>
+     *
+     * <p>One residual risk this reordering cannot fully close: once a removal
+     * <em>is</em> confirmed, the stack is genuinely gone before the vault has
+     * been asked about it. {@link #dispatchInventorySellStack} then treats
+     * {@link #sellDirectItem}'s two failure shapes differently on purpose:
+     *
+     * <ul>
+     *   <li><b>An ordinary 400</b> ("not sellable") is the vault's expected,
+     *       everyday verdict — the whole reason this button "lets the vault
+     *       price what it recognises" rather than pre-filtering, a player's
+     *       inventory routinely holds tools and blocks with no listing at
+     *       all. That stack is now lost rather than merely skipped — an
+     *       honest change from before this fix — but the run still continues
+     *       to the rest of the inventory; aborting over the first pickaxe
+     *       found would make this button destroy one tool and quit, every
+     *       time.</li>
+     *   <li><b>Anything else</b> (a network blip, a non-400 error) is a sign
+     *       the vault itself may be unhealthy, so the run stops there rather
+     *       than risking the same loss again on every remaining stack.</li>
+     * </ul>
+     *
+     * <p>This mirrors {@code ImportTab.importSelected}'s identical trade-off
+     * (its own in-band-rejection-vs-thrown-exception split); see its javadoc
+     * (and {@code sdd/issues-76-78-report.md}) for the full reasoning:
+     * duplication — repeatable, at-will value creation — is the more
+     * damaging failure mode for a shared economy than an occasional,
+     * non-repeatable loss on an item the vault was never going to buy anyway.
      *
      * <h2>Why this no longer runs on the render thread, and why still one at a time</h2>
      *
@@ -1671,15 +1988,19 @@ public class ShopTab implements VaultTab {
      * screen — for up to N times that. Each stack's HTTP call now runs on
      * {@link #tradeExecutor}, the same background thread {@link #dispatchTrade}
      * uses for the row trades above, and only the outcome is marshalled back to
-     * {@link #renderThreadExecutor}: the same split, for the same reason.
+     * {@link #renderThreadExecutor}: the same split, for the same reason. The
+     * removal-confirmation wait issues #76/#78 added is itself already
+     * off-thread (a background {@link InventoryScanner.DelayScheduler} tick,
+     * marshalled back the same way — see {@link InventoryScanner#confirmSlotState}),
+     * so it adds no new render-thread blocking of its own.
      *
      * <p>What differs from {@code dispatchTrade} is that this is a
      * <em>loop</em> of such calls rather than one, and the loop has to stay
      * sequential — this is not an optimisation left on the table, it is load-
-     * bearing. The next stack's request is dispatched only from inside the
-     * render-thread continuation that just finished reconciling the previous
-     * one, after that stack's removal (if any) has already gone out. Firing
-     * every stack's request at once would bring back exactly the ambiguity
+     * bearing. The next stack's removal is not even <em>attempted</em> until
+     * the previous one's render-thread reconciliation — including its own
+     * sell call, if the removal confirmed — has already happened. Firing
+     * every stack's removal at once would bring back exactly the ambiguity
      * the "one request per stack" section above exists to rule out — several
      * responses racing back in an order that need not match the slots they
      * came from, with nothing left to say which refusal belonged to which
@@ -1687,43 +2008,36 @@ public class ShopTab implements VaultTab {
      * thread this replaces, a background thread quietly working through a
      * queue is not something the player is staring at.
      *
-     * <p>{@code removeStack.accept(...)} still only runs after its stack's
-     * response has come back positive, and still only on the render thread:
-     * {@code InventoryScanner.removeImportedStack} talks to the player's
-     * connection, which is not safe off-thread, exactly as before this fix.
-     * The HTTP call moved off the render thread because that half was what was
-     * blocking it; the removal did not move, because it was never the blocking
-     * half and is not safe to move.
-     *
      * <p>The whole stack always sells. {@link #selectedQuantity} is
      * deliberately not consulted: it describes a vault-stored trade, and a
-     * partial sale here would leave a remainder that
-     * {@code removeImportedStack} — which empties a slot, not a count — would
-     * then destroy for free.
+     * partial sale here would leave a remainder that a whole-slot-clearing
+     * removal would then destroy for free.
      *
      * <p>The button is now disabled for the run's entire duration, not just
      * after a successful sale, and {@link #inventorySellInFlight} guards
      * against a second run starting — including from a fresh {@code ShopTab}
-     * handed to the player by a screen close/reopen mid-run — while one is
-     * still outstanding. See the class javadoc's Selling from inventory
-     * section for why that guard has to be static, the same way {@link
-     * #inFlight} is for the row trades.
+     * handed to the player by a screen close/reopen mid-run, and (race-fix
+     * Finding 2) a row's own Inventory-mode sell starting concurrently — while
+     * one is still outstanding. See the class javadoc's "One outstanding
+     * Inventory-mode sell at a time" section for the latter, and its Selling
+     * from inventory section for why the guard has to be static in the first
+     * place, the same way {@link #inFlight} is for the row trades.
      *
-     * <p>Package-private, taking already-scanned stacks and a slot remover
-     * rather than a {@code LocalPlayer}, so {@code ShopTabTest} can drive it:
-     * a {@code ScannedStack} is a record over an int and a DTO, but a player
-     * needs a running game. Same testability seam as the two-executor
-     * constructor and {@link #layoutForTests}. {@code onComplete} is the seam
-     * a synchronous return value used to be, back when this method could
-     * finish before returning to its caller: production has nothing to do
-     * with the result (see the four-argument overload above), but a test
-     * driving the fake executors needs some way to observe what a finished run
-     * looked like once it has drained them.
+     * <p>Package-private, taking already-scanned stacks and a {@link
+     * ConfirmingRemover} rather than a {@code LocalPlayer}, so {@code
+     * ShopTabTest} can drive it: a {@code ScannedStack} is a record over an
+     * int and a DTO, but a player needs a running game. Same testability seam
+     * as the two-executor constructor and {@link #layoutForTests}. {@code
+     * onComplete} is the seam a synchronous return value used to be, back
+     * when this method could finish before returning to its caller:
+     * production has nothing to do with the result (see the four-argument
+     * overload above), but a test driving the fake executors needs some way
+     * to observe what a finished run looked like once it has drained them.
      */
     void sellFromInventory(
         VaultApiClient client,
         List<InventoryScanner.ScannedStack> scanned,
-        IntConsumer removeStack,
+        ConfirmingRemover remover,
         Button button,
         Consumer<InventorySellResult> onComplete
     ) {
@@ -1736,100 +2050,148 @@ public class ShopTab implements VaultTab {
         }
         if (scanned.isEmpty()) {
             setInventorySellStatus("Nothing in your inventory to sell.", false);
-            onComplete.accept(new InventorySellResult(0, 0, null));
+            onComplete.accept(new InventorySellResult(0, 0, 0, null));
             return;
         }
         inventorySellInFlight = true;
         button.active = false;
-        dispatchInventorySellStack(client, scanned, 0, removeStack, button, 0, 0, onComplete);
+        dispatchInventorySellStack(client, scanned, 0, remover, button, 0, 0, 0, new ArrayList<>(), onComplete);
     }
 
     /**
-     * Sells {@code scanned.get(index)} on {@link #tradeExecutor}, then
-     * reconciles the answer on {@link #renderThreadExecutor} and — if the run
-     * is not over — dispatches {@code index + 1} from inside that same
-     * continuation. This is what keeps the loop to one outstanding request at
-     * a time: there is no path from here that starts a request before the
-     * previous one's render-thread reconciliation, including its removal if
-     * it sold, has already happened.
+     * Sends and confirms {@code scanned.get(index)}'s removal via {@code
+     * remover}, and only once that confirms does it call {@link
+     * #sellDirectItem} on {@link #tradeExecutor}, reconcile the answer on
+     * {@link #renderThreadExecutor}, and — if the run is not over — dispatch
+     * {@code index + 1} from inside that same continuation. This is what
+     * keeps the loop to one outstanding request at a time: there is no path
+     * from here that starts a stack's removal before the previous one's
+     * render-thread reconciliation, including its own sell call if the
+     * removal confirmed, has already happened. See {@link
+     * #sellFromInventory}'s javadoc for the full reasoning behind sending and
+     * confirming removal before selling, and for the one residual risk it
+     * does not close.
      *
      * <p>Reads as recursion but never grows the call stack: each branch ends
-     * by handing the next step to an {@link Executor}, which enqueues rather
-     * than running the task inline, so the stack unwinds between stacks
-     * regardless of how many the run has to get through.
+     * by handing the next step to an {@link Executor} (or, for the
+     * removal-confirmation wait itself, an {@link InventoryScanner.DelayScheduler}),
+     * which enqueues rather than running the task inline, so the stack
+     * unwinds between stacks regardless of how many the run has to get
+     * through.
      */
     private void dispatchInventorySellStack(
         VaultApiClient client,
         List<InventoryScanner.ScannedStack> scanned,
         int index,
-        IntConsumer removeStack,
+        ConfirmingRemover remover,
         Button button,
         int soldCount,
         int skippedCount,
+        int lostCount,
+        List<String> lossNotes,
         Consumer<InventorySellResult> onComplete
     ) {
         if (index >= scanned.size()) {
-            finishInventorySell(button, soldCount, skippedCount, null, onComplete);
+            finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes, null, onComplete);
             return;
         }
         InventoryScanner.ScannedStack stack = scanned.get(index);
-        tradeExecutor.execute(() -> {
-            boolean sold = false;
-            String abortReason = null;
-            try {
-                client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
-                // The vault answered 200 for this one stack and no other, so
-                // the slot it came from is unambiguously the one that was paid
-                // for. Nothing to reconcile.
-                sold = true;
-            } catch (VaultApiClient.VaultApiException e) {
-                if (e.statusCode != 400) {
-                    abortReason = String.valueOf(e.getMessage());
-                }
-                // else: an expected refusal. The stack stays exactly where it
-                // is — never remove on anything but a confirmed sale.
-            } catch (InterruptedException e) {
-                // Re-assert rather than swallow, matching the rest of this
-                // package: whatever owns this thread's interruption policy
-                // still needs the flag. This thread is the shared trade
-                // executor's, so leaving the flag set is what lets it wind
-                // down properly — see dispatchTrade's identical comment.
-                Thread.currentThread().interrupt();
-                abortReason = "interrupted";
-            } catch (Exception e) {
-                abortReason = String.valueOf(e.getMessage());
+        remover.removeAndConfirm(stack.slotIndex(), confirmed -> {
+            if (!confirmed) {
+                // The read-back never matched the expected post-removal state —
+                // nothing was actually removed, so this is safe to skip and move
+                // on to the next stack, the same "one bad stack does not end the
+                // run" property a 400 used to provide before this fix.
+                dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                    soldCount, skippedCount + 1, lostCount, lossNotes, onComplete);
+                return;
             }
-
-            boolean finalSold = sold;
-            String finalAbortReason = abortReason;
-            renderThreadExecutor.execute(() -> {
-                if (finalSold) {
-                    removeStack.accept(stack.slotIndex());
-                    dispatchInventorySellStack(client, scanned, index + 1, removeStack, button,
-                        soldCount + 1, skippedCount, onComplete);
-                } else if (finalAbortReason == null) {
-                    dispatchInventorySellStack(client, scanned, index + 1, removeStack, button,
-                        soldCount, skippedCount + 1, onComplete);
-                } else {
-                    finishInventorySell(button, soldCount, skippedCount, finalAbortReason, onComplete);
+            tradeExecutor.execute(() -> {
+                boolean sold = false;
+                boolean ordinaryRefusal = false;
+                String failureReason = null;
+                try {
+                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
+                    // The vault answered 200 for this one stack and no other, so
+                    // the slot it came from is unambiguously the one that was
+                    // paid for. Nothing to reconcile.
+                    sold = true;
+                } catch (VaultApiClient.VaultApiException e) {
+                    failureReason = String.valueOf(e.getMessage());
+                    // 400 is the vault's ordinary "not sellable" verdict — a
+                    // player carrying a pickaxe is the everyday case a bulk
+                    // "Sell inventory" run exists to shrug off, not a sign
+                    // anything is broken. Aborting the whole run over the first
+                    // unsellable item found would make this button destroy a
+                    // player's tools for nothing every time it hit one, so this
+                    // must not stop the run even though the item (already
+                    // confirmed removed) is now genuinely lost.
+                    ordinaryRefusal = e.statusCode == 400;
+                } catch (InterruptedException e) {
+                    // Re-assert rather than swallow, matching the rest of this
+                    // package: whatever owns this thread's interruption policy
+                    // still needs the flag. This thread is the shared trade
+                    // executor's, so leaving the flag set is what lets it wind
+                    // down properly — see dispatchTrade's identical comment.
+                    Thread.currentThread().interrupt();
+                    failureReason = "interrupted";
+                } catch (Exception e) {
+                    failureReason = String.valueOf(e.getMessage());
                 }
+
+                boolean finalSold = sold;
+                boolean finalOrdinaryRefusal = ordinaryRefusal;
+                String finalFailureReason = failureReason;
+                renderThreadExecutor.execute(() -> {
+                    if (finalSold) {
+                        dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                            soldCount + 1, skippedCount, lostCount, lossNotes, onComplete);
+                        return;
+                    }
+                    // The removal was already confirmed — the item is physically
+                    // gone — and the vault still would not take it. Unlike the
+                    // pre-fix world this is now a real loss, not a safe no-op.
+                    lossNotes.add(stack.item().nativeItemId() + " (" + finalFailureReason + ")");
+                    if (finalOrdinaryRefusal) {
+                        // An ordinary per-item refusal: this stack is lost, but
+                        // the run continues — see the comment above.
+                        dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                            soldCount, skippedCount, lostCount + 1, lossNotes, onComplete);
+                    } else {
+                        // Anything else means the vault itself may be unhealthy,
+                        // so the run stops here rather than risking the same
+                        // loss again on every remaining stack.
+                        finishInventorySell(button, soldCount, skippedCount, lostCount + 1, lossNotes,
+                            finalFailureReason, onComplete);
+                    }
+                });
             });
         });
     }
 
     /**
      * Runs on the render thread exactly once per run, after the last stack
-     * whether that stack succeeded, was skipped, or the run aborted — see
-     * {@link #dispatchInventorySellStack}. Applies the same status-line and
-     * button-state rules the old synchronous version applied inline at the end
-     * of its loop; only the fact that this now runs from a posted continuation
-     * rather than before the click handler returns has changed, not what it
-     * does.
+     * whether that stack succeeded, was skipped, was lost, or the run
+     * aborted — see {@link #dispatchInventorySellStack}. Applies the same
+     * status-line and button-state rules the old synchronous version applied
+     * inline at the end of its loop; only the fact that this now runs from a
+     * posted continuation rather than before the click handler returns has
+     * changed, not what it does.
+     *
+     * @param skippedCount stacks whose removal could not be confirmed and so
+     *                      still sit in the player's inventory
+     * @param lostCount issues #76/#78: stacks whose removal was confirmed but
+     *                   the vault then refused an ordinary sale — genuinely
+     *                   gone, not survivors
+     * @param abortReason non-null only for a genuine vault failure, the one
+     *                     condition that still stops the run early
      */
     private void finishInventorySell(
         Button button,
         int soldCount,
         int skippedCount,
+        int lostCount,
+        List<String> lossNotes,
         String abortReason,
         Consumer<InventorySellResult> onComplete
     ) {
@@ -1837,11 +2199,17 @@ public class ShopTab implements VaultTab {
 
         StringBuilder status = new StringBuilder()
             .append("Sold ").append(soldCount).append(" stack(s) from your inventory, ")
-            .append(skippedCount).append(" not sellable.");
+            .append(skippedCount).append(" could not be confirmed removed (left untouched)");
+        if (lostCount > 0) {
+            status.append(", ").append(lostCount).append(" lost — removed but the vault refused the sale: ")
+                .append(String.join("; ", lossNotes));
+        }
+        status.append('.');
         if (abortReason != null) {
             status.append(" Stopped early: ").append(abortReason);
         }
-        setInventorySellStatus(status.toString(), abortReason != null);
+        boolean isError = abortReason != null || lostCount > 0;
+        setInventorySellStatus(status.toString(), isError);
 
         // currentInventorySellButton wins over the captured button for the
         // reason finishTrade prefers tradeButtons over its own captured
@@ -1850,29 +2218,27 @@ public class ShopTab implements VaultTab {
         // is only null in a test that never called build(), where the
         // captured button is the only one that exists.
         Button live = currentInventorySellButton != null ? currentInventorySellButton : button;
-        if (soldCount > 0) {
-            // At least one removal command went out, and per
-            // InventoryScanner.removeImportedStack that send is fire-and-
-            // forget: there is no way from here to know the server has applied
-            // it. A second run now would re-scan a client-side inventory that
-            // may still show the sold stacks and sell them again — paying the
-            // player twice for one stack before the first removal even lands.
-            // Staying disabled is the guard; switching tabs away and back
+        if (soldCount > 0 || lostCount > 0) {
+            // At least one stack's removal was actually confirmed this run —
+            // sold, or lost to a post-confirmation vault refusal either way the
+            // physical inventory this run started with no longer matches reality.
+            // A second run now would re-scan and, worst case, act on stale slot
+            // data. Staying disabled is the guard; switching tabs away and back
             // calls build(), which hands back a fresh, enabled button — the
             // "you have had time to notice the result" signal that makes
             // another run safe.
             live.active = false;
             live.setMessage(Component.literal("Sold — reopen tab"));
         } else {
-            // Nothing was removed, so the inventory a retry would scan is
-            // exactly what it was before this click. Unlike the branch above,
-            // this run pre-emptively disabled the button back in
-            // sellFromInventory (see inventorySellInFlight), so — unlike the
-            // old synchronous version, which simply never touched an already-
-            // enabled button here — it has to be handed back explicitly.
+            // Nothing was removed (everything either sold zero stacks or was
+            // skipped for an unconfirmed removal), so the inventory a retry
+            // would scan is exactly what it was before this click. Unlike the
+            // branch above, this run pre-emptively disabled the button back in
+            // sellFromInventory (see inventorySellInFlight), so it has to be
+            // handed back explicitly.
             live.active = true;
         }
-        onComplete.accept(new InventorySellResult(soldCount, skippedCount, abortReason));
+        onComplete.accept(new InventorySellResult(soldCount, skippedCount, lostCount, abortReason));
     }
 
     private static void setInventorySellStatus(String message, boolean isError) {

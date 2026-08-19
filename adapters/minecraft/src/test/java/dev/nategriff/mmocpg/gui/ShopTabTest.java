@@ -21,12 +21,13 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -649,36 +650,129 @@ class ShopTabTest {
             new VaultApiClient.ImportItem(nativeItemId, count, null, null, List.of()));
     }
 
-    /** Collects the slots the run asked to have emptied, in order. */
-    private static final class RemovedSlots implements IntConsumer {
-        private final List<Integer> slots = new ArrayList<>();
+    /**
+     * Stands in for {@link InventoryScanner#removeImportedStackAndConfirm}
+     * without a live player: records every slot a removal was attempted for
+     * and synchronously answers the confirmation callback. {@code
+     * confirmedSlots} is the direct replacement for the pre-#76/#78 {@code
+     * RemovedSlots.slots} this fixture used to be — the removal is now
+     * confirmed <em>before</em> the sale, not after, so "removed" and "sold"
+     * are no longer the same moment; see the class javadoc's Confirm-before-
+     * crediting section.
+     */
+    private static final class FakeConfirmingRemover implements ShopTab.ConfirmingRemover {
+        private final Set<Integer> slotsToFailConfirmation;
+        private final List<Integer> attemptedSlots = new ArrayList<>();
+        private final List<Integer> confirmedSlots = new ArrayList<>();
+
+        FakeConfirmingRemover() {
+            this(Set.of());
+        }
+
+        /** @param slotsToFailConfirmation slots whose confirmation callback reports {@code false} */
+        FakeConfirmingRemover(Set<Integer> slotsToFailConfirmation) {
+            this.slotsToFailConfirmation = slotsToFailConfirmation;
+        }
 
         @Override
-        public void accept(int slotIndex) {
-            slots.add(slotIndex);
+        public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+            attemptedSlots.add(slotIndex);
+            boolean confirmed = !slotsToFailConfirmation.contains(slotIndex);
+            if (confirmed) {
+                confirmedSlots.add(slotIndex);
+            }
+            onConfirmed.accept(confirmed);
         }
     }
 
     /**
-     * Collects how {@link ShopTab#dispatchRowSellStack} adjusted each stack it
-     * sold from, in order — the row-scoped counterpart of {@link
-     * RemovedSlots}, distinguishing a full clear from issue #58's new
+     * Collects how {@link ShopTab#dispatchRowSellStack} confirmed each stack
+     * it adjusted, in order — the row-scoped counterpart of {@link
+     * FakeConfirmingRemover}, distinguishing a full clear from issue #58's
      * reduce-in-place path the way production's real {@link
-     * ShopTab.StackAdjuster} (built in {@code ShopTab#sellRowFromInventory(VaultScreen,
-     * String, Button)}) does: {@code remainingQuantity <= 0} means the slot
-     * was emptied, a positive value means it was left holding that many.
+     * ShopTab.ConfirmingStackAdjuster} (built in {@code
+     * ShopTab#sellRowFromInventory(VaultScreen, String, Button)}) does:
+     * {@code remainingQuantity <= 0} means the slot was emptied, a positive
+     * value means it was left holding that many. Synchronously answers the
+     * confirmation callback, same as {@link FakeConfirmingRemover}.
      */
-    private static final class RowSellAdjustments implements ShopTab.StackAdjuster {
-        private final List<Integer> slots = new ArrayList<>();
+    private static final class FakeConfirmingStackAdjuster implements ShopTab.ConfirmingStackAdjuster {
+        private final Set<Integer> slotsToFailConfirmation;
+        private final List<Integer> confirmedSlots = new ArrayList<>();
         private final List<Long> remainingQuantities = new ArrayList<>();
-        /** The exact {@link InventoryScanner.ScannedStack} handed to each call, so a test can inspect its item data. */
+        /** The exact {@link InventoryScanner.ScannedStack} handed to each confirmed call, so a test can inspect its item data. */
         private final List<InventoryScanner.ScannedStack> stacks = new ArrayList<>();
 
+        FakeConfirmingStackAdjuster() {
+            this(Set.of());
+        }
+
+        /** @param slotsToFailConfirmation slots whose confirmation callback reports {@code false} */
+        FakeConfirmingStackAdjuster(Set<Integer> slotsToFailConfirmation) {
+            this.slotsToFailConfirmation = slotsToFailConfirmation;
+        }
+
         @Override
-        public void adjust(InventoryScanner.ScannedStack stack, long remainingQuantity) {
-            slots.add(stack.slotIndex());
-            remainingQuantities.add(remainingQuantity);
-            stacks.add(stack);
+        public void adjustAndConfirm(InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed) {
+            boolean confirmed = !slotsToFailConfirmation.contains(stack.slotIndex());
+            if (confirmed) {
+                confirmedSlots.add(stack.slotIndex());
+                remainingQuantities.add(remainingQuantity);
+                stacks.add(stack);
+            }
+            onConfirmed.accept(confirmed);
+        }
+    }
+
+    /**
+     * Race-fix Finding 2 (sdd/issues-76-78-race-fix-brief.md) counterpart to
+     * {@link FakeConfirmingRemover}: never answers its own confirmation
+     * callback until the test releases it, so the bulk run stays genuinely
+     * pending — the real ~1.75s a background read-back retry can occupy —
+     * long enough for a test to attempt a row's Inventory-mode sell while it
+     * is still outstanding. {@link FakeConfirmingRemover} always answers
+     * inline, which is exactly why this race was not covered before: there
+     * was never a window in which a second, overlapping run could even be
+     * attempted.
+     */
+    private static final class HoldingConfirmingRemover implements ShopTab.ConfirmingRemover {
+        private final List<Integer> attemptedSlots = new ArrayList<>();
+        private final List<Consumer<Boolean>> pendingCallbacks = new ArrayList<>();
+
+        @Override
+        public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+            attemptedSlots.add(slotIndex);
+            pendingCallbacks.add(onConfirmed);
+        }
+
+        /** Answers every callback captured so far, in arrival order, each reporting {@code confirmed}. */
+        void releaseAll(boolean confirmed) {
+            List<Consumer<Boolean>> toRelease = new ArrayList<>(pendingCallbacks);
+            pendingCallbacks.clear();
+            for (Consumer<Boolean> callback : toRelease) {
+                callback.accept(confirmed);
+            }
+        }
+    }
+
+    /** The row-scoped ({@link ShopTab.ConfirmingStackAdjuster}) counterpart to {@link HoldingConfirmingRemover}. */
+    private static final class HoldingConfirmingStackAdjuster implements ShopTab.ConfirmingStackAdjuster {
+        private final List<InventoryScanner.ScannedStack> attemptedStacks = new ArrayList<>();
+        private final List<Consumer<Boolean>> pendingCallbacks = new ArrayList<>();
+
+        @Override
+        public void adjustAndConfirm(InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed) {
+            attemptedStacks.add(stack);
+            pendingCallbacks.add(onConfirmed);
+        }
+
+        /** Answers every callback captured so far, in arrival order, each reporting {@code confirmed}. */
+        void releaseAll(boolean confirmed) {
+            List<Consumer<Boolean>> toRelease = new ArrayList<>(pendingCallbacks);
+            pendingCallbacks.clear();
+            for (Consumer<Boolean> callback : toRelease) {
+                callback.accept(confirmed);
+            }
         }
     }
 
@@ -716,19 +810,19 @@ class ShopTabTest {
         ShopTab targetTab,
         VaultApiClient targetClient,
         List<InventoryScanner.ScannedStack> scanned,
-        IntConsumer removeStack,
+        ShopTab.ConfirmingRemover remover,
         Button button
     ) {
         AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
-        targetTab.sellFromInventory(targetClient, scanned, removeStack, button, result::set);
+        targetTab.sellFromInventory(targetClient, scanned, remover, button, result::set);
         drainInventorySell();
         return result.get();
     }
 
     private ShopTab.InventorySellResult sellFromInventoryToCompletion(
-        List<InventoryScanner.ScannedStack> scanned, IntConsumer removeStack, Button button
+        List<InventoryScanner.ScannedStack> scanned, ShopTab.ConfirmingRemover remover, Button button
     ) {
-        return sellFromInventoryToCompletion(tab, client, scanned, removeStack, button);
+        return sellFromInventoryToCompletion(tab, client, scanned, remover, button);
     }
 
     /**
@@ -741,32 +835,33 @@ class ShopTabTest {
      * by the time {@code sellFromInventory} returned.
      */
     @Test
-    void sellFromInventoryReturnsBeforeTheVaultIsCalledForTheFirstStack() {
+    void sellFromInventoryConfirmsRemovalBeforeTheVaultIsCalledForTheFirstStack() {
         AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         Button button = inventorySellButton();
 
         tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
 
         assertEquals(0, hits.get(), "the vault must not be called on the render thread");
         assertFalse(button.active, "the button must be disabled for the run's whole duration, not just after a sale");
-        assertEquals(1, background.pendingCount(), "the first stack's request must be queued for the trade executor");
+        assertEquals(1, background.pendingCount(), "the first stack's sell request must be queued for the trade executor");
         assertEquals(0, renderThread.pendingCount());
-        assertTrue(removed.slots.isEmpty(), "nothing may be removed before the vault confirms it");
+        assertEquals(List.of(0), removed.confirmedSlots,
+            "issues #76/#78: removal is confirmed before the vault is ever asked, not after");
     }
 
     /**
      * The other half of "not optional" in {@code sellFromInventory}'s javadoc:
-     * the loop must never have more than one stack's request outstanding at
-     * once. Three sellable stacks queued should still produce exactly one
-     * pending background task at a time, with the next one appearing only
-     * after the render thread has reconciled (and, here, removed) the one
-     * before it.
+     * the loop must never have more than one stack's removal-then-sell cycle
+     * outstanding at once. Three sellable stacks queued should still produce
+     * exactly one pending background task at a time, with the next stack's
+     * removal confirmed only once the render thread has reconciled the
+     * previous one's sale.
      */
     @Test
     void sellFromInventoryDispatchesOnlyOneStackAtATime() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         Button button = inventorySellButton();
 
         tab.sellFromInventory(client, List.of(
@@ -775,7 +870,7 @@ class ShopTabTest {
             stack(2, COAL_ITEM, 5)
         ), removed, button, r -> { });
 
-        assertEquals(1, background.pendingCount(), "only the first stack's request may be outstanding");
+        assertEquals(1, background.pendingCount(), "only the first stack's sell request may be outstanding");
         background.runNext();
         assertEquals(0, background.pendingCount(),
             "the second stack must not be dispatched before the first is reconciled");
@@ -783,20 +878,24 @@ class ShopTabTest {
 
         renderThread.runNext();
 
-        assertEquals(List.of(0), removed.slots, "the first stack's removal must land before the second is dispatched");
-        assertEquals(1, background.pendingCount(), "reconciling the first stack dispatches exactly the second, not more");
+        assertEquals(List.of(0, 1), removed.confirmedSlots,
+            "the second stack's removal is confirmed as soon as its own cycle starts, right after the first sold");
+        assertEquals(1, background.pendingCount(),
+            "reconciling the first stack's sale dispatches exactly the second stack's removal+sell, not more");
         assertEquals(1, sellDirectRequests.size());
     }
 
     /**
-     * The property the whole one-request-per-stack design exists for: the vault
-     * paid for two of these three stacks, so exactly those two slots may be
-     * emptied. Removing the refused one would destroy an item nobody bought.
+     * Issues #76/#78's behavior change for the bulk button, pinned directly:
+     * a stack the vault refuses to buy is no longer a safe no-op once its
+     * removal has already been confirmed — it is a real loss, distinct from a
+     * stack whose removal could never be confirmed at all (which does
+     * survive). The vault still paid for the two sellable stacks.
      */
     @Test
-    void sellingFromInventoryRemovesOnlyTheStacksTheVaultPaidFor() {
+    void sellingFromInventoryPaysForSellableStacksAndLosesTheRest() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         Button button = inventorySellButton();
 
         ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
@@ -805,23 +904,29 @@ class ShopTabTest {
             stack(7, COAL_ITEM, 30)
         ), removed, button);
 
-        assertEquals(List.of(0, 7), removed.slots, "only the sold slots may be emptied");
+        assertEquals(List.of(0, 1, 7), removed.confirmedSlots,
+            "every stack's removal is confirmed before its sale is even attempted, sellable or not");
         assertEquals(2, result.soldCount());
-        assertEquals(1, result.skippedCount());
-        assertEquals(null, result.abortReason(), "a 400 is an expected refusal, not an abort");
-        assertFalse(tab.inventorySellIsError());
+        assertEquals(0, result.skippedCount(), "skipped means unconfirmed-removal, which did not happen here");
+        assertEquals(1, result.lostCount(), "the refused stack was already removed, so it is lost, not skipped");
+        assertEquals(null, result.abortReason(), "an ordinary 400 must not abort a bulk run");
+        assertTrue(tab.inventorySellIsError(), "a loss must still read as noteworthy even though the run finished");
         assertTrue(tab.inventorySellStatus().contains("2"), tab.inventorySellStatus());
-        assertTrue(tab.inventorySellStatus().contains("1 not sellable"), tab.inventorySellStatus());
+        assertTrue(tab.inventorySellStatus().contains("1 lost"), tab.inventorySellStatus());
     }
 
     /**
      * A refusal on the very first stack must not end the run — a player whose
-     * first inventory slot holds a pickaxe would otherwise never sell anything.
+     * first inventory slot holds a pickaxe would otherwise never sell
+     * anything else from a full inventory. That pickaxe is now lost (its
+     * removal was already confirmed) rather than surviving, which is the
+     * accepted trade-off issues #76/#78 make to close the duplication hole —
+     * see {@code ShopTab.sellFromInventory}'s javadoc.
      */
     @Test
-    void aRefusedStackIsSkippedRatherThanAbortingTheRun() {
+    void aRefusedStackIsLostButDoesNotAbortTheRun() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
 
         ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
             stack(0, SWORD_ITEM, 1),
@@ -830,21 +935,23 @@ class ShopTabTest {
         ), removed, inventorySellButton());
 
         assertEquals(3, sellDirectRequests.size(), "every stack must still have been offered to the vault");
-        assertEquals(List.of(1, 2), removed.slots);
+        assertEquals(List.of(0, 1, 2), removed.confirmedSlots, "every stack's removal is confirmed unconditionally");
         assertEquals(2, result.soldCount());
-        assertEquals(1, result.skippedCount());
+        assertEquals(1, result.lostCount());
+        assertNull(result.abortReason());
     }
 
     /**
-     * The other side of that rule: anything that is <em>not</em> a 400 is the
-     * vault being unwell, so the run stops rather than retrying it once per
-     * inventory slot. The already-sold stack still goes, since it really was
-     * paid for.
+     * The other side of that rule: anything that is <em>not</em> an ordinary
+     * 400 is the vault being unwell, so the run stops rather than retrying it
+     * once per inventory slot. The already-sold stack still goes, since it
+     * really was paid for; the failed stack's removal was also confirmed
+     * before the failure, so it counts as lost, not merely aborted-and-safe.
      */
     @Test
     void aServerErrorAbortsTheRestOfTheRun() {
         sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
 
         ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
             stack(0, COAL_ITEM, 5),
@@ -853,26 +960,29 @@ class ShopTabTest {
         ), removed, inventorySellButton());
 
         assertEquals(2, sellDirectRequests.size(), "the run must stop at the failure, not carry on to slot 2");
-        assertEquals(List.of(0), removed.slots);
+        assertEquals(List.of(0, 1), removed.confirmedSlots);
         assertEquals(1, result.soldCount());
+        assertEquals(1, result.lostCount(), "slot 1's removal was confirmed before the 500, so it is a loss");
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.inventorySellIsError());
         assertTrue(tab.inventorySellStatus().contains("Stopped early"), tab.inventorySellStatus());
     }
 
     /**
-     * A transport failure — an unreachable vault — is the same abort, and must
-     * cost one connect timeout rather than one per inventory slot. Nothing was
-     * sold, so nothing may be destroyed.
+     * A transport failure — an unreachable vault — is the same non-400 abort
+     * case, and must cost one connect timeout rather than one per inventory
+     * slot. The first stack's removal was already confirmed (the fake has no
+     * way to know the vault is unreachable) before the call failed, so it is
+     * a loss, and the run stops rather than losing the second stack too.
      */
     @Test
-    void anUnreachableVaultAbortsWithoutRemovingAnything() throws IOException {
+    void anUnreachableVaultLosesTheFirstConfirmedRemovalAndAborts() throws IOException {
         int deadPort;
         try (ServerSocket probe = new ServerSocket(0)) {
             deadPort = probe.getLocalPort();
         }
         VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
-        RemovedSlots removed = new RemovedSlots();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
         Button button = inventorySellButton();
 
         ShopTab.InventorySellResult result = sellFromInventoryToCompletion(tab, unreachable, List.of(
@@ -880,50 +990,73 @@ class ShopTabTest {
             stack(1, COAL_ITEM, 5)
         ), removed, button);
 
-        assertTrue(removed.slots.isEmpty(), "an unsold stack must survive");
+        assertEquals(List.of(0), removed.confirmedSlots, "only the first stack's removal was attempted and confirmed");
         assertEquals(0, result.soldCount());
+        assertEquals(1, result.lostCount());
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.inventorySellIsError());
-        assertTrue(button.active, "nothing was sold, so an immediate retry is safe");
     }
 
     /**
      * The double-click guard, and the one place this differs from the row
-     * buttons above. {@code InventoryScanner.removeImportedStack} sends a
-     * command and returns without waiting for the server to apply it, so a
-     * second run right afterwards could re-scan stacks that are still visible
-     * client-side and sell them a second time — real coin for one stack. Same
-     * discipline {@link ImportTab} uses: if anything sold, the button is done
-     * until the tab is rebuilt.
+     * buttons above. Since a confirmed removal is now real (issues #76/#78),
+     * a second run right afterwards could re-scan an inventory that no longer
+     * matches what this run's slots actually held — the guard is now about
+     * physical state having genuinely changed, not about an unconfirmed
+     * fire-and-forget command. Same discipline {@link ImportTab} uses: if
+     * anything sold — or was lost — the button is done until the tab is
+     * rebuilt.
      */
     @Test
     void aRunThatSoldSomethingDisablesTheButton() {
         sellDirectServerPricingOnly(COAL_ITEM);
         Button button = inventorySellButton();
 
-        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), button);
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new FakeConfirmingRemover(), button);
 
         assertFalse(button.active, "a run that removed stacks must not be immediately repeatable");
     }
 
     /**
-     * ...and the converse: a run that sold nothing removed nothing, so the
-     * client's inventory view is exactly what it was and retrying costs nothing.
-     * This also covers the guard added by issue #41: the button is disabled
-     * pre-emptively for the run's whole duration now (not just after a sale),
-     * so a run that ends up selling nothing must hand it back explicitly rather
-     * than simply never having touched it.
+     * A run that only <em>lost</em> stacks — no sale ever succeeded — still
+     * confirmed at least one removal, so the physical inventory genuinely
+     * changed and the button must stay locked until the tab rebuilds, exactly
+     * as a run that sold something would.
      */
     @Test
-    void aRunThatSoldNothingLeavesTheButtonEnabled() {
+    void aRunThatOnlyLostStacksAlsoDisablesTheButton() {
         sellDirectServerPricingOnly(); // every stack refused
         Button button = inventorySellButton();
 
         ShopTab.InventorySellResult result =
-            sellFromInventoryToCompletion(List.of(stack(0, SWORD_ITEM, 1)), new RemovedSlots(), button);
+            sellFromInventoryToCompletion(List.of(stack(0, SWORD_ITEM, 1)), new FakeConfirmingRemover(), button);
 
         assertEquals(0, result.soldCount());
+        assertEquals(1, result.lostCount());
+        assertFalse(button.active, "the lost stack's removal was still confirmed, so a retry must wait for a rebuild");
+    }
+
+    /**
+     * ...and the true converse: nothing was even confirmed removed (every
+     * stack's read-back never matched), so the client's inventory view is
+     * exactly what it was and retrying costs nothing. This also covers the
+     * guard added by issue #41: the button is disabled pre-emptively for the
+     * run's whole duration now (not just after a sale), so a run that ends up
+     * touching nothing at all must hand it back explicitly rather than simply
+     * never having touched it.
+     */
+    @Test
+    void aRunWhereNoRemovalEverConfirmsLeavesTheButtonEnabled() {
+        Button button = inventorySellButton();
+        FakeConfirmingRemover removed = new FakeConfirmingRemover(Set.of(0));
+
+        ShopTab.InventorySellResult result =
+            sellFromInventoryToCompletion(List.of(stack(0, SWORD_ITEM, 1)), removed, button);
+
+        assertEquals(0, sellDirectRequests.size(), "an unconfirmed removal must never reach the vault");
+        assertEquals(0, result.soldCount());
         assertEquals(1, result.skippedCount());
+        assertEquals(0, result.lostCount());
         assertTrue(button.active, "nothing was removed, so the player may retry without leaving the tab");
     }
 
@@ -932,7 +1065,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
         Button button = inventorySellButton();
 
-        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(), new RemovedSlots(), button);
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(), new FakeConfirmingRemover(), button);
 
         assertEquals(0, sellDirectRequests.size());
         assertEquals(0, result.soldCount());
@@ -952,7 +1085,7 @@ class ShopTabTest {
         sellDirectServerPricingOnly(COAL_ITEM);
 
         tab.selectQuantity(16);
-        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 7)), new RemovedSlots(), inventorySellButton());
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 7)), new FakeConfirmingRemover(), inventorySellButton());
 
         assertEquals(1, sellDirectRequests.size());
         assertTrue(sellDirectRequests.getFirst().contains("\"quantity\":7"),
@@ -976,7 +1109,7 @@ class ShopTabTest {
         renderThread.runNext();
         assertEquals("Sold 1 Coal.", tab.statusMessage());
 
-        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new FakeConfirmingRemover(), inventorySellButton());
 
         assertEquals("Sold 1 Coal.", tab.statusMessage(), "the row trade's result must survive an inventory run");
         assertFalse(tab.inventorySellStatus().isEmpty(), "and the inventory run must report separately");
@@ -1005,12 +1138,12 @@ class ShopTabTest {
         tab.sellFromInventory(client, List.of(
             stack(0, COAL_ITEM, 5),
             stack(1, COAL_ITEM, 5)
-        ), new RemovedSlots(), firstButton, firstResult::set);
+        ), new FakeConfirmingRemover(), firstButton, firstResult::set);
 
         ShopTab reopened = new ShopTab(background, renderThread);
         AtomicReference<ShopTab.InventorySellResult> secondResult = new AtomicReference<>();
         reopened.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)),
-            new RemovedSlots(), secondButton, secondResult::set);
+            new FakeConfirmingRemover(), secondButton, secondResult::set);
 
         assertEquals(1, background.pendingCount(),
             "a fresh ShopTab standing in for a screen reopen must not start a second run while one is outstanding");
@@ -1051,7 +1184,7 @@ class ShopTabTest {
     void inventorySellStatusIsClearedOnRebuild() {
         sellDirectServerPricingOnly(COAL_ITEM);
 
-        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new RemovedSlots(), inventorySellButton());
+        sellFromInventoryToCompletion(List.of(stack(0, COAL_ITEM, 5)), new FakeConfirmingRemover(), inventorySellButton());
 
         assertFalse(tab.inventorySellStatus().isEmpty(), "the run must have set the status");
         assertFalse(tab.inventorySellIsError(), "this run succeeded without abort");
@@ -1170,7 +1303,7 @@ class ShopTabTest {
 
     private ShopTab.RowSellResult sellRowFromInventoryToCompletion(
         String subcategory, long targetQuantity, List<InventoryScanner.ScannedStack> matching,
-        ShopTab.StackAdjuster adjustStack, Button button
+        ShopTab.ConfirmingStackAdjuster adjustStack, Button button
     ) {
         AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
         tab.sellRowFromInventory(client, subcategory, targetQuantity, matching, adjustStack, button, result::set);
@@ -1182,12 +1315,17 @@ class ShopTabTest {
      * The regression property this whole feature is for, checked the same
      * way {@code sellDisablesTheRowAndReturnsBeforeTheVaultIsCalled} checks
      * it for a Vault-mode sell: the click handler must hand back control,
-     * with the row disabled and the first stack's request not yet sent.
+     * with the row disabled and the first stack's sell request not yet sent.
+     * Issues #76/#78 flipped the order the class javadoc's Confirm-before-
+     * crediting section describes: the stack's removal is confirmed
+     * <em>before</em> the vault is asked, not after — so unlike the
+     * pre-#76/#78 version of this test, {@code adjusted.confirmedSlots} is
+     * already populated by the time this method returns.
      */
     @Test
-    void sellingARowFromInventoryReturnsBeforeTheVaultIsCalled() {
+    void sellingARowFromInventoryConfirmsRemovalBeforeTheVaultIsCalled() {
         AtomicInteger hits = acceptAt(SELL_DIRECT_PATH);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
         Button button = tradeButton();
 
         tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)), adjusted, button, r -> { });
@@ -1197,7 +1335,8 @@ class ShopTabTest {
         assertEquals("Selling up to 1 Coal from inventory...", tab.statusMessage());
         assertEquals(1, background.pendingCount());
         assertEquals(0, renderThread.pendingCount());
-        assertTrue(adjusted.slots.isEmpty(), "nothing may be adjusted before the vault confirms it");
+        assertEquals(List.of(0), adjusted.confirmedSlots,
+            "the removal is confirmed before the vault is ever asked, not after");
     }
 
     /**
@@ -1213,7 +1352,7 @@ class ShopTabTest {
     @Test
     void sellingAcrossTwoStacksReachesAnExactTarget() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
             stack(0, COAL_ITEM, 32),
@@ -1223,7 +1362,7 @@ class ShopTabTest {
         assertEquals(64, result.soldQuantity());
         assertTrue(result.reachedTarget());
         assertEquals(null, result.abortReason());
-        assertEquals(List.of(0, 1), adjusted.slots, "both stacks must have been adjusted");
+        assertEquals(List.of(0, 1), adjusted.confirmedSlots, "both stacks must have been adjusted");
         assertEquals(List.of(0L, 0L), adjusted.remainingQuantities,
             "both stacks were consumed in full, so both must take the whole-slot-clear path");
         assertEquals("Sold 64 Coal from your inventory.", tab.statusMessage());
@@ -1237,7 +1376,7 @@ class ShopTabTest {
     @Test
     void theLoopStopsOnceTheTargetIsReachedRatherThanSellingEveryMatchingStack() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L, List.of(
             stack(0, COAL_ITEM, 32),
@@ -1247,7 +1386,7 @@ class ShopTabTest {
 
         assertEquals(64, result.soldQuantity());
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(0, 1), adjusted.slots, "the third stack must never be touched once the target is met");
+        assertEquals(List.of(0, 1), adjusted.confirmedSlots, "the third stack must never be touched once the target is met");
         assertEquals(2, sellDirectRequests.size(), "the third stack must never even be offered to the vault");
     }
 
@@ -1261,14 +1400,14 @@ class ShopTabTest {
     @Test
     void sellingASingleUnitFromALargerStackLeavesTheCorrectRemainder() {
         AtomicReference<String> sellDirectBody = acceptCapturingBody(SELL_DIRECT_PATH);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
             COAL, 1L, List.of(stack(0, COAL_ITEM, 9)), adjusted, tradeButton());
 
         assertEquals(1, result.soldQuantity(), "exactly the selected quantity must be sold, not the whole stack");
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(0), adjusted.slots);
+        assertEquals(List.of(0), adjusted.confirmedSlots);
         assertEquals(List.of(8L), adjusted.remainingQuantities,
             "8 of the original 9 must remain -- issue #58's reduce-in-place path, not a full clear");
         assertTrue(sellDirectBody.get().contains("\"quantity\":1"),
@@ -1279,7 +1418,7 @@ class ShopTabTest {
     /**
      * The reported bug's durability/enchantment half: a partial sale must
      * still leave the correct remainder carrying the original stack's own
-     * item data, not a freshly reset one -- {@link ShopTab.StackAdjuster}
+     * item data, not a freshly reset one -- {@link ShopTab.ConfirmingStackAdjuster}
      * hands the adjuster the original {@link InventoryScanner.ScannedStack},
      * not just a slot index, precisely so the durability and enchantments
      * needed to rebuild the reduced stack ({@code
@@ -1291,7 +1430,7 @@ class ShopTabTest {
         InventoryScanner.ScannedStack original = new InventoryScanner.ScannedStack(0,
             new VaultApiClient.ImportItem(SWORD_ITEM, 3, 800L, 1561L,
                 List.of(new VaultApiClient.EnchantmentReport("sharpness", 5))));
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
             "Sword", 1L, List.of(original), adjusted, tradeButton());
@@ -1316,7 +1455,7 @@ class ShopTabTest {
     @Test
     void targetExactlyEqualsAStacksCountUsesTheWholeSlotClearPathNotAZeroRemainderReduce() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
             COAL, 9L, List.of(stack(0, COAL_ITEM, 9)), adjusted, tradeButton());
@@ -1339,7 +1478,7 @@ class ShopTabTest {
     @Test
     void sellingAcrossMultipleStacksLeavesAPartialRemainderOnTheFinalStackNeeded() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 8L, List.of(
             stack(0, COAL_ITEM, 5),
@@ -1348,7 +1487,7 @@ class ShopTabTest {
 
         assertEquals(8, result.soldQuantity());
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(0, 1), adjusted.slots);
+        assertEquals(List.of(0, 1), adjusted.confirmedSlots);
         assertEquals(List.of(0L, 6L), adjusted.remainingQuantities,
             "the first stack must be fully cleared and the second left with 9 - 3 = 6");
         assertEquals(2, sellDirectRequests.size());
@@ -1368,7 +1507,7 @@ class ShopTabTest {
     @Test
     void sellingWithFewerMatchingStacksThanRequestedSellsWhatItCanFind() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 64L,
             List.of(stack(0, COAL_ITEM, 20)), adjusted, tradeButton());
@@ -1376,7 +1515,7 @@ class ShopTabTest {
         assertEquals(20, result.soldQuantity());
         assertFalse(result.reachedTarget());
         assertEquals(null, result.abortReason(), "running out of matching stacks is not an abort");
-        assertEquals(List.of(0), adjusted.slots);
+        assertEquals(List.of(0), adjusted.confirmedSlots);
         assertEquals(List.of(0L), adjusted.remainingQuantities, "the whole (insufficient) stack must still be cleared");
         assertFalse(tab.statusIsError(), "a short sale is not an error, just a smaller one");
         assertEquals("Sold 20 of 64 Coal from your inventory (that's all you had).", tab.statusMessage());
@@ -1394,7 +1533,7 @@ class ShopTabTest {
         Button button = tradeButton();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(
-            COAL, 16L, List.of(), new RowSellAdjustments(), button);
+            COAL, 16L, List.of(), new FakeConfirmingStackAdjuster(), button);
 
         assertEquals(0, hits.get(), "an empty match list must never reach the vault");
         assertEquals(0, result.soldQuantity());
@@ -1404,11 +1543,17 @@ class ShopTabTest {
         assertTrue(button.active, "nothing was dispatched, so the button was never disabled to begin with");
     }
 
-    /** Mirrors {@code aRefusedStackIsSkippedRatherThanAbortingTheRun}'s 400-skip rule for the row-scoped loop. */
+    /**
+     * Mirrors {@code aRefusedStackIsLostButDoesNotAbortTheRun}'s ordinary-400
+     * rule for the row-scoped loop. Issues #76/#78 changed what "refused"
+     * means here: the stack's removal is confirmed <em>before</em> the sale
+     * is attempted, so a 400 no longer leaves it untouched — it is lost, but
+     * the run still moves on to the next matching stack toward the target.
+     */
     @Test
-    void aRefusedStackIsSkippedInARowSellRun() {
+    void aRefusedStackIsLostButDoesNotAbortARowSellRun() {
         sellDirectServerPricingOnly(COAL_ITEM);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L, List.of(
             stack(0, SWORD_ITEM, 1),
@@ -1417,14 +1562,17 @@ class ShopTabTest {
 
         assertEquals(5, result.soldQuantity());
         assertTrue(result.reachedTarget());
-        assertEquals(List.of(1), adjusted.slots, "the refused stack must not be adjusted");
+        assertNull(result.abortReason(), "an ordinary 400 must not abort a row sell run");
+        assertEquals(List.of(0, 1), adjusted.confirmedSlots,
+            "both stacks were adjusted — the refused one is lost, not spared");
+        assertTrue(tab.statusMessage().contains("may be lost"), tab.statusMessage());
     }
 
     /** Mirrors {@code aServerErrorAbortsTheRestOfTheRun}'s abort rule for the row-scoped loop. */
     @Test
     void aServerErrorAbortsARowSellRunPartway() {
         sellDirectServer(body -> body.contains(SWORD_ITEM) ? 500 : 200);
-        RowSellAdjustments adjusted = new RowSellAdjustments();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 999L, List.of(
             stack(0, COAL_ITEM, 5),
@@ -1435,7 +1583,8 @@ class ShopTabTest {
         assertEquals(5, result.soldQuantity());
         assertFalse(result.reachedTarget());
         assertNotEquals(null, result.abortReason());
-        assertEquals(List.of(0), adjusted.slots, "the run must stop at the failure, not carry on to slot 2");
+        assertEquals(List.of(0, 1), adjusted.confirmedSlots,
+            "slot 1's removal was confirmed before the 500, so the run must stop rather than carry on to slot 2");
         assertTrue(tab.statusIsError());
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
@@ -1459,7 +1608,7 @@ class ShopTabTest {
         assertFalse(vaultButton.active);
 
         tab.sellRowFromInventory(client, COAL, 1L, List.of(stack(0, COAL_ITEM, 5)),
-            new RowSellAdjustments(), inventoryButton, r -> { });
+            new FakeConfirmingStackAdjuster(), inventoryButton, r -> { });
 
         assertEquals(1, background.pendingCount(),
             "an Inventory-mode sell must not dispatch while a Vault-mode sell on the same row is outstanding");
@@ -1487,9 +1636,99 @@ class ShopTabTest {
         assertTrue(vaultButton.active, "the vault-mode sell must have fully reconciled first");
 
         ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L,
-            List.of(stack(0, COAL_ITEM, 5)), new RowSellAdjustments(), tradeButton());
+            List.of(stack(0, COAL_ITEM, 5)), new FakeConfirmingStackAdjuster(), tradeButton());
 
         assertEquals(5, result.soldQuantity());
+    }
+
+    // ---------------------------------------------------------------------
+    // Race-fix Finding 2 (sdd/issues-76-78-race-fix-brief.md): the bulk "Sell
+    // inventory" button and a row's own Inventory-mode Sell shared no common
+    // in-flight guard -- dispatchInventorySellStack never referenced
+    // inFlight, and dispatchRowSellStack/sellRowFromInventory never
+    // referenced inventorySellInFlight. Both scan and mutate the same live
+    // inventory independently, and each path's removal/reduce confirmation is
+    // purely state-based, so two overlapping runs could each independently
+    // observe a slot as confirmed and each independently call the vault for
+    // it. inventorySellInFlight is now shared by both paths.
+    // ---------------------------------------------------------------------
+
+    /**
+     * Reproduces the race directly, per the brief's own prescription: dispatch
+     * a bulk run with a remover that does not answer synchronously (genuinely
+     * still pending), then attempt a row's Inventory-mode sell for the same
+     * slot while the bulk run is still outstanding — assert the row attempt
+     * is refused before it can ever reach {@link ShopTab#sellDirectItem}, then
+     * release the bulk run's held confirmation and confirm only its own
+     * single stack ever reaches the vault.
+     */
+    @Test
+    void aRowInventorySellIsRefusedWhileTheBulkInventorySellIsStillPending() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        HoldingConfirmingRemover bulkRemover = new HoldingConfirmingRemover();
+        HoldingConfirmingStackAdjuster rowAdjuster = new HoldingConfirmingStackAdjuster();
+        Button bulkButton = inventorySellButton();
+        Button rowButton = tradeButton();
+
+        // Start the bulk run against slot 0 with a remover that never answers
+        // on its own -- the chain is genuinely still pending, the same window
+        // Finding 2 describes (removeImportedStackAndConfirm's real read-back
+        // can take up to ~1.75s).
+        tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), bulkRemover, bulkButton, r -> { });
+        assertEquals(List.of(0), bulkRemover.attemptedSlots, "the bulk run's removal must have been attempted");
+
+        // A row's Inventory-mode sell for the SAME slot's item lands while
+        // that is still outstanding.
+        tab.sellRowFromInventory(client, COAL, 5L, List.of(stack(0, COAL_ITEM, 5)), rowAdjuster, rowButton, r -> { });
+
+        assertTrue(rowAdjuster.attemptedStacks.isEmpty(),
+            "the row attempt must be refused outright -- its own removal/reduce must never even be "
+                + "attempted while the bulk run is still pending");
+        assertEquals(0, sellDirectRequests.size(), "neither run may have reached sellDirectItem yet");
+
+        // Now let the bulk run's held confirmation land.
+        bulkRemover.releaseAll(true);
+        drainInventorySell();
+
+        assertEquals(1, sellDirectRequests.size(), "only the bulk run's single stack may ever be sold");
+    }
+
+    /**
+     * The mirror image of the test above: a row's Inventory-mode sell that is
+     * still genuinely pending must itself block the bulk "Sell inventory"
+     * button from starting, not just the other way around — {@link
+     * ShopTab#sellFromInventory}'s own {@code inventorySellInFlight} check is
+     * unchanged, but that field is now also set by a row's Inventory-mode
+     * sell (race-fix Finding 2), which is what this pins.
+     */
+    @Test
+    void theBulkInventorySellIsRefusedWhileARowInventorySellIsStillPending() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        HoldingConfirmingStackAdjuster rowAdjuster = new HoldingConfirmingStackAdjuster();
+        FakeConfirmingRemover bulkRemover = new FakeConfirmingRemover();
+        Button rowButton = tradeButton();
+        Button bulkButton = inventorySellButton();
+
+        // Start a row's Inventory-mode sell whose own removal/reduce never
+        // answers on its own -- genuinely still pending, the mirror image of
+        // the bulk-pending case above.
+        tab.sellRowFromInventory(client, COAL, 5L, List.of(stack(0, COAL_ITEM, 5)), rowAdjuster, rowButton, r -> { });
+        assertEquals(1, rowAdjuster.attemptedStacks.size(), "the row run's removal must have been attempted");
+
+        AtomicReference<ShopTab.InventorySellResult> bulkResult = new AtomicReference<>();
+        tab.sellFromInventory(client, List.of(stack(1, COAL_ITEM, 5)), bulkRemover, bulkButton, bulkResult::set);
+
+        assertTrue(bulkRemover.attemptedSlots.isEmpty(),
+            "the bulk run must be refused outright while a row's Inventory-mode sell is still pending -- its "
+                + "own removal must never even be attempted");
+        assertNull(bulkResult.get(), "a refused bulk run must never complete a run of its own");
+
+        // Now let the row run's held confirmation land, and confirm it alone
+        // reaches the vault.
+        rowAdjuster.releaseAll(true);
+        drainInventorySell();
+
+        assertEquals(1, sellDirectRequests.size(), "only the row run's single stack may ever be sold");
     }
 
     // ---------------------------------------------------------------------
@@ -1527,7 +1766,7 @@ class ShopTabTest {
         for (int i = 0; i < 20; i++) {
             manyStacks.add(stack(i, COAL_ITEM, 1));
         }
-        tab.sellFromInventory(client, manyStacks, new RemovedSlots(), inventorySellButton(), r -> { });
+        tab.sellFromInventory(client, manyStacks, new FakeConfirmingRemover(), inventorySellButton(), r -> { });
 
         // Stack 0 is the only bulk-sell request queued so far.
         assertEquals(1, background.pendingCount());
@@ -1586,7 +1825,7 @@ class ShopTabTest {
     void aRowTradeThatWaitedBehindABulkStackStillFullyReconciles() {
         sellDirectServerPricingOnly(COAL_ITEM);
         tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 1), stack(1, COAL_ITEM, 1)),
-            new RemovedSlots(), inventorySellButton(), r -> { });
+            new FakeConfirmingRemover(), inventorySellButton(), r -> { });
 
         // Queue a row trade right behind the in-flight first stack.
         rejectWith("/api/shop/minecraft/sell", 400, "insufficient quantity in vault");
