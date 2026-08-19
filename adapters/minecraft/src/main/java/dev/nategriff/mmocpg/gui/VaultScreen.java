@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.LinkManager;
 import dev.nategriff.mmocpg.VaultApiClient;
+import dev.nategriff.mmocpg.WalletHud;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -43,8 +44,18 @@ public class VaultScreen extends Screen {
     private static final int CLOSE_BUTTON_WIDTH = 120;
     private static final int CLOSE_BUTTON_HEIGHT = 20;
     private static final int CLOSE_BUTTON_BOTTOM_MARGIN = 26;
+    /**
+     * Same gold {@code WalletHud} uses for the corner balance, duplicated as a
+     * plain value rather than by widening {@code WalletHud.COLOR_COINS}: unlike
+     * {@link WalletHud#label}, {@link WalletHud#lastKnownBalance()} and the two
+     * layout helpers below, this is a rendering constant with nothing to drift
+     * out of sync — the two readouts only need to agree on the number, not
+     * share a field for its color. ARGB.
+     */
+    private static final int COLOR_COINS = 0xFFFFD700;
 
     private final LinkManager linkManager;
+    private final WalletHud walletHud;
     private final List<VaultTab> tabs;
     private VaultTab activeTab;
 
@@ -71,9 +82,10 @@ public class VaultScreen extends Screen {
      */
     private VaultApiClient client;
 
-    public VaultScreen(LinkManager linkManager) {
+    public VaultScreen(LinkManager linkManager, WalletHud walletHud) {
         super(Component.literal("MMO CPG Vault"));
         this.linkManager = linkManager;
+        this.walletHud = walletHud;
         boolean linked = linkManager.getState() == LinkManager.State.LINKED;
         this.tabs = linked
             ? List.of(new MyVaultTab(), new ImportTab(), new CheckoutTab(), new ShopTab(), new LinkTab())
@@ -210,6 +222,46 @@ public class VaultScreen extends Screen {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
         graphics.centeredText(this.font, this.getTitle(), this.width / 2, TITLE_Y, OPAQUE_WHITE);
         activeTab.renderExtra(graphics, mouseX, mouseY, delta);
+        renderCoinBalance(graphics);
+    }
+
+    /**
+     * Issue #82: the coin balance vanishes along with the rest of the in-world
+     * HUD the instant this screen opens (see {@code WalletHud}'s class javadoc —
+     * that is deliberate for the HUD layer), so this draws {@code WalletHud}'s
+     * own already-polled number a second time, here, instead of building a
+     * second poller. Drawn once per frame regardless of {@link #activeTab} —
+     * not from inside any tab's {@code renderExtra} — so it stays visible across
+     * every tab rather than only the one that happened to add it.
+     *
+     * <p>Reuses {@code WalletHud}'s exact bottom-right corner spot (same
+     * {@code label}/{@code labelLeft}/{@code labelTop} helpers it uses for the
+     * HUD layer) rather than inventing a new position: every tab that draws rows
+     * ({@code MyVaultTab}, {@code ImportTab}, {@code CheckoutTab}, {@code
+     * ShopTab}) keeps its own content out of the bottom {@code BOTTOM_RESERVED}
+     * (34px) band for the "Back to Game" button, and each tab's right-edge
+     * scrollbar ({@code ScrollWindow}) stops at the bottom of its row list —
+     * above that band, not inside it. The only thing occupying that band is this
+     * screen's own {@code CLOSE_BUTTON_WIDTH}-wide "Back to Game" button, which
+     * is horizontally centered ({@code width/2 &plusmn; CLOSE_BUTTON_WIDTH/2}),
+     * so the bottom-right corner stays clear on every tab for any screen wide
+     * enough for the close button itself to render sensibly.
+     */
+    private void renderCoinBalance(GuiGraphicsExtractor graphics) {
+        Long balance = walletHud.lastKnownBalance();
+        if (balance == null) {
+            // Same "draw nothing until the first successful poll" rule
+            // WalletHud.extractRenderState follows — see that method's javadoc
+            // for why a placeholder or a zero would both be lying.
+            return;
+        }
+        Component text = Component.literal(WalletHud.label(balance));
+        graphics.text(
+            this.font,
+            text,
+            WalletHud.labelLeft(graphics.guiWidth(), this.font.width(text)),
+            WalletHud.labelTop(graphics.guiHeight()),
+            COLOR_COINS);
     }
 
     @Override

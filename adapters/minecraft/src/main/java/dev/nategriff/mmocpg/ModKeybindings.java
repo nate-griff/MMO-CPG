@@ -44,7 +44,7 @@ public class ModKeybindings {
     private ModKeybindings() {
     }
 
-    public static void register(LinkManager linkManager) {
+    public static void register(LinkManager linkManager, WalletHud walletHud) {
         // The raw name string is *also* the lang key: KeyMapping.createNameSupplier
         // calls Component.translatable(name) on it verbatim.
         openVaultKey = KeyMappingHelper.registerKeyMapping(
@@ -55,7 +55,7 @@ public class ModKeybindings {
                 // Only open when nothing else owns the screen, so pressing V with
                 // the inventory/chat/another mod's GUI already up doesn't steal it.
                 if (client.gui.screen() == null) {
-                    client.gui.setScreen(new VaultScreen(linkManager));
+                    client.gui.setScreen(new VaultScreen(linkManager, walletHud));
                 }
             }
         });

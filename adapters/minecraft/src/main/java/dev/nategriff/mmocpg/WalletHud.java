@@ -282,22 +282,28 @@ public class WalletHud {
 
     /**
      * What the HUD would draw right now, or {@code null} if the vault has never
-     * answered. Package-private for {@code WalletHudTest}, which cannot observe
-     * this through {@link #extractRenderState} without a live game;
-     * {@code extractRenderState} is the only production reader.
+     * answered. {@code extractRenderState} is the in-package production reader;
+     * issue #82 adds a second one, {@code VaultScreen} (package
+     * {@code dev.nategriff.mmocpg.gui}), which reads this same instance's
+     * already-fetched value rather than running a poll of its own — see that
+     * class's javadoc. Public (rather than package-private, as it was before
+     * that reader existed) for exactly that cross-package call; {@code
+     * WalletHudTest} needed no more than package-private and still gets that
+     * for free.
      */
-    Long lastKnownBalance() {
+    public Long lastKnownBalance() {
         return lastKnownBalance;
     }
 
     /**
      * The wording issue #22 asked for, verbatim.
      *
-     * <p>Package-private, like the two layout helpers below, so
-     * {@code WalletHudTest} can pin it without a live game — the same reason
-     * {@code ShopTab}'s placement helpers are visible to its test.
+     * <p>Public, like the two layout helpers below, so both {@code
+     * WalletHudTest} and {@code VaultScreen} (issue #82 — see its javadoc) can
+     * reuse it without a live game or a reimplementation to drift out of sync
+     * with this one.
      */
-    static String label(long balance) {
+    public static String label(long balance) {
         return "Coins: " + balance;
     }
 
@@ -307,12 +313,12 @@ public class WalletHud {
      * digits are) rather than drawn at a negative x, which would cut off the word
      * "Coins" and leave a number with no label.
      */
-    static int labelLeft(int guiWidth, int textWidth) {
+    public static int labelLeft(int guiWidth, int textWidth) {
         return Math.max(0, guiWidth - textWidth - EDGE_MARGIN);
     }
 
     /** Top edge of the text: one line up off the bottom of the screen. */
-    static int labelTop(int guiHeight) {
+    public static int labelTop(int guiHeight) {
         return guiHeight - LINE_HEIGHT - EDGE_MARGIN;
     }
 }

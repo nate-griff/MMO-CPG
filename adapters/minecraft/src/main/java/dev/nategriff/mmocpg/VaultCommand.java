@@ -13,15 +13,15 @@ public class VaultCommand {
     private VaultCommand() {
     }
 
-    public static void register(LinkManager linkManager) {
+    public static void register(LinkManager linkManager, WalletHud walletHud) {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
             dispatcher.register(ClientCommands.literal("vault").executes(context -> {
-                openScreen(linkManager);
+                openScreen(linkManager, walletHud);
                 return 1;
             })));
     }
 
-    private static void openScreen(LinkManager linkManager) {
+    private static void openScreen(LinkManager linkManager, WalletHud walletHud) {
         // Deferred to the next client tick on purpose. ChatScreen runs the
         // command and *then* closes itself with setScreen(null), so a screen
         // opened synchronously here would be torn down again before it ever
@@ -29,6 +29,6 @@ public class VaultCommand {
         // only queues when it is not already on the game thread, so it would run
         // this inline. schedule() always enqueues.
         Minecraft client = Minecraft.getInstance();
-        client.schedule(() -> client.setScreenAndShow(new VaultScreen(linkManager)));
+        client.schedule(() -> client.setScreenAndShow(new VaultScreen(linkManager, walletHud)));
     }
 }
