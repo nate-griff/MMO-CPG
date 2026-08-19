@@ -14,7 +14,13 @@ Thumbs.db
 # Dashboard build artifacts
 dashboard/node_modules/
 dashboard/dist/
-vault/vault.db
+
+# SQLite DB (default DB_PATH is the bare "vault.db", resolved against the
+# process's working directory — CI always runs with working-directory: vault,
+# so vault/vault.db is the real CI/deploy path, but *.db also catches a
+# vault.db dropped at the repo root by a developer running the binary from
+# there).
+*.db
 
 # Gradle / Fabric mod build artifacts
 adapters/minecraft/build/

@@ -1,11 +1,11 @@
-FROM node:22-alpine AS dashboard-build
+FROM node:22-alpine@sha256:c610fcdfb1d5b4740dd70c284ed3cb16bb857e0f7166196e36a5501df7a3aa32 AS dashboard-build
 WORKDIR /dashboard
 COPY dashboard/package.json dashboard/package-lock.json ./
 RUN npm ci
 COPY dashboard/ ./
 RUN npm run build
 
-FROM golang:1.25-alpine AS vault-build
+FROM golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59 AS vault-build
 WORKDIR /vault
 COPY vault/go.mod vault/go.sum ./
 RUN go mod download
@@ -50,7 +50,7 @@ RUN test -f ./web/index.html && test ! -e ./web/admin.html && \
     ! grep -rq 'admin/economy-config' ./web/assets/
 RUN CGO_ENABLED=0 go build -o /vault-bin ./cmd/vault
 
-FROM alpine:3.20
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 RUN adduser -D -u 1000 vault
 COPY --from=vault-build /vault-bin /usr/local/bin/vault
 USER vault
