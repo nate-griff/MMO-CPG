@@ -155,10 +155,8 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				)
 				var existing db.CheckoutSession
 				var findErr error
-				attempts := 0
 				deadline := time.Now().Add(recheckBudget)
 				for backoff := time.Millisecond; ; backoff = min(backoff*2, recheckMaxBackoff) {
-					attempts++
 					existing, findErr = queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
 						PlayerID: "player-1", GameID: "minecraft",
 					})
@@ -173,15 +171,6 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 					}
 					time.Sleep(backoff)
 				}
-				// Diagnostic-only (issue #80 CI-fix investigation): a prior
-				// fix attempt still failed on CI in a way that never
-				// reproduced locally across 20+ runs. If this still fires
-				// after the retry loop above, the gap is not "commit not yet
-				// visible" -- log both errors so the next failure states the
-				// actual mechanism instead of requiring another round of
-				// blind hypothesis.
-				t.Logf("sessionID=%s: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts",
-					sessionID, err, err, findErr, findErr, attempts)
 				return outcome{status: http.StatusInternalServerError}
 			}
 			if err := tx.Commit(); err != nil {
