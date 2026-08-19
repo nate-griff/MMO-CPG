@@ -22,8 +22,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -1889,6 +1894,269 @@ class ShopTabTest {
         }
         assertEquals(4, sellCount.get(),
             "all four clicks reached the vault -- none was ever left stuck behind an earlier one");
+    }
+
+    // ---------------------------------------------------------------------
+    // Real concurrency (issue #81). Every test above this point -- including
+    // the contention tests just above -- uses ManualExecutor, a fake queue
+    // driven by hand from the test thread via runNext(). That is exactly
+    // right for pinning down *ordering* (what queues behind what, and in
+    // which sequence), but it cannot, by construction, ever show two tasks
+    // genuinely running at once: nothing on a ManualExecutor executes except
+    // when the test thread calls runNext(), one call at a time. Issue #81 is
+    // specifically about TRADE_EXECUTOR's *width* -- production went from
+    // Executors.newSingleThreadExecutor(...) to
+    // Executors.newFixedThreadPool(TRADE_POOL_SIZE, ...) -- so proving the
+    // fix needs a real, multi-threaded executor sized exactly like
+    // production, and a way to observe that a second, independent trade's
+    // HTTP call is genuinely dispatched while a first, deliberately held
+    // open one is still outstanding.
+    // ---------------------------------------------------------------------
+
+    /**
+     * A {@link Queue}-backed {@link Executor} safe for concurrent {@code
+     * execute()} calls from real background threads, but still drained one
+     * task at a time by whichever thread calls {@link #awaitAndRunNext} --
+     * this test's stand-in for {@code Minecraft.getInstance().execute(...)},
+     * which is likewise a single-consumer queue no matter how many
+     * background threads post to it (see the class javadoc's Threading
+     * section for why that is what keeps a wider {@code TRADE_EXECUTOR} from
+     * ever running two completions concurrently with each other). {@link
+     * ManualExecutor} above is not reused here because its plain {@code
+     * ArrayDeque} is not safe for concurrent producers -- fine for every
+     * other test in this class, where only the test thread ever calls
+     * {@code execute()}, but not here, where two real trade-executor threads
+     * can call it at once.
+     */
+    private static final class ConcurrentManualExecutor implements Executor {
+        private final Queue<Runnable> pending = new ConcurrentLinkedQueue<>();
+
+        @Override
+        public void execute(Runnable task) {
+            pending.add(task);
+        }
+
+        /** Polls until a task is queued (or {@code timeoutSeconds} elapses), then runs it on the calling thread. */
+        void awaitAndRunNext(long timeoutSeconds) throws InterruptedException {
+            long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+            Runnable task;
+            while ((task = pending.poll()) == null) {
+                if (System.nanoTime() > deadlineNanos) {
+                    throw new IllegalStateException("nothing queued within " + timeoutSeconds + "s");
+                }
+                Thread.sleep(5);
+            }
+            task.run();
+        }
+    }
+
+    /**
+     * A second, independent fake vault for the two concurrency tests below --
+     * deliberately not the class-level {@link #server}/{@link #client}, for a
+     * mechanical reason: {@code HttpServer.setExecutor} must be called
+     * <em>before</em> {@code start()} (it throws {@link IllegalStateException}
+     * afterwards), and {@link #setUp} has already started {@link #server} with
+     * its executor fixed at {@code null} by the time any {@code @Test} method
+     * runs. Standing up a fresh server here, with a real executor installed
+     * before it starts, is simpler than restructuring {@link #setUp} for two
+     * tests out of the whole class.
+     *
+     * <p>That real, multi-threaded server-side executor is not incidental:
+     * {@code HttpServer}'s default (what {@link #setUp} uses for every other
+     * test) is single-threaded on the <em>server</em> side too -- its own
+     * javadoc says that with no executor set, it "uses the thread which was
+     * created by the {@code start()} method" for every exchange, serially.
+     * Left on that default, this fake vault could never answer the Buy while
+     * the Sell handler below is deliberately blocked, no matter how many
+     * client-side threads {@code TRADE_EXECUTOR} has -- silently defeating
+     * both tests by making the server, not the client, the bottleneck.
+     *
+     * <p>{@code sellStarted} counts down the instant a {@code /sell} request
+     * reaches the handler, which then blocks until {@code releaseSell}
+     * counts down -- a genuinely held-open request, not a fixed sleep.
+     * {@code buyStarted} counts down the instant a {@code /buy} request
+     * reaches its handler, which answers immediately. Implements {@link
+     * AutoCloseable} so a test can {@code try}-with-resources it rather than
+     * repeat the two-line teardown ({@code server.stop}, {@code
+     * executor.shutdownNow}) {@link #tearDown} already does for the shared one.
+     */
+    private record FakeVaultWithHeldSell(
+        HttpServer server,
+        VaultApiClient client,
+        ExecutorService serverExecutor,
+        CountDownLatch sellStarted,
+        CountDownLatch releaseSell,
+        CountDownLatch buyStarted
+    ) implements AutoCloseable {
+        @Override
+        public void close() {
+            server.stop(0);
+            serverExecutor.shutdownNow();
+        }
+    }
+
+    private static FakeVaultWithHeldSell startFakeVaultWithHeldSellAndImmediateBuy() throws IOException {
+        HttpServer fakeVault = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        ExecutorService fakeVaultExecutor = Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "test-fake-vault-server");
+            t.setDaemon(true);
+            return t;
+        });
+        fakeVault.setExecutor(fakeVaultExecutor); // must precede start() -- see the class javadoc above.
+
+        CountDownLatch sellStarted = new CountDownLatch(1);
+        CountDownLatch releaseSell = new CountDownLatch(1);
+        fakeVault.createContext("/api/shop/minecraft/sell", exchange -> {
+            sellStarted.countDown();
+            try {
+                releaseSell.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] payload = "{\"balance\":10}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        CountDownLatch buyStarted = new CountDownLatch(1);
+        fakeVault.createContext("/api/shop/minecraft/buy", exchange -> {
+            buyStarted.countDown();
+            byte[] payload = "{}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+
+        fakeVault.start();
+        VaultApiClient fakeVaultClient = new VaultApiClient("http://localhost:" + fakeVault.getAddress().getPort(), "test-token");
+        return new FakeVaultWithHeldSell(fakeVault, fakeVaultClient, fakeVaultExecutor, sellStarted, releaseSell, buyStarted);
+    }
+
+    /**
+     * The actual proof this issue asked for: with the fix, an independent
+     * Buy's HTTP call reaches the vault while a Sell is still deliberately
+     * held open, using a real {@code Executors.newFixedThreadPool(ShopTab.TRADE_POOL_SIZE, ...)}
+     * -- the exact width production configures {@code TRADE_EXECUTOR} with,
+     * referenced via the package-private {@link ShopTab#TRADE_POOL_SIZE} so
+     * this cannot silently drift out of sync with production -- rather than
+     * the {@link ManualExecutor} every other test in this class uses.
+     *
+     * <p>This is not a tautology: {@link
+     * #independentTradesDoNotRunConcurrentlyAgainstTheOldSingleThreadedExecutor}
+     * below runs the identical scenario -- same held-open Sell, same
+     * independent Buy, same assertions -- against {@code
+     * Executors.newSingleThreadExecutor(...)}, the exact shape {@code
+     * TRADE_EXECUTOR} had before this fix, and that test passes precisely
+     * because the Buy does <em>not</em> get through. The only variable
+     * between the two tests is the executor's pool size, so this test
+     * passing (and its sibling passing on the opposite assertion) is a real,
+     * constructive proof that widening the pool is what changed the
+     * behaviour -- not a coincidence of test timing.
+     */
+    @Test
+    void independentTradesRunConcurrentlyOnceTheExecutorIsWidened() throws InterruptedException, IOException {
+        try (FakeVaultWithHeldSell vault = startFakeVaultWithHeldSellAndImmediateBuy()) {
+            ExecutorService realPool = Executors.newFixedThreadPool(ShopTab.TRADE_POOL_SIZE, r -> {
+                Thread t = new Thread(r, "test-mmocpg-shop-trade");
+                t.setDaemon(true);
+                return t;
+            });
+            ConcurrentManualExecutor realRenderThread = new ConcurrentManualExecutor();
+            ShopTab realTab = new ShopTab(realPool, realRenderThread);
+            try {
+                Button sellButton = tradeButton();
+                Button buyButton = tradeButton();
+
+                // Dispatch the Sell first -- its HTTP call blocks inside the
+                // server handler above until releaseSell counts down.
+                realTab.sell(vault.client(), COAL, sellButton);
+                assertTrue(vault.sellStarted().await(5, TimeUnit.SECONDS),
+                    "sanity: the Sell's HTTP call must actually reach the vault before this test can prove anything");
+
+                // Dispatch an independent Buy for a different row/direction
+                // while the Sell is still genuinely held open on the server.
+                // Under the old single-threaded executor this task would sit
+                // queued behind the Sell's still-running task and never even
+                // be picked up -- see the sibling test below, which asserts
+                // exactly that.
+                realTab.buy(vault.client(), "Iron", buyButton);
+                assertTrue(vault.buyStarted().await(5, TimeUnit.SECONDS),
+                    "an independent Buy must reach the vault while the Sell is still held open -- only possible if "
+                        + "TRADE_EXECUTOR genuinely runs more than one trade at a time");
+
+                // Let the held Sell finish now that concurrency is proven,
+                // then drain both completions off the single-consumer
+                // render-thread stand-in -- exactly one task each, since
+                // dispatchTrade posts its finishTrade continuation exactly
+                // once per trade.
+                vault.releaseSell().countDown();
+                realRenderThread.awaitAndRunNext(5);
+                realRenderThread.awaitAndRunNext(5);
+
+                assertTrue(sellButton.active, "the Sell row must re-enable once its (delayed) answer lands");
+                assertTrue(buyButton.active, "the Buy row must re-enable once its answer lands");
+                assertFalse(realTab.statusMessage().isEmpty());
+            } finally {
+                realPool.shutdownNow();
+            }
+        }
+    }
+
+    /**
+     * The negative control for the test above, and what turns it from an
+     * assumption about the old code into a demonstrated fact: the identical
+     * held-open-Sell / independent-Buy scenario, against {@code
+     * Executors.newSingleThreadExecutor(...)} -- the exact shape {@code
+     * TRADE_EXECUTOR} had before this fix. The independent Buy must
+     * genuinely fail to reach the vault while the single thread is still
+     * occupied running the held-open Sell, which is the precise bug report
+     * behind issue #81: a slow-but-connected request (bounded by {@code
+     * VaultApiClient}'s 10s request timeout, not its 3s connect timeout) held
+     * the executor's one thread and froze every other row for the whole
+     * window. A short, bounded wait (300ms, not the full request timeout) is
+     * enough to prove the Buy has not gotten through -- if it were merely
+     * slow rather than genuinely blocked, releasing the Sell only afterwards
+     * would still leave the Buy stuck.
+     */
+    @Test
+    void independentTradesDoNotRunConcurrentlyAgainstTheOldSingleThreadedExecutor() throws InterruptedException, IOException {
+        try (FakeVaultWithHeldSell vault = startFakeVaultWithHeldSellAndImmediateBuy()) {
+            ExecutorService singleThreadPool = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "test-mmocpg-shop-trade-old-single");
+                t.setDaemon(true);
+                return t;
+            });
+            ConcurrentManualExecutor realRenderThread = new ConcurrentManualExecutor();
+            ShopTab realTab = new ShopTab(singleThreadPool, realRenderThread);
+            try {
+                Button sellButton = tradeButton();
+                Button buyButton = tradeButton();
+
+                realTab.sell(vault.client(), COAL, sellButton);
+                assertTrue(vault.sellStarted().await(5, TimeUnit.SECONDS), "sanity: the Sell must still dispatch");
+
+                realTab.buy(vault.client(), "Iron", buyButton);
+                assertFalse(vault.buyStarted().await(300, TimeUnit.MILLISECONDS),
+                    "against the OLD single-threaded executor, the independent Buy must NOT reach the vault while "
+                        + "the Sell is still queued behind it on the one shared thread -- this is the freeze issue #81 fixes");
+
+                // Clean-up path, not part of the proof above: release the
+                // Sell so the pool's one thread can drain and the
+                // still-queued Buy eventually runs too, confirming nothing is
+                // permanently stuck -- only delayed, which is the old
+                // behaviour's actual shape.
+                vault.releaseSell().countDown();
+                assertTrue(vault.buyStarted().await(5, TimeUnit.SECONDS), "once the Sell releases, the queued Buy finally runs");
+                realRenderThread.awaitAndRunNext(5);
+                realRenderThread.awaitAndRunNext(5);
+                assertTrue(sellButton.active);
+                assertTrue(buyButton.active);
+            } finally {
+                singleThreadPool.shutdownNow();
+            }
+        }
     }
 
     // ---------------------------------------------------------------------

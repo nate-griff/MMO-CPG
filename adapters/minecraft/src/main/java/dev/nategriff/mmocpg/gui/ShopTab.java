@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
@@ -80,11 +81,49 @@ import java.util.function.Consumer;
  * <p>{@code TRADE_EXECUTOR} is {@code static}. {@link #build} re-runs on every
  * tab switch and every screen re-layout, so an executor created per build (or a
  * thread spawned per click) would accumulate; {@link VaultTab} has no teardown
- * hook to shut one down from. One process-wide daemon thread costs nothing when
- * idle, never needs shutting down, and — being single-threaded — makes rapid
- * clicks across several rows queue rather than fan out into concurrent requests
- * at the vault. With {@code VaultApiClient}'s 3s connect timeout that queue is
- * bounded, and the render thread is not waiting on it either way.
+ * hook to shut one down from. One process-wide pool of daemon threads costs
+ * nothing when idle — its threads are created lazily, one per trade actually
+ * submitted, up to {@link #TRADE_POOL_SIZE} — and never needs shutting down.
+ *
+ * <p>It is a small <em>fixed-size</em> pool now, not the single thread issue
+ * #41 originally gave it. That single thread was a deliberate choice at the
+ * time, not an oversight: the reasoning was that a single-threaded executor
+ * "makes rapid clicks across several rows queue rather than fan out into
+ * concurrent requests at the vault... that queue is bounded [by the 3s
+ * connect timeout], and the render thread is not waiting on it either way."
+ * Issue #81's live report is what showed that reasoning does not hold: it
+ * only accounted for a request that failed to <em>connect</em> within 3s, not
+ * one that connected fine and was merely slow to <em>answer</em> — which
+ * {@code VaultApiClient}'s separate, much longer 10s request timeout bounds
+ * instead. A single slow-but-connected request could occupy the executor's
+ * one thread for up to that full 10s, and every <em>other</em> row's trade —
+ * despite sharing no mutable state with it (row trades touch only the vault,
+ * never game state; see this class's opening paragraphs) — sat queued behind
+ * it for the whole window regardless, which read to a player as the entire
+ * Shop screen freezing rather than one row being slow.
+ *
+ * <p>{@link #TRADE_POOL_SIZE} — see its own javadoc for the exact number and
+ * why it was chosen — is what fixes this: a handful of independent trades can
+ * now genuinely run at once instead of queuing behind whichever one happened
+ * to be slow. Widening the pool does not reopen any race a single thread was
+ * incidentally preventing, because nothing here was ever relying on the
+ * single thread for correctness in the first place, only for bounding how
+ * many requests could be outstanding at once: plain Vault-mode row trades
+ * ({@link #dispatchTrade}) never touch game state, so two of them running
+ * concurrently share no mutable state to race on; the two Inventory-mode sell
+ * paths ({@link #dispatchRowSellStack}, {@link #dispatchInventorySellStack})
+ * are each already self-serializing by construction — one stack's request
+ * outstanding at a time per chain, regardless of the executor's width — and
+ * are additionally coarse-locked against <em>each other</em> by {@link
+ * #inventorySellInFlight} (see the "One outstanding Inventory-mode sell at a
+ * time" section below), which has nothing to do with how many threads back
+ * {@code TRADE_EXECUTOR} and is unaffected by widening it; and every actual
+ * field mutation still happens only inside a callback marshalled onto {@link
+ * #renderThreadExecutor} (see the next paragraph), which in production is
+ * always {@code Minecraft.getInstance().execute(...)} — a single-consumer
+ * queue regardless of how many background threads post to it, so completions
+ * from a wider pool still cannot run concurrently <em>with each other</em>,
+ * only their HTTP calls can.
  *
  * <p>Everything the completion callback touches is per-instance and
  * render-thread-only: {@link #statusMessage}, {@link #inFlight} and
@@ -566,14 +605,47 @@ public class ShopTab implements VaultTab {
     private static final String LOADING_MESSAGE = "Loading shop listings...";
 
     /**
+     * How many trades {@link #TRADE_EXECUTOR} runs at once — issue #81's fix.
+     * Package-private (not {@code private}) so {@code ShopTabTest} can build a
+     * pool of the exact same size to test against, rather than a hard-coded
+     * number that could silently drift out of sync with production.
+     *
+     * <p>Four is deliberately modest, not "as many as possible": enough for a
+     * couple of independent row clicks, or a row click alongside a bulk "Sell
+     * inventory" run (which is already self-serializing — see {@link
+     * #dispatchInventorySellStack}/{@link #dispatchRowSellStack} — so it only
+     * ever occupies one slot of this pool at a time), to genuinely overlap
+     * instead of queuing behind each other the way they did under the old
+     * single thread. It is not sized any larger because {@link
+     * VaultApiClient}'s own timeouts already cap how much concurrency could
+     * ever be useful here — a stuck connect gives up after 3s and a stuck
+     * request after 10s (see {@code VaultApiClient.CONNECT_TIMEOUT}/{@code
+     * REQUEST_TIMEOUT}) — so a much larger pool would mostly let more requests
+     * sit timing out at once rather than make the shop meaningfully more
+     * responsive. It also deliberately stays a small, fixed number rather than
+     * an unbounded pool: issue #80's fix (raising the vault's own SQLite
+     * connection pool past one) is what makes a modest handful of genuinely
+     * concurrent requests safe to send in the first place, and an unbounded
+     * client-side burst would just shift the queuing this fix removes from
+     * the client onto that server-side pool instead of actually fixing
+     * anything.
+     */
+    static final int TRADE_POOL_SIZE = 4;
+
+    /** Names {@link #TRADE_EXECUTOR}'s threads uniquely, for anyone reading a thread dump. */
+    private static final AtomicInteger TRADE_THREAD_COUNT = new AtomicInteger();
+
+    /**
      * Shared by every {@code ShopTab} for the life of the process — see the class
      * javadoc for why this is static rather than per-instance or per-build. Its
-     * single thread is created lazily on the first submitted trade (so opening
-     * the screen and never trading costs nothing) and is a daemon, so it cannot
-     * hold the JVM open when the player quits.
+     * threads are created lazily, one per trade actually submitted, up to
+     * {@link #TRADE_POOL_SIZE} (so opening the screen and never trading costs
+     * nothing, and light, occasional trading never grows the pool to its full
+     * size), and every one is a daemon, so none can hold the JVM open when
+     * the player quits.
      */
-    private static final Executor TRADE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "mmocpg-shop-trade");
+    private static final Executor TRADE_EXECUTOR = Executors.newFixedThreadPool(TRADE_POOL_SIZE, r -> {
+        Thread t = new Thread(r, "mmocpg-shop-trade-" + TRADE_THREAD_COUNT.incrementAndGet());
         t.setDaemon(true);
         return t;
     });
