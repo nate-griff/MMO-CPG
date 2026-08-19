@@ -17,10 +17,18 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -55,14 +63,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>Issues #76/#78 made {@code importSelected} asynchronous in production —
  * it now waits on a background-scheduled removal confirmation before calling
- * the vault for each stack — but {@link FakeConfirmingRemover} below answers
- * its confirmation callback synchronously, the same instant it is asked, so
- * every test in this class can stay a plain synchronous assertion: by the
- * time {@code tab.importSelected(...)} returns, the whole chain (fake
- * confirmation, then the real HTTP call against the fake vault) has already
- * run to completion. {@link #importSelected} below is the small helper that
- * captures the result {@code onComplete} now reports instead of a synchronous
- * return value.
+ * the vault for each stack — and {@link FakeConfirmingRemover} below answers
+ * its confirmation callback synchronously, the same instant it is asked, so a
+ * test never has to fake that half of the chain. Issue #66 then moved the
+ * vault-mint call itself off whatever thread that confirmation callback lands
+ * on (the render thread, in production) and onto a third executor — so unlike
+ * before, a synchronous {@link FakeConfirmingRemover} is no longer enough on
+ * its own to make {@code tab.importSelected(...)} finish by the time it
+ * returns. {@code tab} is built with {@link ManualExecutor} fakes standing in
+ * for {@code renderThreadExecutor} and the new mint executor — the real ones
+ * are {@code Minecraft.getInstance().execute(...)} and a real background
+ * thread, neither of which a unit test can step through, the same reason
+ * {@code ShopTabTest} takes its own multi-arg constructor — and
+ * {@link #drainImport()} pumps both until a run genuinely finishes. {@link
+ * #importSelected} below is the small helper that drains and captures the
+ * result {@code onComplete} now reports instead of a synchronous return
+ * value; {@link #importSelectedAndDrain} is its void-returning counterpart
+ * for the handful of tests that call {@code tab.importSelected(...)} directly
+ * and inspect the tab's own state afterward rather than the result.
  */
 class ImportTabTest {
     private static final String IMPORT_PATH = "/api/players/me/items/import";
@@ -73,6 +91,8 @@ class ImportTabTest {
     private HttpServer server;
     private VaultApiClient client;
     private ImportTab tab;
+    private ManualExecutor mint;
+    private ManualExecutor renderThread;
 
     /** {@code Button.builder(...)} needs the game's registries populated, nothing more. */
     @BeforeAll
@@ -87,12 +107,79 @@ class ImportTabTest {
         server.setExecutor(null);
         server.start();
         client = new VaultApiClient("http://localhost:" + server.getAddress().getPort(), "test-token");
-        tab = new ImportTab();
+        mint = new ManualExecutor();
+        renderThread = new ManualExecutor();
+        tab = new ImportTab(InventoryScanner.PRODUCTION_DELAY_SCHEDULER, renderThread, mint);
     }
 
     @AfterEach
     void tearDown() {
         server.stop(0);
+    }
+
+    /**
+     * An {@link Executor} that runs nothing until told to — {@code
+     * ShopTabTest}'s {@code ManualExecutor}, reproduced here rather than
+     * shared, matching this codebase's existing preference for local test
+     * doubles over a shared test-utility module (see {@link
+     * FakeConfirmingRemover}'s own javadoc for the same convention already in
+     * use in this file). Standing in for both {@link ImportTab}'s
+     * render-thread executor and its issue-#66 mint executor lets a test
+     * observe the window between "removal confirmed" and "vault answered",
+     * which is precisely the window the pre-#66 code did not have.
+     */
+    private static final class ManualExecutor implements Executor {
+        private final Queue<Runnable> pending = new ArrayDeque<>();
+
+        @Override
+        public void execute(Runnable task) {
+            pending.add(task);
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        /** Runs one queued task on the calling thread. */
+        void runNext() {
+            Runnable task = pending.poll();
+            if (task == null) {
+                throw new IllegalStateException("nothing queued");
+            }
+            task.run();
+        }
+    }
+
+    /**
+     * Drains {@link #mint} and {@link #renderThread} alternately until both
+     * are empty. {@code dispatchImportStack} dispatches its next stack only
+     * from inside the render-thread continuation that just reconciled the
+     * previous one's mint call (see its own javadoc), so at every point in
+     * this loop at most one of the two queues has anything pending — this is
+     * itself a check of that property, not just a way to finish the run.
+     * Mirrors {@code ShopTabTest}'s {@code drainInventorySell} for the
+     * structurally identical shape.
+     */
+    private void drainImport() {
+        while (mint.pendingCount() > 0 || renderThread.pendingCount() > 0) {
+            if (mint.pendingCount() > 0) {
+                mint.runNext();
+            } else {
+                renderThread.runNext();
+            }
+        }
+    }
+
+    /**
+     * {@code tab.importSelected(...)}, drained to completion — the
+     * void-returning counterpart to {@link #importSelected} for tests that
+     * inspect the tab's own state ({@link #importRequests}, {@code
+     * tab.statusMessage()}, a button's {@code active} flag) afterward rather
+     * than the result {@code onComplete} reports.
+     */
+    private void importSelectedAndDrain(VaultApiClient targetClient, ImportTab.ConfirmingRemover remover) {
+        tab.importSelected(targetClient, remover);
+        drainImport();
     }
 
     // ------------------------------------------------------------------
@@ -226,16 +313,17 @@ class ImportTabTest {
     }
 
     /**
-     * Runs {@code tab.importSelected} to completion and returns the result the
-     * completion callback received — the replacement for the synchronous
-     * return value {@code importSelected} used to hand back directly, before
-     * issues #76/#78 gave it a removal-confirmation step to wait on. Safe to
-     * treat as synchronous here because {@link FakeConfirmingRemover} always
-     * answers inline — see the class javadoc.
+     * Runs {@code tab.importSelected} to completion — draining {@link #mint}
+     * and {@link #renderThread} via {@link #drainImport()} — and returns the
+     * result the completion callback received: the replacement for the
+     * synchronous return value {@code importSelected} used to hand back
+     * directly, before issues #76/#78 gave it a removal-confirmation step to
+     * wait on and issue #66 gave it a mint-dispatch step on top of that.
      */
     private ImportTab.ImportRunResult importSelected(VaultApiClient targetClient, ImportTab.ConfirmingRemover remover) {
         AtomicReference<ImportTab.ImportRunResult> result = new AtomicReference<>();
         tab.importSelected(targetClient, remover, result::set);
+        drainImport();
         return result.get();
     }
 
@@ -394,7 +482,7 @@ class ImportTabTest {
         importServer(body -> 200);
         tab.layout(List.of(stack(0, COAL, 64), stack(1, COAL, 64), stack(2, COAL, 64)), 10);
 
-        tab.importSelected(client, new FakeConfirmingRemover());
+        importSelectedAndDrain(client, new FakeConfirmingRemover());
 
         assertEquals(3, importRequests.size(), "three stacks must be three requests, not one batch");
         for (String body : importRequests) {
@@ -552,7 +640,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, COAL, 5)), 10);
         tab.useSendButtonForTests(button);
 
-        tab.importSelected(client, new FakeConfirmingRemover());
+        importSelectedAndDrain(client, new FakeConfirmingRemover());
 
         assertFalse(button.active, "a run that removed stacks must not be immediately repeatable");
         assertNotEquals("Send Selected (1)", button.getMessage().getString(),
@@ -592,7 +680,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
         tab.useSendButtonForTests(button);
 
-        tab.importSelected(client, new FakeConfirmingRemover());
+        importSelectedAndDrain(client, new FakeConfirmingRemover());
         assertFalse(button.active);
 
         tab.setSelected(0, false);
@@ -686,8 +774,13 @@ class ImportTabTest {
                 + "never even be attempted a second time");
 
         // Now let the one (and only) genuinely-dispatched run's held
-        // confirmation land.
+        // confirmation land. The confirmed callback itself runs inline (it is
+        // just invoking the captured Consumer directly), but issue #66 means
+        // the mint call it triggers is now queued on mint rather than made
+        // right here, so the run has to be drained to actually reach the
+        // vault and finish.
         remover.releaseAll(true);
+        drainImport();
 
         assertEquals(1, importRequests.size(),
             "only one vault call may ever happen for this slot once the pending run's confirmation lands");
@@ -717,8 +810,13 @@ class ImportTabTest {
         tab.importSelected(client, remover);
         assertEquals(1, remover.attemptedSlots.size(), "the second attempt must not have dispatched anything");
 
-        // Let the pending run finish.
+        // Let the pending run finish. Drained for the same reason as the
+        // sibling test above: the confirmed callback runs inline, but the
+        // mint call it now triggers (issue #66) is queued rather than made
+        // inline, so finishImportRun (and importRunInFlight's clear) will
+        // not actually run until the run is drained.
         remover.releaseAll(true);
+        drainImport();
 
         // A further rebuild -- a fresh, non-stale scan and selection, as a
         // real rebuild taken after the run actually finished would produce --
@@ -729,6 +827,137 @@ class ImportTabTest {
         ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
         assertEquals(1, result.importedCount(), "importRunInFlight must not be stuck true forever once the "
             + "pending run genuinely finishes");
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #66: the mint call itself must not block the render thread.
+    // Every test above this point uses ManualExecutor for both mint and
+    // renderThread -- a fake queue driven by hand from the test thread via
+    // runNext()/drainImport(). That is exactly right for pinning down
+    // *ordering* (what queues behind what, confirmation before mint before
+    // reconciliation), the same way ShopTabTest's ManualExecutor-based tests
+    // do -- but by construction it cannot show a caller returning while a
+    // *genuinely outstanding* HTTP call is still in flight, because nothing
+    // on a ManualExecutor runs except when the test thread asks it to.
+    // Proving that needs a real, single-threaded mint executor -- production's
+    // exact shape -- and a real HTTP call deliberately held open, the same
+    // method ShopTabTest's issue-#81 tests use for TRADE_EXECUTOR's width.
+    // ------------------------------------------------------------------
+
+    /**
+     * A {@link Queue}-backed {@link Executor} safe for concurrent {@code
+     * execute()} calls from a real background thread, unlike {@link
+     * ManualExecutor}'s plain {@code ArrayDeque} — needed only here, because
+     * this is the one test where a real {@code mintExecutor} thread (not the
+     * test thread) calls {@code renderThreadExecutor.execute(...)}. Mirrors
+     * {@code ShopTabTest.ConcurrentManualExecutor} for the identical reason.
+     */
+    private static final class ConcurrentManualExecutor implements Executor {
+        private final Queue<Runnable> pending = new ConcurrentLinkedQueue<>();
+
+        @Override
+        public void execute(Runnable task) {
+            pending.add(task);
+        }
+
+        int pendingCount() {
+            return pending.size();
+        }
+
+        /** Polls until a task is queued (or {@code timeoutSeconds} elapses), then runs it on the calling thread. */
+        void awaitAndRunNext(long timeoutSeconds) throws InterruptedException {
+            long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+            Runnable task;
+            while ((task = pending.poll()) == null) {
+                if (System.nanoTime() > deadlineNanos) {
+                    throw new IllegalStateException("nothing queued within " + timeoutSeconds + "s");
+                }
+                Thread.sleep(5);
+            }
+            task.run();
+        }
+    }
+
+    /**
+     * The actual proof issue #66 asks for: with the fix, dispatching the mint
+     * call returns control to the caller immediately, using a real {@code
+     * Executors.newSingleThreadExecutor(...)} — the exact shape production's
+     * {@code MINT_EXECUTOR} is — rather than a {@link ManualExecutor}, against
+     * a real {@link HttpServer} handler that deliberately blocks on a {@link
+     * CountDownLatch} before answering.
+     *
+     * <p>Unlike {@code ShopTabTest}'s issue-#81 tests, this does not need to
+     * show two independent calls running <em>at once</em> — {@code
+     * ImportTab}'s mint calls are inherently sequential by construction (see
+     * {@code mintExecutor}'s own javadoc: {@code dispatchImportStack}'s chain
+     * only ever reaches {@code index + 1} once the current stack's whole
+     * cycle has completed, and {@code importRunInFlight} allows only one run
+     * across the whole tab), so there is no second, independent request for a
+     * wider pool to help with. What matters here is only that the <em>one</em>
+     * outstanding mint call does not hold up the thread that dispatched it.
+     *
+     * <p>This would fail against the pre-#66 code, and not with a clean
+     * assertion failure: {@code client.importItems(...)} used to run inline,
+     * synchronously, inside the confirmation callback — which {@link
+     * FakeConfirmingRemover} invokes on whatever thread calls {@code
+     * removeAndConfirm}, i.e. this test's own thread. {@code releaseMint} is
+     * deliberately not counted down until <em>after</em> this test has
+     * already asserted the call below returned and inspected {@code
+     * realRenderThread}'s state, so against the old code the call to {@code
+     * realTab.importSelected(...)} itself would still be blocked inside the
+     * held-open HTTP request at that point — the test would hang rather than
+     * fail, which is exactly the "whole game freezes" bug this issue reports,
+     * reproduced at the unit-test level.
+     */
+    @Test
+    void theMintCallDoesNotBlockTheCallerWhileTheHttpRequestIsOutstanding() throws Exception {
+        CountDownLatch mintStarted = new CountDownLatch(1);
+        CountDownLatch releaseMint = new CountDownLatch(1);
+        server.createContext(IMPORT_PATH, exchange -> {
+            mintStarted.countDown();
+            try {
+                releaseMint.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            byte[] payload = "{\"imported\":[{\"id\":\"vault-1\",\"quantity\":1}],\"rejected\":[]}"
+                .getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, payload.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+
+        ExecutorService realMintExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "test-mmocpg-import-mint");
+            t.setDaemon(true);
+            return t;
+        });
+        ConcurrentManualExecutor realRenderThread = new ConcurrentManualExecutor();
+        ImportTab realTab = new ImportTab(InventoryScanner.PRODUCTION_DELAY_SCHEDULER, realRenderThread, realMintExecutor);
+        realTab.layout(List.of(stack(0, COAL, 5)), 10);
+
+        try {
+            // With the fix, this returns as soon as the mint call is handed
+            // to realMintExecutor -- it does not wait for the (deliberately
+            // held open) HTTP response. See this method's javadoc for what
+            // happens here against the old, unfixed code instead.
+            realTab.importSelected(client, new FakeConfirmingRemover());
+
+            assertTrue(mintStarted.await(5, TimeUnit.SECONDS),
+                "sanity: the mint call must actually have reached the vault for this test to prove anything");
+            assertEquals(0, realRenderThread.pendingCount(),
+                "the render-thread stand-in must have nothing queued yet -- the mint call is still genuinely "
+                    + "outstanding and its completion has not been marshalled back");
+
+            releaseMint.countDown();
+            realRenderThread.awaitAndRunNext(5);
+
+            assertEquals("Imported 1, rejected 0.", realTab.statusMessage(),
+                "the run must still complete correctly once the held-open call is released");
+        } finally {
+            realMintExecutor.shutdownNow();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -823,7 +1052,7 @@ class ImportTabTest {
         importServer(body -> 200);
         tab.layout(stacks(8), 3);
 
-        tab.importSelected(client, new FakeConfirmingRemover());
+        importSelectedAndDrain(client, new FakeConfirmingRemover());
 
         assertEquals(8, importRequests.size(), "every selected stack goes, on screen or not");
     }

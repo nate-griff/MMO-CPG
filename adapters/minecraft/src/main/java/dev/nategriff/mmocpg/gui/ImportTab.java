@@ -15,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 /**
@@ -45,12 +46,18 @@ import java.util.function.Consumer;
  * rejected can only refer to the one stack that was sent, and
  * {@link InventoryScanner#removeImportedStack} is called for that slot alone.
  *
- * <p>The cost is N sequential requests on the render thread. That matches what
- * {@link MyVaultTab} and {@link LinkTab} already do for Phase 1 (localhost vault,
- * a brief freeze on a button press is accepted), and the loop aborts on the
- * first transport-level failure so an unreachable vault costs one connect
- * timeout rather than N of them. Letting the player untick most of the list is
- * also the cheapest way to make that cost smaller, which it was not when the
+ * <p>The cost is still N sequential requests — {@link #dispatchImportStack}
+ * only ever has one mint call outstanding at a time, by construction, the same
+ * as before — but issue #66 moved that call (and the removal-confirmation
+ * read-back ahead of it, issues #76/#78) off the render thread, so the game no
+ * longer freezes while they run one after another; see {@link #mintExecutor}'s
+ * own javadoc for the mechanics. {@link MyVaultTab} was converted the same way
+ * by issue #46; {@link LinkTab} never needed it, since it makes no vault call
+ * from {@link VaultTab#build}. The loop still aborts on the first
+ * transport-level failure, so an unreachable vault still costs one connect
+ * timeout rather than N of them — just no longer a timeout the player has to
+ * sit through a frozen screen for. Letting the player untick most of the list
+ * is also the cheapest way to make that cost smaller, which it was not when the
  * only option was "send everything".
  *
  * <h2>Where the selection lives</h2>
@@ -273,24 +280,70 @@ public class ImportTab implements VaultTab {
      */
     private static final Executor RENDER_THREAD = task -> Minecraft.getInstance().execute(task);
 
+    /**
+     * Runs the vault-mint HTTP call ({@code client.importItems(...)}) that
+     * {@link #dispatchImportStack} makes once a stack's removal is confirmed —
+     * issue #66's fix. Before this, that call ran synchronously inside the
+     * removal-confirmation callback, which in production lands on the render
+     * thread (see {@link InventoryScanner#confirmSlotState}'s {@code
+     * renderThreadExecutor.execute(...)} hand-off) — so the mint call, exactly
+     * like every other vault call this mod makes, still blocked the whole game
+     * for its round trip despite issues #76/#78 already having moved the
+     * <em>removal</em> confirmation off strict same-call-stack synchronicity.
+     *
+     * <p>A single daemon thread, created lazily on the first stack actually
+     * dispatched — {@code ShopTab.TRADE_EXECUTOR}'s original, pre-issue-#81
+     * shape (a single thread, not the pool #81 later widened it to), chosen
+     * deliberately rather than copied by default. Issue #81 widened {@code
+     * ShopTab}'s trade executor because <em>independent</em> row trades —
+     * sharing no mutable state — could otherwise queue behind one slow
+     * request and read as the whole Shop screen freezing. Nothing here is
+     * independent in that sense: {@link #dispatchImportStack}'s chain is
+     * sequential by construction (recursion only reaches {@code index + 1}
+     * once the current stack's own callback — confirmation, then mint, then
+     * reconciliation — has completed), so there is never more than one mint
+     * call actually queued against this executor at a time regardless of how
+     * many threads back it. {@link #importRunInFlight} additionally guarantees
+     * only one run is ever in flight across the whole tab, so there is no
+     * independent-parallel-request scenario here for a wider pool to help
+     * with — widening it would only ever grow an idle pool, never shorten the
+     * queue, so a single thread is not an oversight but the correctly-sized
+     * answer for this call site.
+     *
+     * <p>Static, matching {@code ShopTab.TRADE_EXECUTOR}: {@link #build}
+     * (and therefore this tab's constructor) reruns on every tab switch and
+     * screen re-layout, and {@link VaultTab} has no teardown hook to shut a
+     * per-instance executor down from, so an executor created per instance
+     * would accumulate threads across rebuilds. One process-wide daemon
+     * thread costs nothing when idle and never needs shutting down.
+     */
+    private static final Executor MINT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mmocpg-import-mint");
+        t.setDaemon(true);
+        return t;
+    });
+
     private final InventoryScanner.DelayScheduler confirmScheduler;
     private final Executor renderThreadExecutor;
+    private final Executor mintExecutor;
 
     public ImportTab() {
-        this(InventoryScanner.PRODUCTION_DELAY_SCHEDULER, RENDER_THREAD);
+        this(InventoryScanner.PRODUCTION_DELAY_SCHEDULER, RENDER_THREAD, MINT_EXECUTOR);
     }
 
     /**
      * Package-private seam for {@code ImportTabTest}: production's real
      * {@link InventoryScanner.DelayScheduler} runs on a real background
-     * scheduler and the real render-thread executor needs a running game,
-     * neither of which a unit test can step through. Same testability
-     * concession {@code ShopTab}'s multi-arg constructor takes, and for the
-     * same reason.
+     * scheduler, the real render-thread executor needs a running game, and
+     * the real {@link #mintExecutor} completes on its own schedule against a
+     * real HTTP call — none of which a unit test can step through. Same
+     * testability concession {@code ShopTab}'s multi-arg constructor takes,
+     * and for the same reason.
      */
-    ImportTab(InventoryScanner.DelayScheduler confirmScheduler, Executor renderThreadExecutor) {
+    ImportTab(InventoryScanner.DelayScheduler confirmScheduler, Executor renderThreadExecutor, Executor mintExecutor) {
         this.confirmScheduler = confirmScheduler;
         this.renderThreadExecutor = renderThreadExecutor;
+        this.mintExecutor = mintExecutor;
     }
 
     @Override
@@ -710,7 +763,7 @@ public class ImportTab implements VaultTab {
 
     /**
      * Sends and confirms {@code selected.get(index)}'s removal, then — only
-     * once that confirmation answers — either mints it into the vault and
+     * once that confirmation answers — either dispatches the mint call and
      * moves on, or (not confirmed) moves on without ever calling the vault.
      * See {@link #importSelected}'s javadoc for the full reasoning behind
      * this order and for the one residual risk it does not close.
@@ -724,6 +777,25 @@ public class ImportTab implements VaultTab {
      * lets most of {@code ImportTabTest} stay as direct, synchronous
      * assertions despite this method's production asynchrony.
      *
+     * <h2>The mint call itself runs off the render thread too (issue #66)</h2>
+     *
+     * <p>Once a removal is confirmed, the vault-mint call ({@code
+     * client.importItems(...)}) is dispatched to {@link #mintExecutor} rather
+     * than made inline — before this fix it was the one piece of this chain
+     * still running synchronously wherever the confirmation callback landed,
+     * which in production is the render thread (see {@link
+     * InventoryScanner#confirmSlotState}). This mirrors {@code
+     * ShopTab.dispatchRowSellStack} exactly: the confirmation callback (already
+     * async) dispatches the HTTP call to a background executor, that background
+     * lambda catches {@code InterruptedException} (re-asserting the interrupt
+     * flag) and any other {@code Exception} separately and captures the outcome
+     * into local variables, and the outcome is marshalled back onto {@link
+     * #renderThreadExecutor} — mutating {@code rejectionReasons} and recursing
+     * into {@code index + 1}, or calling {@link #finishImportRun} — before any
+     * of that render-thread-owned state is touched. The three branches
+     * (in-band success, in-band rejection, thrown exception) are otherwise
+     * unchanged from before this fix; only the thread each runs on changed.
+     *
      * <p>{@code myGeneration} guards every write this method (or its
      * callback) makes to {@link #sendLocked} or {@link #statusMessage} — see
      * {@link #buildGeneration}'s own javadoc for why a stale run must stop
@@ -734,7 +806,14 @@ public class ImportTab implements VaultTab {
      * list — see its own javadoc (race-fix Finding 1): it clears
      * unconditionally in {@link #finishImportRun} regardless of generation,
      * because it tracks whether any chain is still running at all, not this
-     * build's displayed state.
+     * build's displayed state. Adding the {@link #mintExecutor} hop above does
+     * not change either guard's semantics: it is one more asynchronous step
+     * inside the same already-guarded window between {@link #importSelected}
+     * setting {@link #importRunInFlight} and {@link #finishImportRun} clearing
+     * it, and {@code myGeneration} is still captured once, at the top of that
+     * window, and simply carried through one more executor hop before the
+     * render-thread continuation checks it — exactly as it was already carried
+     * through the pre-existing removal-confirmation hop.
      */
     private void dispatchImportStack(
         VaultApiClient client,
@@ -767,53 +846,82 @@ public class ImportTab implements VaultTab {
                     rejectionReasons, myGeneration, onComplete);
                 return;
             }
-            try {
-                VaultApiClient.ImportResult result = client.importItems(List.of(stack.item()));
-                if (result != null && size(result.imported()) == 1 && size(result.rejected()) == 0) {
-                    // A single-element request can only produce a single-element
-                    // response, so this imported item is unambiguously the stack
-                    // that was just confirmed removed. Nothing to reconcile.
-                    dispatchImportStack(client, remover, selected, index + 1, importedCount + 1, rejectedCount,
-                        rejectionReasons, myGeneration, onComplete);
-                } else {
-                    // The removal was already confirmed — the item is physically
-                    // gone — and the vault still would not take it (e.g. "not in
-                    // catalog"): unlike the pre-fix world this is now a real loss,
-                    // not a safe no-op. But an in-band rejection is the vault's
-                    // *ordinary* per-item verdict, not a sign anything is broken —
-                    // exactly the ownership/catalog gaps this run always expected
-                    // to hit for some fraction of a real inventory (a player
-                    // routinely carries items the vault's catalog does not track).
-                    // Aborting the whole run over the first such item would make a
-                    // multi-item import next to useless, so this is recorded as a
-                    // loss and the run continues, the same "one bad item does not
-                    // end the run" shape a rejection always had — only now it also
-                    // has to say the stack is gone, not merely refused.
-                    Set<String> lossReasons = new LinkedHashSet<>();
-                    collectReasons(result, lossReasons);
-                    rejectionReasons.add("the item was removed from your inventory, but the vault did not "
-                        + "accept it (" + String.join("; ", lossReasons) + ") — this item may be lost, "
-                        + "please report this");
-                    dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
-                        rejectionReasons, myGeneration, onComplete);
+            // Issue #66: the mint call itself — the actual HTTP round trip —
+            // no longer runs inline on whatever thread the confirmation
+            // callback landed on (the render thread, in production). It is
+            // dispatched to mintExecutor, and only the outcome is marshalled
+            // back through renderThreadExecutor below, mirroring
+            // ShopTab.dispatchRowSellStack's identical shape.
+            mintExecutor.execute(() -> {
+                VaultApiClient.ImportResult result = null;
+                boolean interrupted = false;
+                Exception failure = null;
+                try {
+                    result = client.importItems(List.of(stack.item()));
+                } catch (InterruptedException e) {
+                    // Re-assert rather than swallow, matching every other
+                    // executor callback in this codebase — this thread is
+                    // mintExecutor's own, so leaving the flag set is what lets
+                    // it wind down properly.
+                    Thread.currentThread().interrupt();
+                    interrupted = true;
+                } catch (Exception e) {
+                    failure = e;
                 }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                finishImportRun(importedCount, rejectedCount, rejectionReasons,
-                    "the item was removed from your inventory, but confirming the vault transfer was "
-                        + "interrupted — this item may be lost, please report this",
-                    myGeneration, onComplete);
-            } catch (Exception e) {
-                // A thrown exception is transport- or server-level, and — as
-                // above — the removal already happened, so this stack is a
-                // loss rather than a safe skip. Stopping here also keeps an
-                // unreachable vault to one connect timeout instead of one per
-                // remaining selected stack.
-                finishImportRun(importedCount, rejectedCount, rejectionReasons,
-                    "the item was removed from your inventory, but the vault call failed ("
-                        + e.getMessage() + ") — this item may be lost, please report this",
-                    myGeneration, onComplete);
-            }
+
+                VaultApiClient.ImportResult finalResult = result;
+                boolean finalInterrupted = interrupted;
+                Exception finalFailure = failure;
+                renderThreadExecutor.execute(() -> {
+                    if (finalInterrupted) {
+                        finishImportRun(importedCount, rejectedCount, rejectionReasons,
+                            "the item was removed from your inventory, but confirming the vault transfer was "
+                                + "interrupted — this item may be lost, please report this",
+                            myGeneration, onComplete);
+                        return;
+                    }
+                    if (finalFailure != null) {
+                        // A thrown exception is transport- or server-level, and
+                        // — as above — the removal already happened, so this
+                        // stack is a loss rather than a safe skip. Stopping
+                        // here also keeps an unreachable vault to one connect
+                        // timeout instead of one per remaining selected stack.
+                        finishImportRun(importedCount, rejectedCount, rejectionReasons,
+                            "the item was removed from your inventory, but the vault call failed ("
+                                + finalFailure.getMessage() + ") — this item may be lost, please report this",
+                            myGeneration, onComplete);
+                        return;
+                    }
+                    if (finalResult != null && size(finalResult.imported()) == 1 && size(finalResult.rejected()) == 0) {
+                        // A single-element request can only produce a single-element
+                        // response, so this imported item is unambiguously the stack
+                        // that was just confirmed removed. Nothing to reconcile.
+                        dispatchImportStack(client, remover, selected, index + 1, importedCount + 1, rejectedCount,
+                            rejectionReasons, myGeneration, onComplete);
+                    } else {
+                        // The removal was already confirmed — the item is physically
+                        // gone — and the vault still would not take it (e.g. "not in
+                        // catalog"): unlike the pre-fix world this is now a real loss,
+                        // not a safe no-op. But an in-band rejection is the vault's
+                        // *ordinary* per-item verdict, not a sign anything is broken —
+                        // exactly the ownership/catalog gaps this run always expected
+                        // to hit for some fraction of a real inventory (a player
+                        // routinely carries items the vault's catalog does not track).
+                        // Aborting the whole run over the first such item would make a
+                        // multi-item import next to useless, so this is recorded as a
+                        // loss and the run continues, the same "one bad item does not
+                        // end the run" shape a rejection always had — only now it also
+                        // has to say the stack is gone, not merely refused.
+                        Set<String> lossReasons = new LinkedHashSet<>();
+                        collectReasons(finalResult, lossReasons);
+                        rejectionReasons.add("the item was removed from your inventory, but the vault did not "
+                            + "accept it (" + String.join("; ", lossReasons) + ") — this item may be lost, "
+                            + "please report this");
+                        dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
+                            rejectionReasons, myGeneration, onComplete);
+                    }
+                });
+            });
         });
     }
 
