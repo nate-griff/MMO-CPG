@@ -20,6 +20,7 @@ export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
   const itemsById = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
@@ -43,12 +44,15 @@ export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
   }
 
   async function handleCheckout() {
+    setSubmitting(true);
     setStatus(null);
     try {
       await createSession(GAME_ID, Array.from(selected));
       setStatus("Checkout started — claim it in Minecraft.");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Checkout failed");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -86,7 +90,7 @@ export default function CheckoutView({ items }: { items: CanonicalItem[] }) {
           );
         })}
       </ul>
-      <button onClick={handleCheckout} disabled={selected.size === 0}>
+      <button onClick={handleCheckout} disabled={selected.size === 0 || submitting}>
         Start Checkout
       </button>
       {status && <p>{status}</p>}

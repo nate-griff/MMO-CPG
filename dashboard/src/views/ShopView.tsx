@@ -11,6 +11,7 @@ export default function ShopView({
   const [listings, setListings] = useState<ShopListing[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     getShopListing(GAME_ID)
@@ -20,22 +21,28 @@ export default function ShopView({
   }, []);
 
   async function handleSell(subcategory: string) {
+    setSubmitting(true);
     try {
       const { balance } = await sellShopItem(GAME_ID, subcategory, 1);
       setStatus(`Sold 1 ${subcategory}`);
       onBalanceChange?.(balance);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Sell failed");
+    } finally {
+      setSubmitting(false);
     }
   }
 
   async function handleBuy(subcategory: string) {
+    setSubmitting(true);
     try {
       const { balance } = await buyShopItem(GAME_ID, subcategory, 1);
       setStatus(`Bought 1 ${subcategory}`);
       onBalanceChange?.(balance);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Buy failed");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -48,8 +55,12 @@ export default function ShopView({
         {listings.map((l) => (
           <li key={l.subcategory}>
             {l.subcategory} — sell {l.sellPrice} / buy {l.buyPrice}{" "}
-            <button onClick={() => handleSell(l.subcategory)}>Sell 1 {l.subcategory}</button>{" "}
-            <button onClick={() => handleBuy(l.subcategory)}>Buy 1 {l.subcategory}</button>
+            <button onClick={() => handleSell(l.subcategory)} disabled={submitting}>
+              Sell 1 {l.subcategory}
+            </button>{" "}
+            <button onClick={() => handleBuy(l.subcategory)} disabled={submitting}>
+              Buy 1 {l.subcategory}
+            </button>
           </li>
         ))}
       </ul>

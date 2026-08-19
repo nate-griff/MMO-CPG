@@ -83,6 +83,47 @@ describe("CheckoutView", () => {
     expect(screen.getByRole("checkbox")).toBeEnabled();
   });
 
+  it("disables Start Checkout while a checkout is in flight, and re-enables it once the request settles", async () => {
+    let resolveSession: (value: unknown) => void = () => {};
+    const sessionResponse = new Promise((resolve) => {
+      resolveSession = resolve;
+    });
+
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [{ itemId: "item-1", eligible: true }],
+        }),
+      )
+      .mockImplementationOnce(() => sessionResponse);
+
+    render(<CheckoutView items={[makeItem({ id: "item-1" })]} />);
+
+    await userEvent.click(await screen.findByLabelText("Sword"));
+    const checkoutButton = screen.getByRole("button", { name: /start checkout/i });
+    expect(checkoutButton).toBeEnabled();
+
+    await userEvent.click(checkoutButton);
+
+    // The request is still pending: the button must already be disabled, not
+    // just momentarily busy during the synchronous part of the handler.
+    expect(checkoutButton).toBeDisabled();
+
+    // A second click while disabled must not fire a second request — native
+    // disabled buttons don't dispatch click events at all.
+    await userEvent.click(checkoutButton);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+
+    resolveSession({ ok: true, status: 200, json: async () => ({ id: "session-1" }) });
+
+    expect(await screen.findByText(/checkout started/i)).toBeInTheDocument();
+    expect(checkoutButton).toBeEnabled();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
   it("shows the stack size for stacked items", async () => {
     globalThis.fetch = vi.fn().mockImplementationOnce(() =>
       Promise.resolve({
