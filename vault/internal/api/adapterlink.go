@@ -97,7 +97,20 @@ func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	code := r.URL.Query().Get("code")
+	// code is a bearer-equivalent credential (see generateLinkCode's doc
+	// comment above: it's redeemable for a full adapter token in the
+	// Confirmed branch below), so it comes from a decoded JSON body, the
+	// same shape Confirm already uses -- not r.URL.Query(), where it would
+	// land in access logs, proxy logs, and browser history (issue #72 item
+	// 3c).
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	code := req.Code
 	link, err := h.Queries.GetDeviceLinkByCode(ctx, code)
 	if err != nil {
 		http.Error(w, "unknown code", http.StatusNotFound)

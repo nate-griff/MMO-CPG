@@ -225,8 +225,11 @@ class LinkManagerTest {
         AtomicInteger secondCodePolls = new AtomicInteger();
         respond(server, "/api/adapter/link/start", 200, "{\"code\":\"FIRST001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
         server.createContext("/api/adapter/link/poll", exchange -> {
-            String query = exchange.getRequestURI().getQuery();
-            if (query != null && query.contains("FIRST001")) {
+            // Poll is POST-with-body now (issue #72 item 3c), not
+            // GET-with-query-param, so the code under test is read from the
+            // request body rather than exchange.getRequestURI().getQuery().
+            String requestBody = new String(exchange.getRequestBody().readAllBytes());
+            if (requestBody.contains("FIRST001")) {
                 firstCodePolls.incrementAndGet();
             } else {
                 secondCodePolls.incrementAndGet();
@@ -293,8 +296,10 @@ class LinkManagerTest {
         CountDownLatch firstPollReceived = new CountDownLatch(1);
         respond(server, "/api/adapter/link/start", 200, "{\"code\":\"RACE0001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
         server.createContext("/api/adapter/link/poll", exchange -> {
-            String query = exchange.getRequestURI().getQuery();
-            if (query != null && query.contains("RACE0001")) {
+            // Poll is POST-with-body now (issue #72 item 3c); read the code
+            // under test from the request body rather than the query string.
+            String requestBody = new String(exchange.getRequestBody().readAllBytes());
+            if (requestBody.contains("RACE0001")) {
                 firstPollReceived.countDown();
                 // Hold the response open so the test thread has a window to
                 // race a reentrant startLinking() call in while this poll

@@ -40,8 +40,10 @@ func TestPhase1FullContract(t *testing.T) {
 	confirmReq.AddCookie(dashboardCookie)
 	router.ServeHTTP(httptest.NewRecorder(), confirmReq)
 
+	// Poll is POST-with-body, not GET-with-query-param (issue #72 item 3c) --
+	// see pollRequest in adapterlink_test.go, same package, for why.
 	pollRec := httptest.NewRecorder()
-	router.ServeHTTP(pollRec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+link.Code, nil))
+	router.ServeHTTP(pollRec, pollRequest(link.Code))
 	var claimed struct{ Token string `json:"token"` }
 	json.Unmarshal(pollRec.Body.Bytes(), &claimed)
 	if claimed.Token == "" {

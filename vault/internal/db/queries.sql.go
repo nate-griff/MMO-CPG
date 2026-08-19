@@ -433,6 +433,42 @@ func (q *Queries) DeleteShopListings(ctx context.Context, gameID string) error {
 	return err
 }
 
+const expireStaleDeviceLinks = `-- name: ExpireStaleDeviceLinks :execrows
+UPDATE device_links SET status = 'Expired'
+WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
+`
+
+// ExpireStaleDeviceLinks is the device-link reaper's one write (issue #72
+// item 3b): no other code path ever writes status = 'Expired' (Poll only
+// ever *reads* expires_at to decide what to answer with -- see
+// adapterlink.go's Poll handler), so an unconfirmed or confirmed-but-never-
+// claimed code past its expires_at would otherwise sit in the table forever.
+//
+// now is passed in from Go (time.Now().UTC()) rather than compared against
+// SQLite's own CURRENT_TIMESTAMP, mirroring ListStaleActiveSessions'
+// sqlc.arg(cutoff) pattern above and Poll's own time.Now().UTC().After(...)
+// checks: everything that reasons about device_links.expires_at in this
+// codebase compares it against a Go-side UTC timestamp for the same reason
+// (SQLite stores these as text and CURRENT_TIMESTAMP is always UTC, so a
+// consistent UTC source on the Go side is what keeps every comparison --
+// Confirm's, Poll's, and this reaper's -- agreeing on what "expired" means).
+//
+// No compare-and-swap read-then-write dance is needed here the way
+// MarkCheckoutSessionAbandoned needs one: this single UPDATE's WHERE clause
+// already re-evaluates each row's real, current status and expires_at at
+// the instant it runs, so a concurrent Confirm or Poll that changes a row's
+// status out from under this statement (Confirmed -> Claimed, say) simply
+// stops matching the WHERE clause for that row -- there is no separate
+// "candidate list read earlier" to go stale, because there is no separate
+// read step at all.
+func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireStaleDeviceLinks, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
 SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
 `

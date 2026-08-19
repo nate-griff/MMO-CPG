@@ -3,13 +3,34 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
+	"golang.org/x/time/rate"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 )
+
+// startLinkRateLimit and startLinkRateBurst bound POST /api/adapter/link/start,
+// the only unauthenticated route that writes a new row (device_links) for
+// every call -- see ratelimit.go and adapterlink.go's Start handler. A real
+// player links a device once per install and rarely again, so this budget
+// only has to be generous enough to absorb a handful of legitimate retries
+// in quick succession (a misclick, closing and reopening the linking
+// screen), not sustained traffic: burst 5 covers that comfortably, and the
+// 1-every-10-seconds sustained rate after the burst is exhausted still lets
+// a single IP create up to ~360 rows/hour if it kept hammering the route
+// forever, which is a small, bounded number rather than the unbounded one
+// this task exists to close off -- and item 3b's reaper (see
+// internal/reconcile/devicelink.go) means even a sustained abuse run at that
+// capped rate never accumulates unboundedly in the table either, since every
+// row it creates expires and gets swept within its 10-minute TTL plus one
+// sweep interval.
+var startLinkRateLimit = rate.Every(10 * time.Second) // 1 request per 10s, sustained
+
+const startLinkRateBurst = 5
 
 type Dependencies struct {
 	Auth           *auth.Handlers
@@ -60,8 +81,23 @@ func NewRouter(deps Dependencies) http.Handler {
 	// link/start and link/poll are unauthenticated: the Minecraft mod has no
 	// adapter token or session yet at this point in the device-code flow, so
 	// these must sit outside the RequireAdapterTokenOrSession-guarded group.
-	r.Post("/api/adapter/link/start", adapterLinkHandler.Start)
-	r.Get("/api/adapter/link/poll", adapterLinkHandler.Poll)
+	//
+	// Start alone gets the rate limiter (r.With, scoped to just this one
+	// route rather than r.Use over a whole group): it's the only one of the
+	// two that writes a new row on every unauthenticated call. Poll only
+	// ever reads/updates a row keyed by a code the caller must already know,
+	// so it doesn't have Start's "anyone can make the vault do unbounded
+	// writes" problem -- see this file's startLinkRateLimit/startLinkRateBurst
+	// comment above for the chosen numbers and reasoning.
+	//
+	// Poll is POST, not GET (issue #72 item 3c): its code is a
+	// bearer-equivalent credential (redeemable for a full adapter token), so
+	// it belongs in a decoded JSON body, matching Confirm's existing pattern
+	// in adapterlink.go, not a URL query parameter where it would land in
+	// access logs, proxy logs, and browser history.
+	r.With(newIPRateLimiter(startLinkRateLimit, startLinkRateBurst).middleware).
+		Post("/api/adapter/link/start", adapterLinkHandler.Start)
+	r.Post("/api/adapter/link/poll", adapterLinkHandler.Poll)
 
 	// Shop listing is public price data, not tied to any player, so it sits
 	// outside the guarded group too — unlike Buy/Sell, which debit/credit a

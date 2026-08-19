@@ -32,6 +32,16 @@ func TestLinkStartReturnsPendingCode(t *testing.T) {
 	}
 }
 
+// pollRequest builds a POST /api/adapter/link/poll request carrying code in
+// a decoded JSON body -- issue #72 item 3c moved Poll off a URL query
+// parameter (where a bearer-equivalent credential would land in access
+// logs, proxy logs, and browser history) onto the same POST-with-body shape
+// Confirm already used, matching VaultApiClient.linkPoll on the mod side.
+func pollRequest(code string) *http.Request {
+	body, _ := json.Marshal(map[string]string{"code": code})
+	return httptest.NewRequest(http.MethodPost, "/api/adapter/link/poll", bytes.NewReader(body))
+}
+
 func TestLinkPollReturnsPendingBeforeConfirm(t *testing.T) {
 	router, _, _, _ := newTestRouter(t)
 	startRec := httptest.NewRecorder()
@@ -42,7 +52,7 @@ func TestLinkPollReturnsPendingBeforeConfirm(t *testing.T) {
 	json.Unmarshal(startRec.Body.Bytes(), &started)
 
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+started.Code, nil))
+	router.ServeHTTP(rec, pollRequest(started.Code))
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 pending, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -73,7 +83,7 @@ func TestLinkConfirmThenPollReturnsTokenOnce(t *testing.T) {
 	}
 
 	pollRec := httptest.NewRecorder()
-	router.ServeHTTP(pollRec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+started.Code, nil))
+	router.ServeHTTP(pollRec, pollRequest(started.Code))
 	if pollRec.Code != http.StatusOK {
 		t.Fatalf("first poll after confirm: expected 200 with token, got %d: %s", pollRec.Code, pollRec.Body.String())
 	}
@@ -87,9 +97,48 @@ func TestLinkConfirmThenPollReturnsTokenOnce(t *testing.T) {
 	}
 
 	secondPollRec := httptest.NewRecorder()
-	router.ServeHTTP(secondPollRec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+started.Code, nil))
+	router.ServeHTTP(secondPollRec, pollRequest(started.Code))
 	if secondPollRec.Code != http.StatusGone {
 		t.Fatalf("second poll after claim: expected 410, got %d", secondPollRec.Code)
+	}
+}
+
+// TestLinkPollOldGetWithQueryParamShapeIsGone is the regression test for
+// issue #72 item 3c's migration itself: the route that used to accept
+// GET .../poll?code=... must no longer silently keep answering that shape
+// (which would mean this "migration" was actually just adding a second,
+// still-live way to leak the code into logs/history, not replacing the
+// leaky one).
+//
+// The actual status this router answers with is 401, not the 404/405 a
+// bare "no route registered for this method" might suggest -- confirmed to
+// be a pre-existing property of this router's shape, not something item 3c
+// introduced: /api/adapter/link/start (untouched by this change, still
+// POST-only, still exists at the same top-level literal path) exhibits the
+// identical 401-on-GET behavior. Both routes are literal top-level chi
+// routes that overlap the "/api" prefix chi also mounts as a subrouter for
+// the RequireAdapterTokenOrSession-guarded group; when neither route's own
+// literal node has a handler for the requested method, chi falls through to
+// that mount, whose auth middleware runs (and rejects) before the mount's
+// own internal 404 would ever be reached. Whatever exact status a
+// wrong-method request here produces, the load-bearing property this test
+// exists to pin is that it is never 200/202/410 -- i.e. the old shape never
+// reaches Poll's handler at all.
+func TestLinkPollOldGetWithQueryParamShapeIsGone(t *testing.T) {
+	router, _, queries, _ := newTestRouter(t)
+	link, err := queries.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
+		Code:      "getshape",
+		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("CreateDeviceLink: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+link.Code, nil))
+	switch rec.Code {
+	case http.StatusOK, http.StatusAccepted, http.StatusGone:
+		t.Fatalf("the old GET-with-query-param shape must not still be answered by Poll's handler, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -109,7 +158,7 @@ func TestLinkPollReturnsGoneForExpiredUnconfirmedCode(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code="+link.Code, nil))
+	router.ServeHTTP(rec, pollRequest(link.Code))
 	if rec.Code != http.StatusGone {
 		t.Fatalf("expected 410 for expired unconfirmed code, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -140,7 +189,7 @@ func TestLinkPollReturnsGoneForExpiredConfirmedCode(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/adapter/link/poll?code=confirmed1", nil))
+	router.ServeHTTP(rec, pollRequest("confirmed1"))
 	if rec.Code != http.StatusGone {
 		t.Fatalf("expected 410 for expired confirmed code, got %d: %s", rec.Code, rec.Body.String())
 	}

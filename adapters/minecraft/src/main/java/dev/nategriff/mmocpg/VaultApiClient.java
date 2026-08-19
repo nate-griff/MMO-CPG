@@ -267,8 +267,18 @@ public class VaultApiClient {
         return request("POST", "/api/adapter/link/start", null, LinkStartResponse.class);
     }
 
+    /**
+     * POST with a JSON body, not GET with a query parameter (issue #72 item
+     * 3c) — {@code code} is a bearer-equivalent credential (redeemable for a
+     * full adapter token once the vault's Poll handler sees it Confirmed;
+     * see {@code adapterlink.go}'s {@code generateLinkCode} doc comment), so
+     * it belongs in a decoded body the way {@link #importItems}/
+     * {@link #createSession} already pass theirs via {@code Map.of(...)},
+     * not a URL where it would land in access logs, proxy logs, and browser
+     * history.
+     */
     public LinkPollResponse linkPoll(String code) throws IOException, InterruptedException {
-        return request("GET", "/api/adapter/link/poll?code=" + code, null, LinkPollResponse.class);
+        return request("POST", "/api/adapter/link/poll", Map.of("code", code), LinkPollResponse.class);
     }
 
     public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
