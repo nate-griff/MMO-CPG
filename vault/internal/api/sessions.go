@@ -369,7 +369,11 @@ func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	playerID := auth.PlayerID(r, h.Sessions)
 	session, err := h.Queries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
-		http.Error(w, "session not found", http.StatusNotFound)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load session", http.StatusInternalServerError)
 		return
 	}
 	// No per-session token is issued (see the spec's deviation note), so this
@@ -478,11 +482,37 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 			return err
 		}
 		if state.Durability != nil {
-			item.Stats.Durability = state.Durability
+			// A fraction outside [0,1] is meaningless and flows straight to
+			// the mod's claim path as DurabilityFraction (see
+			// sessionItemResponse below), so clamp a client-reported value
+			// into range rather than trust or reject it outright -- an
+			// honest client racing a concurrent heartbeat can legitimately
+			// send a stale-but-otherwise-fine report, and clamping keeps
+			// that from failing the whole request over one field.
+			durability := *state.Durability
+			if durability < 0 {
+				durability = 0
+			} else if durability > 1 {
+				durability = 1
+			}
+			item.Stats.Durability = &durability
 		}
+		// item.Quantity here is the row's *current* quantity, read via
+		// GetCanonicalItemByID above before this iteration writes anything --
+		// the right upper bound, because a heartbeat/reconcile reports how
+		// much of an item survived gameplay, so it can only decrease or stay
+		// the same, never exceed what the vault already has on record for it
+		// (itself already decremented by however many prior heartbeats
+		// already landed). There is no separate "originally checked out"
+		// figure to track: the current row value already is that bound.
 		quantity := item.Quantity
 		if state.Quantity != nil {
 			quantity = *state.Quantity
+			if quantity < 0 {
+				quantity = 0
+			} else if quantity > item.Quantity {
+				quantity = item.Quantity
+			}
 		}
 		statsJSON, err := json.Marshal(item.Stats)
 		if err != nil {
@@ -500,10 +530,31 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 	return nil
 }
 
+// errSessionNotActiveOrNotOwned is requireOwnedActiveSession's sentinel for
+// "the session row exists but isn't this player's, or isn't Active" -- kept
+// distinct from a bare errors.New so callers can tell it apart from a real
+// GetCheckoutSessionByID driver failure with errors.Is, the same way they
+// already distinguish sql.ErrNoRows from everything else. Unlike Get, this
+// path folds "not owned" into the same 404 as "not found" rather than a 403:
+// no per-session token is issued (see the spec's deviation note), and
+// heartbeat/reconcile have no separate ownership-vs-existence distinction to
+// report here.
+var errSessionNotActiveOrNotOwned = errors.New("not an active session owned by this player")
+
 // requireOwnedActiveSession resolves the {id} URL param to a session the
 // authenticated caller owns and that is still Active. q lets the caller run
 // this inside its own transaction, so the status check and the writes it
 // gates can't be split by a concurrent abandon sweep.
+//
+// The GetCheckoutSessionByID error is returned unwrapped so a caller can
+// still distinguish sql.ErrNoRows (genuinely no such session -- 404) from
+// any other error (a real driver/DB failure -- 500), matching this file's
+// existing convention elsewhere for the same distinction (e.g. Create's
+// active-session pre-check). errSessionNotActiveOrNotOwned is a separate,
+// deliberately-not-sql.ErrNoRows sentinel for the ownership/status check
+// below, which callers fold into the same 404 as errors.Is(err,
+// sql.ErrNoRows) since both mean "there is no active session here for this
+// player to use."
 func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queries) (db.CheckoutSession, error) {
 	sessionID := chi.URLParam(r, "id")
 	playerID := auth.PlayerID(r, h.Sessions)
@@ -512,7 +563,7 @@ func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queri
 		return db.CheckoutSession{}, err
 	}
 	if session.PlayerID != playerID || session.Status != "Active" {
-		return db.CheckoutSession{}, errors.New("not an active session owned by this player")
+		return db.CheckoutSession{}, errSessionNotActiveOrNotOwned
 	}
 	return session, nil
 }
@@ -567,7 +618,11 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 
 	session, err := h.requireOwnedActiveSession(r, txQueries)
 	if err != nil {
-		http.Error(w, "session not found or not active", http.StatusNotFound)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned) {
+			http.Error(w, "session not found or not active", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load session", http.StatusInternalServerError)
 		return
 	}
 	if err := validateSessionItemStates(session, states); err != nil {
@@ -633,7 +688,11 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 
 	session, err := h.requireOwnedActiveSession(r, txQueries)
 	if err != nil {
-		http.Error(w, "session not found or not active", http.StatusNotFound)
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned) {
+			http.Error(w, "session not found or not active", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to load session", http.StatusInternalServerError)
 		return
 	}
 	if err := validateSessionItemStates(session, states); err != nil {

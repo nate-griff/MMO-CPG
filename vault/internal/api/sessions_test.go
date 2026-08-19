@@ -480,6 +480,52 @@ func TestGetSessionRejectsAnotherPlayersSession(t *testing.T) {
 	}
 }
 
+// TestGetSessionReturns404ForMissingSession is the regression half of the
+// item 5 error-code fidelity fix: a genuinely missing session id (the
+// sql.ErrNoRows case) must still come back 404, not be accidentally flipped
+// to 500 by the new "distinguish sql.ErrNoRows from other errors" branch.
+func TestGetSessionReturns404ForMissingSession(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	cookie := seedSession(t, sessions, player.ID)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/does-not-exist", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for a genuinely missing session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestGetSessionReturns500ForGenuineDriverFailure is the new half of the item
+// 5 fix: before, Get folded *any* error out of GetCheckoutSessionByID
+// (including a real driver/DB failure) into a flat 404. Dropping the table
+// GetCheckoutSessionByID reads out from under a session id that does exist
+// simulates exactly that kind of genuine failure -- distinct from
+// sql.ErrNoRows -- so it must now surface as 500, not 404.
+func TestGetSessionReturns500ForGenuineDriverFailure(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	if _, err := sqlDB.Exec(`DROP TABLE checkout_sessions`); err != nil {
+		t.Fatalf("dropping checkout_sessions to simulate a driver failure: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sessions/"+sessionID, nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a genuine driver failure reading the session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHeartbeatUpdatesItemDurabilityAndSessionTimestamp(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
@@ -548,6 +594,96 @@ func TestHeartbeatAppliesPartialItemReport(t *testing.T) {
 	}
 	if unreported.VaultState != "CheckedOut" {
 		t.Errorf("expected the unreported item to stay CheckedOut, got %q", unreported.VaultState)
+	}
+}
+
+// TestHeartbeatClampsOutOfRangeDurability is item 1's durability guard: a
+// fraction outside [0,1] is meaningless and flows straight to the mod's
+// claim path as DurabilityFraction, so applyLiveState must clamp it into
+// range rather than reject the whole heartbeat (a buggy or malicious mod
+// reporting durability -5.0 must not fail the request, and must not be
+// written verbatim either).
+func TestHeartbeatClampsOutOfRangeDurability(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	belowRange := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": -5.0}},
+	})
+	if belowRange.Code != http.StatusOK {
+		t.Fatalf("expected 200 (clamped, not rejected) for durability -5.0, got %d: %s", belowRange.Code, belowRange.Body.String())
+	}
+	clampedLow := getItem(t, queries, "item-1")
+	if clampedLow.StatsJson != `{"durability":0}` {
+		t.Errorf("expected durability clamped to 0, got %q", clampedLow.StatsJson)
+	}
+
+	aboveRange := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": 5.0}},
+	})
+	if aboveRange.Code != http.StatusOK {
+		t.Fatalf("expected 200 (clamped, not rejected) for durability 5.0, got %d: %s", aboveRange.Code, aboveRange.Body.String())
+	}
+	clampedHigh := getItem(t, queries, "item-1")
+	if clampedHigh.StatsJson != `{"durability":1}` {
+		t.Errorf("expected durability clamped to 1, got %q", clampedHigh.StatsJson)
+	}
+}
+
+// TestHeartbeatClampsQuantityToCurrentRowValue is item 1's quantity guard: a
+// heartbeat/reconcile reports how much of an item survived gameplay, so it
+// can only decrease or stay the same relative to the row's current
+// quantity, never exceed it. A buggy or malicious mod reporting
+// quantity=999999999 must be clamped down to the row's current quantity
+// (10), not accepted as-is.
+func TestHeartbeatClampsQuantityToCurrentRowValue(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 999999999}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (clamped, not rejected) for an over-quantity report, got %d: %s", rec.Code, rec.Body.String())
+	}
+	item := getItem(t, queries, "item-1")
+	if item.Quantity != 10 {
+		t.Errorf("expected quantity clamped to the row's current value 10, got %d", item.Quantity)
+	}
+}
+
+// TestHeartbeatClampsNegativeQuantityToZero covers the other end of the same
+// guard: a negative reported quantity is just as meaningless as one above the
+// current row value, and must clamp to 0 rather than being written verbatim
+// or rejecting the request.
+func TestHeartbeatClampsNegativeQuantityToZero(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": -5}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 (clamped, not rejected) for a negative quantity report, got %d: %s", rec.Code, rec.Body.String())
+	}
+	item := getItem(t, queries, "item-1")
+	if item.Quantity != 0 {
+		t.Errorf("expected quantity clamped to 0, got %d", item.Quantity)
 	}
 }
 
@@ -676,6 +812,35 @@ func TestHeartbeatRejectsAnotherPlayersSession(t *testing.T) {
 	item := getItem(t, queries, "item-1")
 	if item.StatsJson != `{"durability":1}` {
 		t.Errorf("expected the owner's item to be untouched, got %q", item.StatsJson)
+	}
+}
+
+// TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup is item 5's
+// fix applied to requireOwnedActiveSession (shared by Heartbeat and
+// Reconcile), mirroring TestGetSessionReturns500ForGenuineDriverFailure:
+// before the fix, both callers folded *any* error out of
+// requireOwnedActiveSession -- including a real driver/DB failure on its own
+// GetCheckoutSessionByID call -- into a flat 404. Dropping the table out from
+// under an otherwise-valid, Active session simulates that genuine failure, so
+// it must now surface as 500.
+func TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredDiamondSwordWithStats, "item-1", player.ID, `{"durability":1}`); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	if _, err := sqlDB.Exec(`DROP TABLE checkout_sessions`); err != nil {
+		t.Fatalf("dropping checkout_sessions to simulate a driver failure: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "durability": 0.5}},
+	})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a genuine driver failure resolving the session, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
