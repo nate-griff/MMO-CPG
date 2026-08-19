@@ -81,10 +81,10 @@ func newMultiConnTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *d
 // INSERTs — deterministically reproducing the narrow window a real double
 // -submit can land in.
 //
-// This exercises isSessionCreateConflictCandidate and the fallback
-// active-session re-check from sessions.go directly (not a reimplementation
-// of them), against the real generated queries and the real migrated schema,
-// so it's pinning the actual production logic, not a model of it.
+// This exercises the fallback active-session re-check from sessions.go
+// directly (not a reimplementation of it), against the real generated
+// queries and the real migrated schema, so it's pinning the actual
+// production logic, not a model of it.
 func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 	for iter := 0; iter < 10; iter++ {
 		path := filepath.Join(t.TempDir(), fmt.Sprintf("race-%d.db", iter))
@@ -105,8 +105,8 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 		bPreCheckDone := make(chan struct{})
 
 		// outcome mirrors exactly what Create does after CreateCheckoutSession
-		// fails: consult isSessionCreateConflictCandidate, and on a candidate,
-		// re-check via a fresh (non-transactional) read for the real winner.
+		// fails: always re-check via a fresh (non-transactional) read for the
+		// real winner, regardless of the specific error.
 		type outcome struct {
 			status int // 200, 409, or 500 -- mirrors the HTTP status Create would send
 			id     string
@@ -134,13 +134,14 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				ID: sessionID, PlayerID: "player-1", GameID: "minecraft", ItemIdsJson: "[]",
 			})
 			if err != nil {
-				// Exactly sessions.go Create's post-failure logic.
-				if isSessionCreateConflictCandidate(err) {
-					if existing, findErr := queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
-						PlayerID: "player-1", GameID: "minecraft",
-					}); findErr == nil {
-						return outcome{status: http.StatusConflict, id: existing.ID}
-					}
+				// Exactly sessions.go Create's post-failure logic: always
+				// re-check on any error, not just a specific candidate code
+				// list (that gate proved fragile across platforms/schedulers
+				// — see sessions.go's comment at this call site).
+				if existing, findErr := queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
+					PlayerID: "player-1", GameID: "minecraft",
+				}); findErr == nil {
+					return outcome{status: http.StatusConflict, id: existing.ID}
 				}
 				return outcome{status: http.StatusInternalServerError}
 			}
@@ -195,9 +196,9 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 // BeginTx / pre-check / barrier / CreateCheckoutSession sequence against the
 // real schema and queries), but the loser's error-handling branch matches
 // sessions.go's Create *before* this follow-up — a bare
-// `if err != nil { return 500 }`, with no isSessionCreateConflictCandidate
-// call and no fallback re-check at all. This is not a hand-edited revert of
-// the source file; it's the same statement sequence with that one branch
+// `if err != nil { return 500 }`, with no fallback re-check at all. This is
+// not a hand-edited revert of the source file; it's the same statement
+// sequence with that one branch
 // written out explicitly, so the contrast with the test above is direct: same
 // race, same real SQLite error, different handling.
 //

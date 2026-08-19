@@ -44,9 +44,10 @@ func newMultiConnTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 // sessions.go's Create, this transaction's first statement is the write
 // itself, so the loser reliably gets SQLITE_CONSTRAINT_UNIQUE on
 // players.discord_id (confirmed during development: forcing this exact race
-// 10/10 times against the real schema/queries never produced anything else)
-// — isPlayerDiscordIDConflict and the caller's recovery-by-re-read in
-// Callback exist to turn that into a successful login instead of a 500.
+// 10/10 times against the real schema/queries never produced anything else,
+// though Callback's recovery no longer gates on that specific code — see its
+// comment) — the caller's recovery-by-re-read in Callback exists to turn
+// that into a successful login instead of a 500.
 //
 // This calls createPlayerWithEconomyDefaults directly (same package) rather
 // than driving the full HTTP Callback handler, since Callback's OAuth
@@ -70,8 +71,13 @@ func TestConcurrentCreatePlayerRaceRecoversInsteadOfFailing(t *testing.T) {
 		run := func(username string, out chan<- result) {
 			<-start
 			player, err := h.createPlayerWithEconomyDefaults(t.Context(), "same-discord-id", username, "")
-			if err != nil && isPlayerDiscordIDConflict(err) {
-				player, err = h.Queries.GetPlayerByDiscordID(t.Context(), "same-discord-id")
+			if err != nil {
+				// Always re-check on any error, matching Callback's fix (no
+				// longer gated on a specific SQLite error code — see
+				// discord.go's comment at this call site for why).
+				if recovered, findErr := h.Queries.GetPlayerByDiscordID(t.Context(), "same-discord-id"); findErr == nil {
+					player, err = recovered, nil
+				}
 			}
 			out <- result{player: player, err: err}
 		}
