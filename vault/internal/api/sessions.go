@@ -227,17 +227,33 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// just because it started first. A single re-check can therefore
 		// race the winner's own commit and see nothing, even though the
 		// winner is (from the caller's perspective) definitely going to
-		// succeed. Retrying briefly closes that gap without changing
-		// anything about the common, no-conflict path: it only ever adds
-		// latency here, in the rare branch where CreateCheckoutSession has
-		// already failed.
+		// succeed.
+		//
+		// A first version of this loop retried on a fixed attempt count (25
+		// attempts, 2ms apart -- ~50ms total). CI evidence (see the temporary
+		// diagnostic below) showed that still wasn't always enough:
+		// TestConcurrentCreateForSameGameNeverReturns500 drives two full,
+		// real HTTP requests through the whole Create handler body (item
+		// re-validation, eligibility, the active-session pre-check) before
+		// either ever reaches this INSERT -- not a bare INSERT-vs-INSERT
+		// race -- so under CI's scheduling the gap between "my INSERT just
+		// failed" and "the winner's entire request has actually committed"
+		// can exceed a few tens of milliseconds. Retrying on a wall-clock
+		// budget (rather than a fixed attempt count assuming uniform
+		// per-attempt latency) keeps the common case just as fast -- most
+		// races resolve in well under a millisecond -- while giving a slow
+		// CI scheduler realistic room to land the winner's commit before
+		// this gives up.
 		const (
-			recheckAttempts = 25
-			recheckDelay    = 2 * time.Millisecond
+			recheckBudget     = 500 * time.Millisecond
+			recheckMaxBackoff = 32 * time.Millisecond
 		)
 		var existing db.CheckoutSession
 		var findErr error
-		for range recheckAttempts {
+		attempts := 0
+		deadline := time.Now().Add(recheckBudget)
+		for backoff := time.Millisecond; ; backoff = min(backoff*2, recheckMaxBackoff) {
+			attempts++
 			existing, findErr = h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
 				PlayerID: playerID, GameID: req.GameID,
 			})
@@ -252,7 +268,10 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 				// budget on a failure retrying cannot fix.
 				break
 			}
-			time.Sleep(recheckDelay)
+			if time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(backoff)
 		}
 		// TEMPORARY diagnostic (CI-fix investigation, remove once resolved):
 		// a prior fix attempt still 500'd here on CI in a way that never
@@ -260,7 +279,7 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// the gap is not "commit not yet visible" -- log both errors so the
 		// next failure states the actual mechanism instead of requiring
 		// another blind guess.
-		log.Printf("Create: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts", err, err, findErr, findErr, recheckAttempts)
+		log.Printf("Create: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts", err, err, findErr, findErr, attempts)
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}

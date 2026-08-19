@@ -139,19 +139,26 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				// re-check on any error, not just a specific candidate code
 				// list (that gate proved fragile across platforms/schedulers
 				// — see sessions.go's comment at this call site), and retry
-				// briefly rather than give up after one read. Nothing
+				// on a wall-clock budget rather than give up after one read
+				// or a fixed attempt count (a first version of this loop used
+				// a fixed 25 attempts / 2ms apart and CI still occasionally
+				// exhausted it -- see sessions.go's comment at this call site
+				// for why a time budget fits the evidence better). Nothing
 				// guarantees the winner's Commit (below) has already landed
 				// by the instant the loser's INSERT has definitely failed --
 				// those are two independent goroutines, and a single re-check
 				// can race the winner's own commit and see nothing even
 				// though the winner is certain to succeed.
 				const (
-					recheckAttempts = 25
-					recheckDelay    = 2 * time.Millisecond
+					recheckBudget     = 500 * time.Millisecond
+					recheckMaxBackoff = 32 * time.Millisecond
 				)
 				var existing db.CheckoutSession
 				var findErr error
-				for range recheckAttempts {
+				attempts := 0
+				deadline := time.Now().Add(recheckBudget)
+				for backoff := time.Millisecond; ; backoff = min(backoff*2, recheckMaxBackoff) {
+					attempts++
 					existing, findErr = queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
 						PlayerID: "player-1", GameID: "minecraft",
 					})
@@ -161,7 +168,10 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 					if !errors.Is(findErr, sql.ErrNoRows) {
 						break
 					}
-					time.Sleep(recheckDelay)
+					if time.Now().After(deadline) {
+						break
+					}
+					time.Sleep(backoff)
 				}
 				// Diagnostic-only (issue #80 CI-fix investigation): a prior
 				// fix attempt still failed on CI in a way that never
@@ -171,7 +181,7 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				// actual mechanism instead of requiring another round of
 				// blind hypothesis.
 				t.Logf("sessionID=%s: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts",
-					sessionID, err, err, findErr, findErr, recheckAttempts)
+					sessionID, err, err, findErr, findErr, attempts)
 				return outcome{status: http.StatusInternalServerError}
 			}
 			if err := tx.Commit(); err != nil {
