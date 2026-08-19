@@ -1,5 +1,10 @@
 import { useEffect, useState } from "react";
-import { AdminAccessDeniedError, getEconomyConfig, type EconomyConfig } from "../adminApi";
+import {
+  AdminAccessDeniedError,
+  AdminUnauthenticatedError,
+  getEconomyConfig,
+  type EconomyConfig,
+} from "../adminApi";
 import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
@@ -8,7 +13,7 @@ import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 // ShopView.tsx for the player-facing shop.
 const GAME_ID = "minecraft";
 
-type Status = "loading" | "denied" | "error" | "ready";
+type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 
 // AdminView is deliberately not gated behind a separate "am I admin"
 // pre-check -- there's no cheap way to know that without calling an admin
@@ -36,6 +41,8 @@ export default function AdminView() {
         if (cancelled) return;
         if (err instanceof AdminAccessDeniedError) {
           setStatus("denied");
+        } else if (err instanceof AdminUnauthenticatedError) {
+          setStatus("unauthenticated");
         } else {
           setError(err instanceof Error ? err.message : "Failed to load admin data");
           setStatus("error");
@@ -48,6 +55,12 @@ export default function AdminView() {
 
   if (status === "loading") return <p>Loading…</p>;
   if (status === "denied") return <p>You don't have admin access.</p>;
+  if (status === "unauthenticated")
+    return (
+      <p>
+        <a href="/auth/discord/login">Log in with Discord</a>
+      </p>
+    );
   if (status === "error") return <p>Error: {error}</p>;
 
   return (

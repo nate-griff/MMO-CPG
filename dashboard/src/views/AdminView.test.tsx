@@ -56,4 +56,14 @@ describe("AdminView", () => {
 
     expect(await screen.findByText(/Error:/)).toBeInTheDocument();
   });
+
+  it("shows a login link on a 401, not a generic error", async () => {
+    globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("unauthenticated", 401));
+
+    render(<AdminView />);
+
+    const link = await screen.findByRole("link", { name: "Log in with Discord" });
+    expect(link).toHaveAttribute("href", "/auth/discord/login");
+    expect(screen.queryByText(/Error:/)).not.toBeInTheDocument();
+  });
 });

@@ -31,6 +31,20 @@ export class AdminAccessDeniedError extends Error {
   }
 }
 
+// AdminUnauthenticatedError marks a 401 from the admin API specifically --
+// distinct from AdminAccessDeniedError's 403. RequireSession runs before
+// RequireAdmin in the admin router's middleware chain, so a request with no
+// session at all (never logged in, or a session that expired) fails with a
+// 401 before RequireAdmin ever gets a chance to check for admin access.
+// AdminView needs to tell these apart: a 401 means "please log in", not
+// "you're logged in but not an admin".
+export class AdminUnauthenticatedError extends Error {
+  constructor() {
+    super("Please log in.");
+    this.name = "AdminUnauthenticatedError";
+  }
+}
+
 // adminFetch issues a credentialed same-origin request to the admin router.
 // This bundle is only ever served BY that same admin router (see
 // dashboard/admin.html + src/admin-main.tsx, and
@@ -43,12 +57,14 @@ async function adminFetch(path: string, init?: RequestInit): Promise<Response> {
   return fetch(path, { ...init, credentials: "include" });
 }
 
-// checkAdminResponse turns a 403 into AdminAccessDeniedError so callers
-// (AdminView) can show "you don't have admin access" instead of a generic
-// error, then returns the response unchanged for the ok/other-error checks
-// every function below already does the same way api.ts's other calls do.
+// checkAdminResponse turns a 403 into AdminAccessDeniedError and a 401 into
+// AdminUnauthenticatedError so callers (AdminView) can show "you don't have
+// admin access" or "please log in" instead of a generic error, then returns
+// the response unchanged for the ok/other-error checks every function below
+// already does the same way api.ts's other calls do.
 function checkAdminResponse(res: Response): Response {
   if (res.status === 403) throw new AdminAccessDeniedError();
+  if (res.status === 401) throw new AdminUnauthenticatedError();
   return res;
 }
 

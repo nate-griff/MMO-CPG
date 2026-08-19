@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   AdminAccessDeniedError,
+  AdminUnauthenticatedError,
   getEconomyConfig,
   putEconomyConfig,
   getAdminShopListings,
@@ -58,6 +59,12 @@ describe("adminApi", () => {
     globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("forbidden", 403));
 
     await expect(getEconomyConfig()).rejects.toBeInstanceOf(AdminAccessDeniedError);
+  });
+
+  it("throws AdminUnauthenticatedError on a 401 from an admin endpoint", async () => {
+    globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("unauthenticated", 401));
+
+    await expect(getEconomyConfig()).rejects.toBeInstanceOf(AdminUnauthenticatedError);
   });
 
   it("surfaces the vault's plain-text validation message on a 400", async () => {

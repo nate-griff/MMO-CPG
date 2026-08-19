@@ -1,5 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getGameItemMappings, putGameItemMappings, type GameItemMapping } from "../../adminApi";
+
+// CATEGORY_DATALIST_ID is the id shared between the category <input>s and
+// the <datalist> that suggests known values -- there's no backend enum to
+// validate categories against (see the #84 follow-up scoping note: the
+// authoritative set lives in import_rules, which has no admin API yet), so
+// this only offers the distinct category values already present in the
+// currently-loaded catalog as suggestions while still allowing free text,
+// e.g. for a genuinely new category on a new kind of item.
+const CATEGORY_DATALIST_ID = "catalog-category-options";
 
 function emptyRow(): GameItemMapping {
   return { nativeItemId: "", category: "", subcategory: "", baseTier: 1, material: "", element: "", maxDurability: null };
@@ -11,6 +20,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  const categoryOptions = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.category))).filter(Boolean).sort(),
+    [rows],
+  );
 
   useEffect(() => {
     getGameItemMappings(gameId)
@@ -58,7 +72,9 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
             <th>Subcategory</th>
             <th>Base tier</th>
             <th>Material</th>
-            <th>Element</th>
+            <th title="Optional. Not used by the Minecraft adapter -- reserved for a possible future game with elemental item types.">
+              Element
+            </th>
             <th>Max durability</th>
             <th />
           </tr>
@@ -76,6 +92,7 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
               <td>
                 <input
                   aria-label={`catalog-category-${i}`}
+                  list={CATEGORY_DATALIST_ID}
                   value={row.category}
                   onChange={(e) => updateRow(i, { category: e.target.value })}
                 />
@@ -128,6 +145,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
           ))}
         </tbody>
       </table>
+      <datalist id={CATEGORY_DATALIST_ID}>
+        {categoryOptions.map((category) => (
+          <option key={category} value={category} />
+        ))}
+      </datalist>
       <button type="button" onClick={addRow}>
         Add row
       </button>
