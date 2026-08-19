@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"golang.org/x/oauth2"
@@ -137,22 +138,40 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				// Exactly sessions.go Create's post-failure logic: always
 				// re-check on any error, not just a specific candidate code
 				// list (that gate proved fragile across platforms/schedulers
-				// — see sessions.go's comment at this call site).
-				existing, findErr := queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
-					PlayerID: "player-1", GameID: "minecraft",
-				})
-				if findErr == nil {
-					return outcome{status: http.StatusConflict, id: existing.ID}
+				// — see sessions.go's comment at this call site), and retry
+				// briefly rather than give up after one read. Nothing
+				// guarantees the winner's Commit (below) has already landed
+				// by the instant the loser's INSERT has definitely failed --
+				// those are two independent goroutines, and a single re-check
+				// can race the winner's own commit and see nothing even
+				// though the winner is certain to succeed.
+				const (
+					recheckAttempts = 25
+					recheckDelay    = 2 * time.Millisecond
+				)
+				var existing db.CheckoutSession
+				var findErr error
+				for range recheckAttempts {
+					existing, findErr = queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
+						PlayerID: "player-1", GameID: "minecraft",
+					})
+					if findErr == nil {
+						return outcome{status: http.StatusConflict, id: existing.ID}
+					}
+					if !errors.Is(findErr, sql.ErrNoRows) {
+						break
+					}
+					time.Sleep(recheckDelay)
 				}
 				// Diagnostic-only (issue #80 CI-fix investigation): a prior
 				// fix attempt still failed on CI in a way that never
-				// reproduced locally across 20+ runs. Logging both the
-				// original CreateCheckoutSession error and the re-check's
-				// own error, rather than just guessing again, so the next CI
-				// failure (if any) states the actual mechanism instead of
-				// requiring another round of blind hypothesis.
-				t.Logf("sessionID=%s: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T)",
-					sessionID, err, err, findErr, findErr)
+				// reproduced locally across 20+ runs. If this still fires
+				// after the retry loop above, the gap is not "commit not yet
+				// visible" -- log both errors so the next failure states the
+				// actual mechanism instead of requiring another round of
+				// blind hypothesis.
+				t.Logf("sessionID=%s: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts",
+					sessionID, err, err, findErr, findErr, recheckAttempts)
 				return outcome{status: http.StatusInternalServerError}
 			}
 			if err := tx.Commit(); err != nil {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
@@ -213,18 +214,53 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// actually found. An unrelated failure (disk error, a genuinely
 		// different bug) would find no such session here and correctly fall
 		// through to the generic 500 below, exactly as before.
-		existing, findErr := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
-			PlayerID: playerID, GameID: req.GameID,
-		})
-		if findErr == nil {
-			writeActiveSessionConflict(w, existing.ID)
-			return
+		//
+		// Dropping the error-code gate (above) fixed one CI failure but not
+		// the next: this loop is the third attempt, and a different kind of
+		// fix from the first two. Both earlier versions assumed that by the
+		// time this transaction's INSERT has definitely failed, the winning
+		// transaction's COMMIT is already durable and visible to a fresh
+		// read. Nothing actually guarantees that ordering: the loser's INSERT
+		// failing and the winner's Commit finishing are two independent
+		// operations on two different goroutines/connections, and neither
+		// this handler nor Go's scheduler promises the winner finishes first
+		// just because it started first. A single re-check can therefore
+		// race the winner's own commit and see nothing, even though the
+		// winner is (from the caller's perspective) definitely going to
+		// succeed. Retrying briefly closes that gap without changing
+		// anything about the common, no-conflict path: it only ever adds
+		// latency here, in the rare branch where CreateCheckoutSession has
+		// already failed.
+		const (
+			recheckAttempts = 25
+			recheckDelay    = 2 * time.Millisecond
+		)
+		var existing db.CheckoutSession
+		var findErr error
+		for range recheckAttempts {
+			existing, findErr = h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
+				PlayerID: playerID, GameID: req.GameID,
+			})
+			if findErr == nil {
+				writeActiveSessionConflict(w, existing.ID)
+				return
+			}
+			if !errors.Is(findErr, sql.ErrNoRows) {
+				// Not "no session yet" — a genuinely different failure
+				// (e.g. the DB is unreachable). Retrying that is pointless,
+				// so stop immediately rather than spending the rest of the
+				// budget on a failure retrying cannot fix.
+				break
+			}
+			time.Sleep(recheckDelay)
 		}
 		// TEMPORARY diagnostic (CI-fix investigation, remove once resolved):
 		// a prior fix attempt still 500'd here on CI in a way that never
-		// reproduced locally. Logging both errors so the next failure states
-		// the actual mechanism instead of requiring another blind guess.
-		log.Printf("Create: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T)", err, err, findErr, findErr)
+		// reproduced locally. If this still fires after the retry loop above,
+		// the gap is not "commit not yet visible" -- log both errors so the
+		// next failure states the actual mechanism instead of requiring
+		// another blind guess.
+		log.Printf("Create: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T) after %d attempts", err, err, findErr, findErr, recheckAttempts)
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
