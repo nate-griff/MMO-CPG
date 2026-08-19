@@ -138,11 +138,21 @@ func TestCreateInsertRaceIsResolvedAsConflictNotServerError(t *testing.T) {
 				// re-check on any error, not just a specific candidate code
 				// list (that gate proved fragile across platforms/schedulers
 				// — see sessions.go's comment at this call site).
-				if existing, findErr := queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
+				existing, findErr := queries.GetActiveCheckoutSessionByPlayerAndGame(t.Context(), db.GetActiveCheckoutSessionByPlayerAndGameParams{
 					PlayerID: "player-1", GameID: "minecraft",
-				}); findErr == nil {
+				})
+				if findErr == nil {
 					return outcome{status: http.StatusConflict, id: existing.ID}
 				}
+				// Diagnostic-only (issue #80 CI-fix investigation): a prior
+				// fix attempt still failed on CI in a way that never
+				// reproduced locally across 20+ runs. Logging both the
+				// original CreateCheckoutSession error and the re-check's
+				// own error, rather than just guessing again, so the next CI
+				// failure (if any) states the actual mechanism instead of
+				// requiring another round of blind hypothesis.
+				t.Logf("sessionID=%s: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T)",
+					sessionID, err, err, findErr, findErr)
 				return outcome{status: http.StatusInternalServerError}
 			}
 			if err := tx.Commit(); err != nil {

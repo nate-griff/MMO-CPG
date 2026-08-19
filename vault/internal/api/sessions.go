@@ -213,12 +213,18 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// actually found. An unrelated failure (disk error, a genuinely
 		// different bug) would find no such session here and correctly fall
 		// through to the generic 500 below, exactly as before.
-		if existing, findErr := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
+		existing, findErr := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
 			PlayerID: playerID, GameID: req.GameID,
-		}); findErr == nil {
+		})
+		if findErr == nil {
 			writeActiveSessionConflict(w, existing.ID)
 			return
 		}
+		// TEMPORARY diagnostic (CI-fix investigation, remove once resolved):
+		// a prior fix attempt still 500'd here on CI in a way that never
+		// reproduced locally. Logging both errors so the next failure states
+		// the actual mechanism instead of requiring another blind guess.
+		log.Printf("Create: CreateCheckoutSession failed with %v (%T); re-check also failed with %v (%T)", err, err, findErr, findErr)
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}
