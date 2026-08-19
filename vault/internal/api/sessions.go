@@ -13,6 +13,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -79,6 +82,55 @@ func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 		results = append(results, evaluateEligibility(item, rules))
 	}
 	writeJSON(w, results)
+}
+
+// writeActiveSessionConflict writes the 409 response both the pre-check read
+// in Create and its post-INSERT fallback (below) use whenever an Active
+// session for this (player, game) is what's actually blocking the request.
+func writeActiveSessionConflict(w http.ResponseWriter, existingSessionID string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	writeJSON(w, map[string]string{"error": "active session already exists", "id": existingSessionID})
+}
+
+// isSessionCreateConflictCandidate reports whether err from
+// CreateCheckoutSession's INSERT is shaped like a loss to a *concurrent*
+// Create for the same (player, game), as opposed to an unrelated failure —
+// see the call site's comment for why this is only ever treated as a
+// *candidate*, never trusted outright.
+//
+// SQLITE_CONSTRAINT_UNIQUE is the direct, unambiguous case: a violation of
+// checkout_sessions_one_active_per_player_game_idx (the only UNIQUE
+// constraint this INSERT can realistically hit — id's primary key comes from
+// uuid.NewString(), and a random-UUID collision is not a real-world
+// concern).
+//
+// SQLITE_BUSY and SQLITE_BUSY_SNAPSHOT are included too, and this needed
+// real investigation to get right, not just a documentation read: Create's
+// transaction is deferred and reads several times (ListImportRulesByGameID,
+// GetCanonicalItemByID per item, the active-session pre-check above) before
+// this INSERT is its first write. That pins a WAL read snapshot at the first
+// read, and SQLite does not retry-via-busy_timeout when a later write finds
+// that snapshot has gone stale — it fails immediately instead, since waiting
+// longer cannot un-stale a snapshot. Forcing this exact race deterministically
+// (two transactions each completing their pre-check read before either
+// attempts its INSERT, against the real schema and generated queries)
+// reproduced SQLITE_BUSY for the loser in every trial and never once produced
+// SQLITE_CONSTRAINT_UNIQUE — so checking the constraint code alone would
+// leave the actual race this exists to catch falling through to the generic
+// 500 unchanged. See sdd/issue-80-report.md's follow-up section for the full
+// empirical trace.
+func isSessionCreateConflictCandidate(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	switch sqliteErr.Code() {
+	case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT:
+		return true
+	default:
+		return false
+	}
 }
 
 // Create checks items out of the vault and into a game. Everything from the
@@ -169,9 +221,7 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if existing, err := txQueries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
 		PlayerID: playerID, GameID: req.GameID,
 	}); err == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		writeJSON(w, map[string]string{"error": "active session already exists", "id": existing.ID})
+		writeActiveSessionConflict(w, existing.ID)
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "failed to check for an existing active session", http.StatusInternalServerError)
@@ -187,6 +237,29 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		ID: uuid.NewString(), PlayerID: playerID, GameID: req.GameID, ItemIdsJson: string(itemIDsJSON),
 	})
 	if err != nil {
+		// Under MaxOpenConns > 1, a concurrent Create for the same (player,
+		// game) can now reach this INSERT instead of being fully serialized
+		// behind it (issue #80's fix). isSessionCreateConflictCandidate
+		// flags the shapes that failure can take, but never on its own —
+		// this transaction (tx, deferred via `defer tx.Rollback()` above) is
+		// already doomed either way, and if the failure is busy-family
+		// rather than a direct constraint violation, it may not even reflect
+		// the winner's commit through its own now-stale view. So this
+		// re-checks on h.Queries — a fresh autocommit read against current
+		// committed state, not txQueries — before concluding it really was a
+		// conflict. That also guards against a false positive: an unrelated
+		// busy failure from something else in the database entirely (see the
+		// helper's doc comment) would fail this re-check (no session found)
+		// and correctly fall through to the generic 500 below, exactly as it
+		// did before this change.
+		if isSessionCreateConflictCandidate(err) {
+			if existing, findErr := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{
+				PlayerID: playerID, GameID: req.GameID,
+			}); findErr == nil {
+				writeActiveSessionConflict(w, existing.ID)
+				return
+			}
+		}
 		http.Error(w, "failed to create session", http.StatusInternalServerError)
 		return
 	}

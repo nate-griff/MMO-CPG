@@ -25,6 +25,17 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/webadmin"
 )
 
+// dsnPragmas and maxOpenConns are named (rather than inlined below) so
+// db_pool_test.go can build a test database against the exact same
+// connection setup this process runs in, instead of a hand-copied string
+// that could silently drift out of sync with production. See the DSN
+// comment in main() for what each pragma is doing and why it has to be set
+// this way rather than via a post-Open PRAGMA Exec.
+const (
+	dsnPragmas   = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on"
+	maxOpenConns = 10
+)
+
 func main() {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		log.Fatalf("loading .env: %v", err)
@@ -35,15 +46,62 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	sqlDB, err := sql.Open("sqlite", cfg.DBPath)
+	// journal_mode, busy_timeout and foreign_keys are all set via DSN query
+	// parameters, not a one-off PRAGMA Exec after Open, because
+	// modernc.org/sqlite applies query-parameter pragmas inside newConn --
+	// i.e. on *every* physical connection the pool opens, present and future
+	// -- whereas a plain sqlDB.Exec(...) only ever reaches whichever single
+	// physical connection happens to service that call. That distinction was
+	// harmless while SetMaxOpenConns(1) capped the pool at one physical
+	// connection for the process's whole lifetime, but it matters a lot now
+	// that the pool can hold several: busy_timeout and foreign_keys are
+	// per-connection session settings in SQLite (they reset on every new
+	// connection), so a one-off Exec would silently leave any
+	// pool-opened-later connection at busy_timeout=0 and foreign_keys=OFF.
+	// Confirmed empirically before making this change: opening 10 concurrent
+	// physical connections against a DB configured via a post-Open Exec left
+	// one of them reporting busy_timeout=0 despite the Exec having
+	// "succeeded"; the DSN form applied busy_timeout, journal_mode and
+	// foreign_keys identically across all 10. (journal_mode=WAL is actually
+	// persisted to the database file itself rather than being per-connection,
+	// so a one-off Exec happens to work for it alone -- but there's no reason
+	// to special-case it when the DSN form is correct for all three and this
+	// is the one place connection setup happens.)
+	dsn := cfg.DBPath + dsnPragmas
+	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		log.Fatalf("opening database: %v", err)
 	}
 	defer sqlDB.Close()
-	sqlDB.SetMaxOpenConns(1)
-	if _, err := sqlDB.Exec("PRAGMA foreign_keys = ON;"); err != nil {
-		log.Fatalf("enabling foreign keys: %v", err)
+	// A small pool, not an unbounded one: SQLite's engine grants the write
+	// lock to only one transaction at a time no matter how large the pool
+	// is (see the abandon sweeper comment below), so a big pool buys nothing
+	// for writes. What it buys is headroom for reads (WAL mode lets readers
+	// proceed concurrently with an in-progress writer) and for the 60s
+	// abandon sweeper's own transaction to not force every unrelated request
+	// to queue behind it the way SetMaxOpenConns(1) used to. maxOpenConns is
+	// enough concurrent readers for this vault's realistic load (a handful of
+	// players' Shop/Wallet/Session calls landing at once) with room to spare,
+	// without the wasted file handles/memory a large pool would carry for no
+	// benefit SQLite can actually deliver.
+	sqlDB.SetMaxOpenConns(maxOpenConns)
+
+	// Read back journal_mode rather than trusting the DSN parameter blindly:
+	// confirm the pragma actually took (see the DSN comment above -- this is
+	// the "don't assume from documentation alone" check). This also happens
+	// to run on the very first physical connection ever opened against the
+	// database file, before migrations or any handler can open a second one
+	// concurrently -- avoiding the one transient SQLITE_BUSY the empirical
+	// check above hit when 10 goroutines raced to open the very first
+	// connection to a brand-new WAL file at once.
+	var journalMode string
+	if err := sqlDB.QueryRow("PRAGMA journal_mode;").Scan(&journalMode); err != nil {
+		log.Fatalf("checking journal mode: %v", err)
 	}
+	if journalMode != "wal" {
+		log.Fatalf("expected WAL journal mode, got %q", journalMode)
+	}
+
 	if err := migrations.Run(sqlDB); err != nil {
 		log.Fatalf("running migrations: %v", err)
 	}
@@ -105,10 +163,17 @@ func main() {
 		AdminStaticHandler: api.NewStaticHandler(webadmin.FS),
 	})
 
-	// The abandon sweeper shares sqlDB with both routers, so every sweep
-	// transaction contends for the same single connection (SetMaxOpenConns(1))
-	// the request handlers use - which is exactly what makes each sweep atomic
-	// with respect to a concurrent heartbeat or reconcile.
+	// The abandon sweeper shares sqlDB with both routers, but its atomicity
+	// with respect to a concurrent heartbeat or reconcile does not come from
+	// pool size (the pool holds several connections now, see SetMaxOpenConns
+	// above). It comes from SQLite itself: the engine grants its write lock
+	// to only one transaction at a time regardless of how many *sql.DB
+	// connections exist, and sweepSession's writes run inside a single
+	// transaction that re-checks the same staleness cutoff via a
+	// compare-and-swap (MarkCheckoutSessionAbandoned / MarkCanonicalItemLocked)
+	// rather than trusting the candidate list read outside that transaction --
+	// see sweepSession's doc comment in internal/reconcile/abandon.go for the
+	// full argument.
 	sweepCtx, cancelSweep := context.WithCancel(context.Background())
 	defer cancelSweep()
 	go reconcile.StartAbandonSweeper(sweepCtx, sqlDB, queries, 60*time.Second, 5*time.Minute)

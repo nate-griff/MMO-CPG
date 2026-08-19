@@ -72,12 +72,20 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, t
 // sweepSession abandons one session and locks its items, atomically, or does
 // nothing at all. It reports whether the session was flipped.
 //
-// Everything runs on txQueries and never on q: with main.go's
-// SetMaxOpenConns(1) the transaction holds the process's only connection, so
-// touching the non-transactional *db.Queries in here would deadlock against
-// itself - and, more importantly, a write that escaped the transaction could
-// interleave with a concurrent Heartbeat/Reconcile, which is precisely the
-// hazard this function exists to avoid.
+// Everything runs on txQueries and never on q: q issues its statements as
+// separate autocommit calls against the pool, so a write made through it
+// would fall outside this function's transaction and could interleave with a
+// concurrent Heartbeat/Reconcile - precisely the hazard this function exists
+// to avoid. (Under main.go's old SetMaxOpenConns(1) this would also have
+// deadlocked the process outright, since the open transaction held the
+// pool's only connection and q had nowhere else to get one from. The pool
+// now holds several connections, so that particular deadlock can no longer
+// happen - but the atomicity argument above is the one that actually
+// matters, and it never depended on pool size: SQLite grants its write lock
+// to only one transaction at a time regardless of how many *sql.DB
+// connections exist, so what protects this function is that its own writes
+// and its compare-and-swap read all happen inside one transaction, not how
+// many physical connections the process has open.)
 //
 // The session compare-and-swap runs first, before the item writes, for two
 // reasons: it is the single decision point (a miss means some other path
