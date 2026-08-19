@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/nate-griff/MMO-CPG/vault/internal/catalog"
@@ -142,6 +144,171 @@ func TestSellRequiresStoredItemAndCreditsWallet(t *testing.T) {
 	}
 	if item.Quantity != 6 {
 		t.Errorf("expected remaining quantity 6, got %d", item.Quantity)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Sell's multi-row draw (issue #67): stacking across Stored rows for a given
+// subcategory is conditional (a shop purchase and an import of the same
+// subcategory land in separate rows, and imports that differ in any
+// stat/tag are separate rows too -- see ListStoredItemsByOwnerAndSubcategory's
+// own comment in db/queries.sql), so a player's holdings of a subcategory are
+// routinely split across more than one canonical_items row. Sell used to
+// resolve the caller's stored item via GetStoredItemByOwnerAndSubcategory
+// (:one, ORDER BY created_at LIMIT 1) and require that single row alone to
+// cover the whole request, which meant a player who genuinely had enough
+// across rows was refused with a misleading "insufficient quantity in
+// vault". These tests exercise the fix directly against the DB, not just the
+// wallet/status-code surface, so a regression that got the row bookkeeping
+// wrong but the total right would still be caught.
+// ---------------------------------------------------------------------------
+
+// insertStoredCoalStackAt seeds a Stored Coal row with an explicit quantity
+// and created_at, so these tests can pin which row is "oldest" without
+// racing SQLite's CURRENT_TIMESTAMP default -- which only has second
+// resolution and could tie two rows inserted back-to-back within the same
+// test, making ORDER BY created_at's tie-break unspecified. UTC to match
+// seedStaleSession's convention in internal/reconcile/abandon_test.go:
+// SQLite compares TIMESTAMP columns as text against CURRENT_TIMESTAMP, which
+// is always UTC.
+func insertStoredCoalStackAt(t *testing.T, sqlDB *sql.DB, id, ownerID string, quantity int64, createdAt time.Time) {
+	t.Helper()
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, created_at)
+		VALUES (?, ?, 'Material', 'Coal', 2, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored', ?)`,
+		id, ownerID, quantity, createdAt,
+	); err != nil {
+		t.Fatalf("seeding coal stack %s: %v", id, err)
+	}
+}
+
+func postSell(t *testing.T, router http.Handler, cookie *http.Cookie, subcategory string, quantity int) *httptest.ResponseRecorder {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"subcategory": subcategory, "quantity": quantity})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/sell", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestSellDrawsAcrossMultipleStoredRowsOldestFirst is the issue body's exact
+// repro: a player holds Coal split 10/54 across two Stored rows (the older
+// row holding 10) and sells 20. The old single-row Sell would see whichever
+// row GetStoredItemByOwnerAndSubcategory happened to pick and reject the
+// whole request unless that one row alone covered 20. The fix must instead
+// draw 10 from the older row (fully consuming and deleting it) and the
+// remaining 10 from the newer row, oldest row first -- this asserts on the
+// specific rows debited, not just the total quantity math, so a fix that
+// drained the wrong row (or the right amount from the wrong place) would
+// still fail here even though the wallet total would look correct.
+func TestSellDrawsAcrossMultipleStoredRowsOldestFirst(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	now := time.Now().UTC()
+	insertStoredCoalStackAt(t, sqlDB, "item-old", player.ID, 10, now.Add(-time.Hour))
+	insertStoredCoalStackAt(t, sqlDB, "item-new", player.ID, 54, now)
+
+	rec := postSell(t, router, cookie, "Coal", 20)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The older row (10) is fully consumed by the debit and must be deleted,
+	// not left behind at quantity 0.
+	if _, err := queries.GetCanonicalItemByID(t.Context(), "item-old"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected item-old to be deleted after being fully consumed, got err=%v", err)
+	}
+	// The remaining 10 needed (20 requested - 10 taken from item-old) comes
+	// off the newer row: 54 - 10 = 44.
+	newItem := getItem(t, queries, "item-new")
+	if newItem.Quantity != 44 {
+		t.Fatalf("expected item-new's remaining quantity to be 44, got %d", newItem.Quantity)
+	}
+
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("GetWalletByPlayerID: %v", err)
+	}
+	if wallet.Balance != 60 { // Coal sell_price 3 (Task 1 seed) * 20
+		t.Errorf("expected balance 60, got %d", wallet.Balance)
+	}
+}
+
+// TestSellExactlyExhaustsMultipleStoredRows confirms that when a sell
+// request's quantity exactly matches the sum across more than one row, every
+// fully-consumed row is deleted -- none are left behind at quantity 0, which
+// would silently count against the player's vault capacity
+// (CountStoredItemsByOwner, used by Buy) for an item they no longer hold.
+func TestSellExactlyExhaustsMultipleStoredRows(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	now := time.Now().UTC()
+	insertStoredCoalStackAt(t, sqlDB, "item-a", player.ID, 10, now.Add(-time.Hour))
+	insertStoredCoalStackAt(t, sqlDB, "item-b", player.ID, 15, now)
+
+	rec := postSell(t, router, cookie, "Coal", 25)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := queries.GetCanonicalItemByID(t.Context(), "item-a"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected item-a to be deleted, got err=%v", err)
+	}
+	if _, err := queries.GetCanonicalItemByID(t.Context(), "item-b"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected item-b to be deleted, got err=%v", err)
+	}
+
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("GetWalletByPlayerID: %v", err)
+	}
+	if wallet.Balance != 75 { // Coal sell_price 3 (Task 1 seed) * 25
+		t.Errorf("expected balance 75, got %d", wallet.Balance)
+	}
+}
+
+// TestSellRejectsWhenSumAcrossAllRowsIsStillShort confirms the sum-across-rows
+// check still rejects a request the vault genuinely can't cover once every
+// Stored row for the subcategory is counted -- and that the rejection is
+// clean: no row touched, no wallet credit, not even a partial debit of the
+// rows that do exist.
+func TestSellRejectsWhenSumAcrossAllRowsIsStillShort(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	now := time.Now().UTC()
+	insertStoredCoalStackAt(t, sqlDB, "item-a", player.ID, 10, now.Add(-time.Hour))
+	insertStoredCoalStackAt(t, sqlDB, "item-b", player.ID, 5, now)
+
+	rec := postSell(t, router, cookie, "Coal", 20) // sum across both rows is 15, short of 20
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	a := getItem(t, queries, "item-a")
+	if a.Quantity != 10 {
+		t.Fatalf("expected item-a untouched at quantity 10, got %d", a.Quantity)
+	}
+	b := getItem(t, queries, "item-b")
+	if b.Quantity != 5 {
+		t.Fatalf("expected item-b untouched at quantity 5, got %d", b.Quantity)
+	}
+
+	wallet, err := queries.GetWalletByPlayerID(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("GetWalletByPlayerID: %v", err)
+	}
+	if wallet.Balance != 0 {
+		t.Fatalf("expected wallet unchanged at 0, got %d", wallet.Balance)
 	}
 }
 

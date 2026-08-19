@@ -1112,6 +1112,66 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, cutoff time.Time)
 	return items, nil
 }
 
+const listStoredItemsByOwnerAndSubcategory = `-- name: ListStoredItemsByOwnerAndSubcategory :many
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at
+`
+
+type ListStoredItemsByOwnerAndSubcategoryParams struct {
+	OwnerID     string `json:"owner_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+// ListStoredItemsByOwnerAndSubcategory is GetStoredItemByOwnerAndSubcategory's
+// multi-row counterpart (issue #67): stacking across Stored rows for the same
+// subcategory is conditional (a shop purchase and an import land in separate
+// rows, and imports that differ in any stat/tag are separate rows too), so a
+// player's holdings of a subcategory are routinely split across more than one
+// row. Sell sums every row here rather than trusting a single row to cover
+// the whole request. Same ORDER BY created_at (oldest first) as the :one
+// query above, so callers that debit oldest-first get the same row picked
+// first as the single-row lookup would have picked.
+func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg ListStoredItemsByOwnerAndSubcategoryParams) ([]CanonicalItem, error) {
+	rows, err := q.db.QueryContext(ctx, listStoredItemsByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CanonicalItem
+	for rows.Next() {
+		var i CanonicalItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Category,
+			&i.Subcategory,
+			&i.Tier,
+			&i.Material,
+			&i.Element,
+			&i.StatsJson,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.OriginItemID,
+			&i.TagsJson,
+			&i.VaultState,
+			&i.CheckedOutToGameID,
+			&i.CheckedOutToSessionID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = ?1 AND vault_state = 'CheckedOut'

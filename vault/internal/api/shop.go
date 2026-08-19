@@ -72,13 +72,27 @@ func (h *ShopHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// Sell converts a Stored vault item back into wallet balance. The read of the
-// caller's stored item (via GetStoredItemByOwnerAndSubcategory) through the
-// quantity check to the update/delete and the wallet credit all run inside
-// one transaction on txQueries (never h.Queries), matching wallet.go's
-// PurchaseSlots pattern: the DB pool is capped at a single connection
-// (cmd/vault/main.go's SetMaxOpenConns(1)), so no concurrent request can
-// interleave between this read and its write.
+// Sell converts Stored vault items back into wallet balance. The read of the
+// caller's stored items (via ListStoredItemsByOwnerAndSubcategory) through
+// the quantity check to the update/delete and the wallet credit all run
+// inside one transaction on txQueries (never h.Queries), matching wallet.go's
+// PurchaseSlots pattern: every BeginTx in this process runs BEGIN IMMEDIATE
+// (issue #86, dsnPragmas' _txlock=immediate in cmd/vault/main.go), which
+// acquires SQLite's write lock at BeginTx itself, before any statement --
+// read or write -- runs. So nothing can interleave inside this transaction,
+// regardless of how many connections the pool holds.
+//
+// A player's Stored holdings for a subcategory are routinely split across
+// more than one canonical_items row -- stacking is conditional (a shop
+// purchase and an import of the same subcategory land in separate rows, and
+// imports that differ in any stat/tag are separate rows too, see
+// GetStoredItemByOwnerAndOrigin/GetStoredItemByOwnerAndShape's own comments)
+// -- so this sums every row rather than trusting a single row to cover the
+// whole request (issue #67). Rows are debited oldest-first (the query's own
+// ORDER BY created_at), stopping as soon as the requested quantity is
+// satisfied; a row that's fully consumed is deleted, a partially-consumed
+// row has its quantity updated down, matching the single-row version's two
+// branches.
 func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	playerID := auth.PlayerID(r, h.Sessions)
@@ -104,23 +118,42 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "item not sellable", http.StatusBadRequest)
 		return
 	}
-	item, err := txQueries.GetStoredItemByOwnerAndSubcategory(r.Context(), db.GetStoredItemByOwnerAndSubcategoryParams{OwnerID: playerID, Subcategory: req.Subcategory})
-	if err != nil || item.Quantity < req.Quantity {
+	items, err := txQueries.ListStoredItemsByOwnerAndSubcategory(r.Context(), db.ListStoredItemsByOwnerAndSubcategoryParams{OwnerID: playerID, Subcategory: req.Subcategory})
+	if err != nil {
+		http.Error(w, "failed to load stored items", http.StatusInternalServerError)
+		return
+	}
+	var total int64
+	for _, item := range items {
+		total += item.Quantity
+	}
+	if total < req.Quantity {
 		http.Error(w, "insufficient quantity in vault", http.StatusBadRequest)
 		return
 	}
 
-	remaining := item.Quantity - req.Quantity
-	if remaining > 0 {
-		if _, err := txQueries.UpdateCanonicalItemQuantity(r.Context(), db.UpdateCanonicalItemQuantityParams{ID: item.ID, Quantity: remaining}); err != nil {
-			http.Error(w, "failed to update item quantity", http.StatusInternalServerError)
-			return
+	needed := req.Quantity
+	for _, item := range items {
+		if needed <= 0 {
+			break
 		}
-	} else {
-		if err := txQueries.DeleteCanonicalItem(r.Context(), item.ID); err != nil {
-			http.Error(w, "failed to remove sold item", http.StatusInternalServerError)
-			return
+		take := item.Quantity
+		if take > needed {
+			take = needed
 		}
+		remaining := item.Quantity - take
+		if remaining > 0 {
+			if _, err := txQueries.UpdateCanonicalItemQuantity(r.Context(), db.UpdateCanonicalItemQuantityParams{ID: item.ID, Quantity: remaining}); err != nil {
+				http.Error(w, "failed to update item quantity", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			if err := txQueries.DeleteCanonicalItem(r.Context(), item.ID); err != nil {
+				http.Error(w, "failed to remove sold item", http.StatusInternalServerError)
+				return
+			}
+		}
+		needed -= take
 	}
 
 	payout := listing.SellPrice * req.Quantity

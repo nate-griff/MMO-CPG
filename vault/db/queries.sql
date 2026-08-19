@@ -252,6 +252,20 @@ SELECT * FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1;
 
+-- ListStoredItemsByOwnerAndSubcategory is GetStoredItemByOwnerAndSubcategory's
+-- multi-row counterpart (issue #67): stacking across Stored rows for the same
+-- subcategory is conditional (a shop purchase and an import land in separate
+-- rows, and imports that differ in any stat/tag are separate rows too), so a
+-- player's holdings of a subcategory are routinely split across more than one
+-- row. Sell sums every row here rather than trusting a single row to cover
+-- the whole request. Same ORDER BY created_at (oldest first) as the :one
+-- query above, so callers that debit oldest-first get the same row picked
+-- first as the single-row lookup would have picked.
+-- name: ListStoredItemsByOwnerAndSubcategory :many
+SELECT * FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at;
+
 -- name: GetStoredItemByOwnerAndOrigin :one
 -- Finds an existing Stored row to stack a new shop purchase onto. Matched by
 -- origin_item_id (always "shop:<subcategory>" for a shop-bought item, never
