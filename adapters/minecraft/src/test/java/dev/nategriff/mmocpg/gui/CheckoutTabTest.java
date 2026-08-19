@@ -3,6 +3,7 @@ package dev.nategriff.mmocpg.gui;
 import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import dev.nategriff.mmocpg.PendingReconcileTracker;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.StringSplitter;
@@ -34,16 +35,20 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -166,8 +171,22 @@ class CheckoutTabTest {
     private static VaultApiClient.SessionItem sessionItem(
         String nativeItemId, Double durabilityFraction, long quantity, List<String> tags
     ) {
+        return sessionItem("item-1", nativeItemId, durabilityFraction, quantity, tags);
+    }
+
+    /**
+     * The issue #83 claim-flow tests need distinct canonical ids per row —
+     * unlike the four-argument overload above, which every {@code
+     * buildGiveCommand} test happily shares one hardcoded {@code "item-1"}
+     * for since none of them ever inspect the id — so a claimed row's
+     * confirmation (or lack of it) can be traced back to a specific
+     * reconcile-request id.
+     */
+    private static VaultApiClient.SessionItem sessionItem(
+        String id, String nativeItemId, Double durabilityFraction, long quantity, List<String> tags
+    ) {
         VaultApiClient.CanonicalItem item = new VaultApiClient.CanonicalItem(
-            "item-1", "Weapon", "Sword", 10, "Iron", tags, quantity, "CheckedOut"
+            id, "Weapon", "Sword", 10, "Iron", tags, quantity, "CheckedOut"
         );
         return new VaultApiClient.SessionItem(item, nativeItemId, durabilityFraction);
     }
@@ -415,6 +434,21 @@ class CheckoutTabTest {
     @AfterEach
     void stopFakeVault() {
         server.stop(0);
+        // PendingReconcileTracker.INSTANCE is a genuine process-wide singleton
+        // (CheckoutTab has no injection seam for it, unlike the vault client
+        // and the two executors) — the issue #83 claim-flow tests below
+        // record real entries against SESSION_ID, and this stops that state
+        // leaking into whichever test runs next in the same JVM, matching
+        // PendingReconcileTrackerTest's own class javadoc on why INSTANCE
+        // needs care. clearClaimInFlight is the issue #83 close/reopen
+        // follow-up's own new state on the same static singleton — the
+        // HoldingClaimDispatcher-based tests above can leave it set if a
+        // held claim's callback is never released, so this is cleared too,
+        // for the same "never let one test's state leak into the next"
+        // reason as the line below it. A no-op whenever nothing was left
+        // marked, exactly like the call below it.
+        PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        PendingReconcileTracker.INSTANCE.clearClaimInFlight(SESSION_ID);
     }
 
     /** Same shape {@code ShopTabTest.ManualExecutor} uses, duplicated per this codebase's existing per-test-class convention. */
@@ -1153,6 +1187,511 @@ class CheckoutTabTest {
 
         assertTrue(tab.loading(), "a discarded fetch must not clear the loading state it can no longer speak for");
         assertFalse(tab.claimAvailable(), "a discarded fetch's claim view (and its Claim button) must never be applied");
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #83: confirming a claim's /give(s) actually landed before
+    // reporting them Consumed, and the in-flight guard the new asynchronous
+    // gap requires. CheckoutTab#dispatchClaim/finishClaim/retryReconcile are
+    // the testable seams, taking a fake VaultApiClient-independent
+    // CheckoutTab.ClaimDispatcher instead of a live LocalPlayer — same
+    // concession ImportTab.ConfirmingRemover/ShopTab's fakes take.
+    // ------------------------------------------------------------------
+
+    /**
+     * {@link #sessionItemJson(String, String)}'s more capable sibling: the
+     * claim-flow tests below need control over {@code durabilityFraction}
+     * and {@code tags} that the two-argument version hardcodes away (always
+     * absent / always empty), since {@link CheckoutTab#dispatchClaim}'s own
+     * {@code items} argument is built independently in these tests via
+     * {@link #sessionItem(String, String, Double, long, List)} — this is
+     * purely what populates {@link CheckoutTab#sessionDetail} (for its
+     * session id) via the ordinary {@link CheckoutTab#refreshSession} route,
+     * so its own item contents do not need to match what is actually
+     * claimed.
+     */
+    private static String sessionItemJson(String id, String nativeItemId, Double durabilityFraction, List<String> tags) {
+        List<String> quoted = new ArrayList<>();
+        for (String tag : tags) {
+            quoted.add("\"" + tag + "\"");
+        }
+        return "{\"item\":{\"id\":\"" + id + "\",\"subcategory\":\"Sword\",\"tier\":10,\"quantity\":1,"
+            + "\"tags\":[" + String.join(",", quoted) + "],\"vaultState\":\"CheckedOut\"},\"nativeItemId\":\"" + nativeItemId + "\""
+            + (durabilityFraction == null ? "" : ",\"durabilityFraction\":" + durabilityFraction) + "}";
+    }
+
+    /**
+     * Stands in for {@code POST /api/sessions}, {@code GET
+     * /api/sessions/{id}} and — new for issue #83 — {@code POST
+     * /api/sessions/{id}/reconcile}, all through the one context {@link
+     * HttpServer} routes any {@code /api/sessions...} path to (see {@link
+     * #sessionsServer}, which this does not reuse: extending its two-way
+     * branch to a three-way one for every existing caller risked disturbing
+     * tests this pass has no reason to touch). {@code reconcileRequests}
+     * records every reconcile body seen, in order; {@code
+     * reconcileResponseStatus} (default 200) lets a test simulate a failed
+     * reconcile for the {@link PendingReconcileTracker} retry tests.
+     */
+    private final List<String> reconcileRequests = new CopyOnWriteArrayList<>();
+    private volatile int reconcileResponseStatus = 200;
+
+    private void claimSessionServer(String... sessionItemsJson) {
+        server.createContext(SESSIONS_PATH, exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if (path.endsWith("/reconcile")) {
+                reconcileRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                respond(exchange, reconcileResponseStatus, reconcileResponseStatus >= 400 ? "boom" : "");
+                return;
+            }
+            if (path.equals(SESSIONS_PATH)) {
+                respond(exchange, 200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+                return;
+            }
+            // The detail GET — the only branch these tests actually rely on,
+            // since it is what populates CheckoutTab#sessionDetail.
+            respond(exchange, 200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\","
+                + "\"items\":[" + String.join(",", sessionItemsJson) + "]}");
+        });
+    }
+
+    /** Populates {@code tab.sessionDetail} the ordinary way, so {@link CheckoutTab#dispatchClaim} has a real session id to reconcile against. */
+    private void primeActiveSessionDetail() {
+        activeSessionServer(200, "{\"id\":\"" + SESSION_ID + "\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        claimSessionServer(sessionItemJson("placeholder", "minecraft:coal", null, List.of()));
+
+        primeActiveSessionDetail(tab, background, renderThread);
+    }
+
+    /**
+     * The close/reopen tests' twin of {@link #primeActiveSessionDetail()}:
+     * populates a caller-supplied {@code CheckoutTab} instance's own {@code
+     * sessionDetail} against the endpoints a prior call to the no-arg
+     * overload already registered on the shared fake {@link #server} —
+     * {@code HttpServer.createContext} throws if a context is registered
+     * twice for the same path, so this deliberately does not re-register
+     * them. This is what lets a test build a <em>second</em>, independent
+     * {@code CheckoutTab} instance that nonetheless resolves the exact same
+     * session id as {@link #tab} — the same session, seen through two
+     * separate instances, exactly the shape a full screen close/reopen
+     * produces in the real game (a fresh {@code VaultScreen} constructing a
+     * fresh {@code CheckoutTab}, both looking at the one session the vault
+     * knows about).
+     */
+    private void primeActiveSessionDetail(CheckoutTab targetTab, ManualExecutor targetBackground, ManualExecutor targetRenderThread) {
+        targetTab.refreshSession(client);
+        targetBackground.runNext();
+        targetRenderThread.runNext();
+
+        assertTrue(targetTab.claimAvailable(), "session detail must have loaded before a claim-flow test can dispatch anything");
+    }
+
+    private static Button claimButtonForTests() {
+        return Button.builder(Component.literal("Claim"), b -> { }).bounds(0, 0, 200, 20).build();
+    }
+
+    /** A {@link CheckoutTab.ClaimDispatcher} fake reporting every dispatch's full expected count as confirmed — the ordinary, everything-lands case. */
+    private static Map<CheckoutTab.ItemSpec, Long> confirmAll(List<CheckoutTab.GiveDispatch> dispatches) {
+        Map<CheckoutTab.ItemSpec, Long> totals = new HashMap<>();
+        for (CheckoutTab.GiveDispatch dispatch : dispatches) {
+            totals.merge(dispatch.spec(), dispatch.count(), Long::sum);
+        }
+        return totals;
+    }
+
+    /**
+     * Confirms only the dispatches whose {@link VaultApiClient.SessionItem}'s
+     * canonical id is in {@code confirmedIds} — the shape every "one item
+     * never confirms" style test below uses, standing in for whatever the
+     * real cause would be (a full inventory, per {@code
+     * sdd/command-confirmation-research.md} section 2, or a permission gap)
+     * without needing to model actual Minecraft ground-item mechanics, the
+     * same level of fidelity {@code ImportTab}/{@code ShopTab}'s own fakes
+     * use for an unconfirmed removal.
+     */
+    private static CheckoutTab.ClaimDispatcher confirmOnly(String... confirmedIds) {
+        List<String> ids = List.of(confirmedIds);
+        return (dispatches, onConfirmedDeltas) -> {
+            Map<CheckoutTab.ItemSpec, Long> deltas = new HashMap<>();
+            for (CheckoutTab.GiveDispatch dispatch : dispatches) {
+                if (ids.contains(dispatch.sessionItem().item().id())) {
+                    deltas.merge(dispatch.spec(), dispatch.count(), Long::sum);
+                }
+            }
+            onConfirmedDeltas.accept(deltas);
+        };
+    }
+
+    /**
+     * Holds {@link CheckoutTab.ClaimDispatcher#dispatchAndConfirm}'s callback
+     * open until {@link #release} is called — proves the in-flight guard by
+     * construction rather than by coincidence, the same shape {@code
+     * ImportTabTest}/{@code ShopTabTest}'s own {@code HoldingConfirmingRemover}
+     * take for their race-fix tests (per {@code
+     * sdd/issues-76-78-race-fix-report.md}).
+     */
+    private static final class HoldingClaimDispatcher implements CheckoutTab.ClaimDispatcher {
+        int callCount;
+        List<CheckoutTab.GiveDispatch> lastDispatches;
+        private Consumer<Map<CheckoutTab.ItemSpec, Long>> held;
+
+        @Override
+        public void dispatchAndConfirm(List<CheckoutTab.GiveDispatch> dispatches, Consumer<Map<CheckoutTab.ItemSpec, Long>> onConfirmedDeltas) {
+            callCount++;
+            lastDispatches = dispatches;
+            held = onConfirmedDeltas;
+        }
+
+        void release(Map<CheckoutTab.ItemSpec, Long> deltas) {
+            Consumer<Map<CheckoutTab.ItemSpec, Long>> callback = held;
+            held = null;
+            callback.accept(deltas);
+        }
+    }
+
+    /** The normal case: every claimed item confirms, and reconcile reports every one of them Consumed. */
+    @Test
+    void aNormalClaimConfirmsEveryItemAndReconcilesReportingAllConsumed() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-b", "minecraft:iron_sword", 0.5, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertEquals(1, reconcileRequests.size());
+        String body = reconcileRequests.getFirst();
+        assertTrue(body.contains("row-a"), body);
+        assertTrue(body.contains("row-b"), body);
+        assertFalse(button.active, "the button must be locked out after a successful claim");
+        assertEquals("Claimed — vault session closed", button.getMessage().getString());
+        assertTrue(tab.statusMessage().contains("2 confirmed"), tab.statusMessage());
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a successful reconcile must not leave a pending retry entry behind");
+    }
+
+    /** The full-inventory / permission-gap case: the item that never confirms is not reported Consumed, but the other item still is. */
+    @Test
+    void anItemThatNeverConfirmsIsNotMarkedConsumedButTheOtherItemStillIs() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-b", "minecraft:iron_sword", null, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-a"), button);
+
+        assertEquals(1, reconcileRequests.size());
+        String body = reconcileRequests.getFirst();
+        assertTrue(body.contains("row-a"), body);
+        assertFalse(body.contains("row-b"), "an item whose give never confirmed must never be reported Consumed: " + body);
+        assertTrue(tab.statusMessage().contains("1 confirmed"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("could not be confirmed"), tab.statusMessage());
+    }
+
+    /**
+     * Two rows share a native id (both {@code minecraft:diamond_sword}) but
+     * are physically distinct — one enchanted, one not. Confirming only the
+     * plain one's spec must never spill over and also confirm the enchanted
+     * one, which a native-id-only match would risk.
+     */
+    @Test
+    void itemsSharingANativeIdButDifferentSpecificsAreConfirmedIndependently() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-enchanted", "minecraft:diamond_sword", null, 1, List.of("enchant:sharpness:5")),
+            sessionItem("row-plain", "minecraft:diamond_sword", null, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-plain"), button);
+
+        String body = reconcileRequests.getFirst();
+        assertTrue(body.contains("row-plain"), body);
+        assertFalse(body.contains("row-enchanted"),
+            "a different item spec sharing the native id must never be conflated with the confirmed one: " + body);
+    }
+
+    /** Two rows that are genuinely identical (same native id, same durability, same enchantments) and both confirm — the cumulative-count case. */
+    @Test
+    void genuinelyIdenticalItemsBothConfirmWhenTheCumulativeCountCoversBoth() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 1, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        String body = reconcileRequests.getFirst();
+        assertTrue(body.contains("row-1"), body);
+        assertTrue(body.contains("row-2"), body);
+        assertTrue(tab.statusMessage().contains("2 confirmed"), tab.statusMessage());
+    }
+
+    /**
+     * Two genuinely identical rows, but only one physical copy's worth of
+     * count actually landed (e.g. the inventory went full partway through).
+     * Since the items are truly fungible, exactly one of the two rows must
+     * be marked Consumed — it does not matter which — never both, and never
+     * neither.
+     */
+    @Test
+    void genuinelyIdenticalItemsConfirmOnlyAsManyRowsAsTheCumulativeCountCovers() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 1, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+        CheckoutTab.ClaimDispatcher onlyOneUnitConfirms = (dispatches, onConfirmedDeltas) -> {
+            Map<CheckoutTab.ItemSpec, Long> deltas = new HashMap<>();
+            deltas.put(dispatches.getFirst().spec(), 1L);
+            onConfirmedDeltas.accept(deltas);
+        };
+
+        tab.dispatchClaim(items, enchantments, false, client, onlyOneUnitConfirms, button);
+
+        String body = reconcileRequests.getFirst();
+        boolean row1 = body.contains("row-1");
+        boolean row2 = body.contains("row-2");
+        assertNotEquals(row1, row2, "exactly one of the two interchangeable rows must be Consumed, never both or neither: " + body);
+        assertTrue(tab.statusMessage().contains("1 confirmed"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("could not be confirmed"), tab.statusMessage());
+    }
+
+    /**
+     * The race this whole guard exists for: a second claim attempt (a
+     * rebuild handing the player a fresh button, per {@link
+     * CheckoutTab#addClaimButton}) while the first is still genuinely
+     * waiting on its confirmation. Uses {@link HoldingClaimDispatcher} —
+     * which does not answer synchronously — so this proves the refusal by
+     * construction (the first dispatcher call is provably still open when
+     * the second attempt is made) rather than by a coincidence that would
+     * have passed even with no guard at all.
+     */
+    @Test
+    void aSecondClaimAttemptIsRefusedWhileTheFirstIsStillInItsConfirmationWindow() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button firstButton = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, firstButton);
+
+        assertEquals(1, holding.callCount, "the first claim must have dispatched");
+        assertFalse(firstButton.active, "the button must be disabled the instant dispatch starts, before the first give lands");
+        assertEquals(0, reconcileRequests.size(), "reconcile must not run until the confirmation pass settles");
+
+        // Simulates a rebuild mid-run: a fresh button and a fresh dispatcher,
+        // exactly what VaultScreen.switchTo produces when the player tab
+        // switches away and back while the first claim is still pending.
+        Button secondButton = claimButtonForTests();
+        AtomicInteger secondDispatchCount = new AtomicInteger();
+        CheckoutTab.ClaimDispatcher secondDispatcher = (dispatches, onConfirmedDeltas) -> secondDispatchCount.incrementAndGet();
+
+        tab.dispatchClaim(items, enchantments, false, client, secondDispatcher, secondButton);
+
+        assertEquals(0, secondDispatchCount.get(),
+            "a second claim must be refused before it ever dispatches a single give a second time");
+        assertTrue(tab.statusMessage().contains("already in progress"), tab.statusMessage());
+        assertTrue(secondButton.active, "the button that lost the race is left untouched, matching ShopTab's own convention");
+        assertEquals(0, reconcileRequests.size(), "the refused attempt must not have reached reconcile either");
+
+        // Only now does the ORIGINAL run's confirmation settle -- it must
+        // complete normally, and the dispatcher must never have been invoked
+        // a second time for it.
+        holding.release(confirmAll(holding.lastDispatches));
+
+        assertEquals(1, reconcileRequests.size(), "only the original claim may ever reach reconcile");
+        assertTrue(reconcileRequests.getFirst().contains("row-1"));
+        assertEquals(1, holding.callCount, "the dispatcher backing the original run must never be invoked twice");
+    }
+
+    /**
+     * {@link PendingReconcileTracker}'s retry-without-resend contract,
+     * pinned against the new confirmed-only {@code claimedStates}: a claim
+     * where one item never confirms and the reconcile call itself then
+     * fails must record only the confirmed item, and a later successful
+     * retry must reconcile that same confirmed-only list without ever
+     * touching a {@link CheckoutTab.ClaimDispatcher} again (retryReconcile
+     * has no reference to one at all — by construction, not merely by
+     * omission in this test).
+     */
+    @Test
+    void pendingReconcileTrackerRetriesTheConfirmedOnlyListWithoutResendingGives() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-b", "minecraft:iron_sword", null, 1, List.of()));
+        Button button = claimButtonForTests();
+        reconcileResponseStatus = 500;
+
+        tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-a"), button);
+
+        assertEquals(1, reconcileRequests.size(), "the failed attempt still reached reconcile exactly once");
+        String firstBody = reconcileRequests.getFirst();
+        assertTrue(firstBody.contains("row-a"), firstBody);
+        assertFalse(firstBody.contains("row-b"), "the never-confirmed item must never even be offered to reconcile: " + firstBody);
+        assertEquals("Claim sent", button.getMessage().getString(),
+            "a failed reconcile must not falsely claim the session closed");
+
+        List<VaultApiClient.LiveItemState> pending = PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID);
+        assertNotNull(pending, "a failed reconcile after a successful send must record a pending retry");
+        assertEquals(1, pending.size(), "only the confirmed item is recorded, not every item a give was sent for");
+        assertEquals("row-a", pending.getFirst().itemId());
+
+        reconcileResponseStatus = 200;
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+
+        assertEquals(2, reconcileRequests.size(), "the retry must reach reconcile again, and only reconcile");
+        String retryBody = reconcileRequests.get(1);
+        assertTrue(retryBody.contains("row-a"), retryBody);
+        assertFalse(retryBody.contains("row-b"), "a retry must never resurrect an item that never confirmed: " + retryBody);
+        assertFalse(retryButton.active);
+        assertEquals("Claimed — vault session closed", retryButton.getMessage().getString());
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a successful retry must clear the pending entry");
+        // Issue #83's close/reopen follow-up: a genuine reconcile failure
+        // must still land in exactly the pre-existing "needs a retry" state
+        // -- present in the failure map, absent from the in-flight set --
+        // never the new "claim in progress" state, since nothing is still
+        // running by the time finishClaim (and this whole retry) has
+        // returned. See PendingReconcileTracker.clearClaimInFlight's javadoc
+        // for the composition argument this pins.
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID),
+            "a finished run -- successful or failed -- must never be left reading as still in flight");
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #83's close/reopen follow-up: PendingReconcileTracker's new
+    // claim-in-flight marker, which is what closes the gap claimRunInFlight
+    // (a per-instance field) cannot: a full screen close/reopen hands the
+    // player a genuinely different CheckoutTab instance, whose own
+    // claimRunInFlight starts false, unaware that a claim dispatched by a
+    // DIFFERENT instance against the SAME session is still pending. See
+    // sdd/issue-83-close-reopen-fix-brief.md and this class's own
+    // aSecondClaimAttemptIsRefusedWhileTheFirstIsStillInItsConfirmationWindow
+    // above, which covers the already-closed same-instance case this new
+    // section deliberately does not repeat.
+    // ------------------------------------------------------------------
+
+    /**
+     * The close/reopen scenario itself, reproduced with two genuinely
+     * independent {@code CheckoutTab} instances (not the same instance
+     * rebuilt — that is
+     * {@link #aSecondClaimAttemptIsRefusedWhileTheFirstIsStillInItsConfirmationWindow}'s
+     * job, and it is left completely unchanged by this pass, still passing,
+     * still exercising only {@code claimRunInFlight}). Both instances are
+     * primed against the exact same fake vault session id ({@link
+     * #SESSION_ID}), exactly like a fresh {@code VaultScreen}/{@code
+     * CheckoutTab} pair constructed by a real close/reopen would resolve the
+     * same still-{@code Active} session the first instance's claim has not
+     * finished closing yet.
+     *
+     * <p>Uses {@link HoldingClaimDispatcher} for the first instance's claim,
+     * exactly like the same-instance test above, so this proves the second
+     * instance is refused <em>while the first is still genuinely
+     * unconfirmed</em> — a provable fact about the test's construction, not
+     * an assumption about timing.
+     */
+    @Test
+    void aFreshInstanceCannotStartAClaimWhileADifferentInstancesClaimIsStillPending() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button firstButton = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, firstButton);
+
+        assertEquals(1, holding.callCount, "the first (original) instance's claim must have dispatched");
+        assertEquals(0, reconcileRequests.size(), "reconcile must not run until the first instance's confirmation pass settles");
+
+        // A genuinely different CheckoutTab instance -- its own fields, its
+        // own claimRunInFlight starting false -- primed against the exact
+        // same session id, exactly what a full screen close/reopen hands the
+        // player while the original instance's claim is still pending.
+        ManualExecutor secondBackground = new ManualExecutor();
+        ManualExecutor secondRenderThread = new ManualExecutor();
+        CheckoutTab secondInstanceTab = new CheckoutTab(secondBackground, secondRenderThread);
+        primeActiveSessionDetail(secondInstanceTab, secondBackground, secondRenderThread);
+
+        Button secondButton = claimButtonForTests();
+        AtomicInteger secondDispatchCount = new AtomicInteger();
+        CheckoutTab.ClaimDispatcher secondDispatcher = (dispatches, onConfirmedDeltas) -> secondDispatchCount.incrementAndGet();
+
+        secondInstanceTab.dispatchClaim(items, enchantments, false, client, secondDispatcher, secondButton);
+
+        assertEquals(0, secondDispatchCount.get(),
+            "a different, independent instance must be refused before it ever dispatches a single give for the same session");
+        assertTrue(secondInstanceTab.statusMessage().contains("already in progress"), secondInstanceTab.statusMessage());
+        assertEquals(0, reconcileRequests.size(), "the refused second-instance attempt must not have reached reconcile either");
+
+        // The ORIGINAL instance's own claim must still complete normally,
+        // exactly once, once its confirmation finally settles -- proving the
+        // refusal above did not corrupt or double up the original run.
+        holding.release(confirmAll(holding.lastDispatches));
+
+        assertEquals(1, reconcileRequests.size(), "only the original instance's claim may ever reach reconcile");
+        assertTrue(reconcileRequests.getFirst().contains("row-1"));
+        assertEquals(1, holding.callCount, "the dispatcher backing the original instance's run must never be invoked twice");
+    }
+
+    /**
+     * Verified not a tautology: with the cross-instance {@code
+     * PendingReconcileTracker.INSTANCE.isClaimInFlight(sessionId)} check
+     * removed from {@code dispatchClaim}'s guard condition (leaving only
+     * {@code claimRunInFlight}, i.e. exactly this pass's starting point),
+     * this test fails at the {@code secondDispatchCount.get()} assertion —
+     * confirmed by hand before writing this comment: the second, independent
+     * instance's own {@code claimRunInFlight} is {@code false} (it has never
+     * dispatched anything), so nothing stops its {@code dispatchClaim} call
+     * from reaching the dispatcher, and {@code secondDispatchCount} reads
+     * {@code 1} instead of the required {@code 0}. This is the same rigor
+     * the sibling race-fix report and issue #83's own first pass applied to
+     * their own new "holding" tests.
+     */
+    @Test
+    void theInFlightMarkerClearsOnceTheOriginalClaimFinishesSoALaterClaimIsNotIncorrectlyBlocked() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        // An ordinary, non-holding claim: dispatchAndConfirm answers
+        // synchronously, so dispatchClaim runs start to finish -- including
+        // finishClaim's unconditional cleanup -- within this one call.
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertEquals(1, reconcileRequests.size(), "the first claim must have completed and reconciled");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID),
+            "finishClaim must clear the cross-instance in-flight marker once the run genuinely finishes, "
+                + "the same unconditional guarantee claimRunInFlight itself already has");
+
+        // A later claim, from a brand-new instance (the same close/reopen
+        // shape the test above proves gets refused WHILE the earlier run is
+        // still pending), must proceed normally now that the earlier run has
+        // genuinely finished -- the marker must not have been left stuck.
+        ManualExecutor laterBackground = new ManualExecutor();
+        ManualExecutor laterRenderThread = new ManualExecutor();
+        CheckoutTab laterTab = new CheckoutTab(laterBackground, laterRenderThread);
+        primeActiveSessionDetail(laterTab, laterBackground, laterRenderThread);
+
+        Button laterButton = claimButtonForTests();
+        AtomicInteger laterDispatchCount = new AtomicInteger();
+        CheckoutTab.ClaimDispatcher laterDispatcher = (dispatches, onConfirmedDeltas) -> {
+            laterDispatchCount.incrementAndGet();
+            onConfirmedDeltas.accept(confirmAll(dispatches));
+        };
+
+        laterTab.dispatchClaim(items, enchantments, false, client, laterDispatcher, laterButton);
+
+        assertEquals(1, laterDispatchCount.get(),
+            "a later claim, once the earlier one has genuinely finished, must not be incorrectly refused");
+        assertFalse(laterTab.statusMessage().contains("already in progress"), laterTab.statusMessage());
+        assertEquals(2, reconcileRequests.size(), "the later claim must have reached reconcile normally, not been refused");
     }
 
     // ------------------------------------------------------------------

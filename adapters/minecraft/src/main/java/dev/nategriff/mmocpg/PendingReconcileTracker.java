@@ -1,8 +1,10 @@
 package dev.nategriff.mmocpg;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Remembers which checkout sessions had their items successfully claimed
@@ -12,6 +14,47 @@ import java.util.Map;
  * screen close/reopen — can offer a retry of the reconcile instead of a
  * fresh, enabled Claim button that would resend every {@code /give} against
  * a session whose items the player already has. See issue #60.
+ *
+ * <h2>Also tracks a claim genuinely in flight (issue #83 close/reopen follow-up)</h2>
+ *
+ * <p>The failure-tracking above only starts to help once a reconcile has
+ * actually <em>failed</em>. It says nothing about the window <em>before</em>
+ * that — while a claim's {@code give}s have been sent and its confirmation
+ * read-back is still pending, the session is still {@code Active} and this
+ * tracker has no entry for it at all. {@code CheckoutTab.claimRunInFlight}
+ * closes that window for a rebuild of the <em>same</em> {@code CheckoutTab}
+ * instance (a tab switch away and back), but a full screen close/reopen
+ * constructs a genuinely new instance with its own fresh, {@code false}
+ * {@code claimRunInFlight} — unaware that a <em>different</em> instance's
+ * claim is still being confirmed against the same session id. Left
+ * unclosed, that fresh instance's Claim button would render enabled, and
+ * pressing it would dispatch a second, independent round of {@code /give}
+ * commands for the same session — real item duplication, not a bookkeeping
+ * artifact.
+ *
+ * <p>{@link #markClaimInFlight}/{@link #isClaimInFlight}/{@link
+ * #clearClaimInFlight} close this the same way the failure-tracking above
+ * already closes the analogous "reconcile failed" case: a small, static,
+ * session-id-keyed set that survives instance boundaries because it is
+ * reached through {@link #INSTANCE} rather than held as instance state.
+ * Kept in this class rather than a new one for the same reason the class
+ * javadoc above already gives — this is exactly the kind of small,
+ * in-memory, process-lifetime tracking this class already exists for, just
+ * one more fact about a session id instead of a second class with the same
+ * shape.
+ *
+ * <p>Deliberately a <em>separate</em> {@link Set} rather than folding "in
+ * flight" into the existing {@code pending} map's value (e.g. a richer
+ * per-session state object unifying both facts): {@link #recordFailure},
+ * {@link #pendingClaimedStates} and {@link #clear} are called from
+ * call sites (issue #60's original ones) that this follow-up must not
+ * disturb, and their existing signatures and return types already commit to
+ * "a {@code null} list means nothing failed" as the whole contract. Adding a
+ * new, independent map avoids touching any of that — {@code
+ * CheckoutTab.dispatchClaim}/{@code finishClaim}/{@code addClaimButton} gain
+ * three new, narrowly-scoped calls instead of the existing three methods
+ * gaining new meanings or a wider return type every existing caller would
+ * have to be re-checked against.
  *
  * <h2>Why a new class instead of extending {@code CheckoutSessionKeeper}</h2>
  *
@@ -36,15 +79,21 @@ import java.util.Map;
  * a full game relaunch as explicitly out of scope — a relaunch getting a
  * fresh view, and in the rare case the reconcile genuinely never landed,
  * re-attempting it once more from a clean slate, is accepted as simpler than
- * building cross-restart persistence for what this needs to cover.
+ * building cross-restart persistence for what this needs to cover. The same
+ * reasoning applies unchanged to {@link #markClaimInFlight}'s in-flight set:
+ * a relaunch clears it along with everything else, which only matters if a
+ * claim's confirmation was genuinely still pending at the exact moment of a
+ * game crash or force-quit — an already-accepted edge case, not a new one
+ * this follow-up needs to solve.
  *
  * <h2>Threading</h2>
  *
  * <p>Not synchronized. Every call site this mod has — {@code
- * CheckoutTab.claim}, the tab's own button-build path, and the retry
- * button's handler — runs on the render thread, the same "no second thread,
- * no edge to establish" reasoning the rest of the checkout flow's
- * render-thread-only state already relies on.
+ * CheckoutTab.claim}/{@code dispatchClaim}/{@code finishClaim}, the tab's
+ * own button-build path, and the retry button's handler — runs on the
+ * render thread, the same "no second thread, no edge to establish"
+ * reasoning the rest of the checkout flow's render-thread-only state
+ * already relies on.
  */
 public final class PendingReconcileTracker {
     /**
@@ -55,6 +104,14 @@ public final class PendingReconcileTracker {
     public static final PendingReconcileTracker INSTANCE = new PendingReconcileTracker();
 
     private final Map<String, List<VaultApiClient.LiveItemState>> pending = new HashMap<>();
+
+    /**
+     * Session ids with a claim genuinely in flight right now — see the class
+     * javadoc's "Also tracks a claim genuinely in flight" section. A
+     * separate {@link Set}, not folded into {@link #pending}: see that same
+     * section for why.
+     */
+    private final Set<String> claimInFlight = new HashSet<>();
 
     /**
      * Package-private: production code reaches this class through {@link
@@ -115,5 +172,68 @@ public final class PendingReconcileTracker {
             return;
         }
         pending.remove(sessionId);
+    }
+
+    /**
+     * Records that {@code sessionId} has a claim genuinely in flight —
+     * called by {@code CheckoutTab.dispatchClaim} at the exact same instant
+     * it sets its own, per-instance {@code claimRunInFlight}, before the
+     * first {@code /give} is sent. A {@code null} {@code sessionId} is a
+     * no-op, matching {@link #recordFailure}'s reasoning: there is no key to
+     * later query or clear it against.
+     *
+     * <p>Idempotent by construction ({@link Set#add}): the only way this
+     * could be called twice for the same id without a {@link
+     * #clearClaimInFlight} in between would be two independent {@code
+     * CheckoutTab} instances both getting past this point for the same
+     * session, which is exactly what this method exists to make
+     * unreachable — {@code dispatchClaim} checks {@link #isClaimInFlight}
+     * first and refuses before ever reaching this call.
+     */
+    public void markClaimInFlight(String sessionId) {
+        if (sessionId == null) {
+            return;
+        }
+        claimInFlight.add(sessionId);
+    }
+
+    /**
+     * Whether {@code sessionId} has a claim genuinely in flight right now —
+     * checked by {@code CheckoutTab.dispatchClaim} (before dispatching, so a
+     * second, independent instance cannot start a second round of {@code
+     * /give}s) and by {@code addClaimButton} (before deciding what button to
+     * build, so a fresh instance from a close/reopen offers a disabled,
+     * honestly-worded button instead of an enabled one). {@code false} for a
+     * {@code null} {@code sessionId} — never a valid key, so never "in
+     * flight" — matching {@link #pendingClaimedStates}' same null handling.
+     */
+    public boolean isClaimInFlight(String sessionId) {
+        return sessionId != null && claimInFlight.contains(sessionId);
+    }
+
+    /**
+     * Removes {@code sessionId} from the in-flight set — called by {@code
+     * CheckoutTab.finishClaim} unconditionally, at the same point {@code
+     * claimRunInFlight} itself is unconditionally cleared, regardless of
+     * whether the run's reconcile succeeded or failed. Composes correctly
+     * with {@link #recordFailure}/{@link #clear} by construction: {@code
+     * finishClaim} calls one of those <em>before</em> this method, so a run
+     * that failed its reconcile leaves {@code sessionId} present in {@link
+     * #pending} (read by {@link #pendingClaimedStates} as "needs a retry")
+     * and absent from {@link #claimInFlight} (read by {@link
+     * #isClaimInFlight} as "not in flight anymore") at the same time —
+     * exactly the "failed, here's what to retry" state {@link
+     * #recordFailure} already produces on its own, not a third, conflicting
+     * state. A run that succeeded leaves {@code sessionId} absent from both
+     * sets — nothing pending, nothing in flight, exactly {@link #clear}'s
+     * existing "nothing to see here" state. A no-op when {@code sessionId}
+     * was never marked (including a {@code null} id), matching {@link
+     * #clear}'s same no-op-is-safe reasoning.
+     */
+    public void clearClaimInFlight(String sessionId) {
+        if (sessionId == null) {
+            return;
+        }
+        claimInFlight.remove(sessionId);
     }
 }

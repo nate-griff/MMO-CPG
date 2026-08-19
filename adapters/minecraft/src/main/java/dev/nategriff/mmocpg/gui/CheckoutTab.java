@@ -18,9 +18,12 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -31,6 +34,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Starts a checkout from in-game and pulls its items back into the world.
@@ -243,6 +248,47 @@ import java.util.concurrent.Executor;
  * PendingReconcileTracker}'s own class javadoc for why this is a small,
  * dedicated, statically-reachable class rather than a retrofit of {@code
  * CheckoutSessionKeeper}.
+ *
+ * <h2>Why a full screen close/reopen mid-claim also needed {@link PendingReconcileTracker} (issue #83 follow-up)</h2>
+ *
+ * <p>{@link #claimRunInFlight} closes the same-instance version of this
+ * problem — a tab switch away and back while a claim's confirmation is still
+ * pending — but it is a plain, per-instance field. A full screen close/reopen
+ * (Escape, then {@code V} again) constructs a genuinely new {@code
+ * CheckoutTab} instance, per {@code VaultScreen}'s constructor building its
+ * tab list exactly once, with its own fresh {@code claimRunInFlight} starting
+ * {@code false}. The instance whose claim is still pending does not stop
+ * running just because the screen closed: its scheduled confirmation
+ * read-back runs on {@link #renderThreadExecutor}, a client-wide task queue
+ * in production, not scoped to any screen or tab instance. Left unclosed, the
+ * fresh instance's {@link #addClaimButton} would find the session still
+ * {@code Active} (the reconcile that would close it has not run yet) and no
+ * {@link PendingReconcileTracker} failure entry either (nothing has failed —
+ * a claim is simply still in progress), and would fall through to a fresh,
+ * enabled Claim button one click away from dispatching a second, independent
+ * round of {@code /give} commands for the same session.
+ *
+ * <p>{@link PendingReconcileTracker#markClaimInFlight}/{@link
+ * PendingReconcileTracker#isClaimInFlight}/{@link
+ * PendingReconcileTracker#clearClaimInFlight} close this the same way the
+ * paragraph above closes the reconcile-failure case: a static, session-id-
+ * keyed marker that survives the instance boundary a plain field cannot.
+ * {@link #dispatchClaim} marks it at the same instant it sets {@code
+ * claimRunInFlight}, before the first {@code /give} is sent, and also
+ * refuses to dispatch a second time when it is already set — closing the
+ * gap at the point the side effect actually happens, not only where a button
+ * is drawn, the same defense-in-depth {@link #claimRunInFlight}'s own check
+ * already applies to the same-instance case. {@link #addClaimButton} checks
+ * it too, alongside its existing {@link PendingReconcileTracker#pendingClaimedStates}
+ * check, and substitutes a disabled, honestly-worded button (see {@link
+ * #addClaimInFlightButton}) in place of either the ordinary Claim button or
+ * the "Retry closing session" one — nothing has failed yet, so offering a
+ * retry that could resend {@code /give} would be wrong. {@link #finishClaim}
+ * clears the marker unconditionally, at the same point it unconditionally
+ * clears {@code claimRunInFlight} — see {@link PendingReconcileTracker#clearClaimInFlight}'s
+ * own javadoc for why that composes correctly with the reconcile-failure
+ * tracking regardless of whether the run's reconcile ultimately succeeded or
+ * failed.
  *
  * <h2>Why {@link #build} no longer blocks the render thread (issue #46, second pass)</h2>
  *
@@ -475,8 +521,98 @@ public class CheckoutTab implements VaultTab {
      */
     private int buildGeneration;
 
+    /**
+     * Issue #83's in-flight guard. Set the instant {@link #dispatchClaim}
+     * dispatches its (now asynchronous) run and cleared, unconditionally,
+     * only once that run has genuinely finished — every {@code give} sent,
+     * the confirmation read-back settled, and {@link #closeSession} (plus
+     * {@link PendingReconcileTracker} bookkeeping) attempted. See {@link
+     * #dispatchClaim}'s javadoc for the full reasoning.
+     *
+     * <p><b>Deliberately not {@link #buildGeneration}, and not reset by
+     * {@link #build}/{@link #refreshSession}/{@link #applyOutcome} the way
+     * {@link #showingSelection}/{@link #sessionDetail}/etc. are.</b> Before
+     * issue #83, {@link #claim} was fully synchronous — the whole give-loop,
+     * the reconcile call, and the button's final state all ran to completion
+     * within one render-thread button-press callback, with no in-flight flag
+     * of any kind, because Minecraft's single-threaded input dispatch made a
+     * second click physically impossible until the call returned. Waiting on
+     * a read-back confirmation gives this method a real asynchronous gap for
+     * the first time, and that implicit safety disappears the instant it
+     * does — exactly the mechanism {@code sdd/issues-76-78-race-fix-report.md}
+     * documents for {@code ImportTab.importRunInFlight}: a rebuild (a tab
+     * switch away and back on this <em>same</em> {@code CheckoutTab}
+     * instance — {@code VaultScreen.switchTo} reuses the tab list built once
+     * in its constructor, per that class's own source) calls {@link #build}
+     * again, which calls {@link #refreshSession}, which — once its fetch
+     * lands — can call {@link #addClaimButton} again while the earlier
+     * claim's confirmation is still pending. The session is still {@code
+     * Active} at that point (the reconcile that would close it has not run
+     * yet), so a fresh, would-be-enabled Claim button is exactly what a
+     * rebuild produces unless this field stops it. If a rebuild reset this
+     * field the way the pre-fix {@code importRunInFlight} was reset by
+     * {@code layout()}, a second {@link #dispatchClaim} could start while
+     * the first is still waiting on its read-back, sending a second round of
+     * {@code give} commands for the same session items — real duplication,
+     * not merely stale UI. This field changes only at {@link
+     * #dispatchClaim}'s own check-and-set (the instant a run actually
+     * starts) and {@link #finishClaim}'s unconditional clear (the instant
+     * one actually ends), regardless of how many rebuilds happen in between.
+     *
+     * <p>Also deliberately <em>not</em> {@code static} — unlike {@code
+     * ShopTab.inventorySellInFlight}, which has to be shared across the two
+     * different call paths (bulk and row) that can race each other. A claim
+     * only ever starts from this one instance's own {@link #claim} entry
+     * point, so a per-instance field is enough to stop it racing itself, the
+     * same per-instance shape {@code ImportTab.importRunInFlight} uses for
+     * an analogous single-entry-point run.
+     *
+     * <p><b>A full screen close/reopen — which hands the player a genuinely
+     * <em>different</em> {@code CheckoutTab} instance, not just a rebuilt
+     * one — is out of THIS field's reach</b> (its fresh {@code
+     * claimRunInFlight} starts {@code false}, same as {@code
+     * ImportTab.importRunInFlight}'s own scope boundary), but is <em>not</em>
+     * left unguarded overall: {@link PendingReconcileTracker#isClaimInFlight}
+     * is the cross-instance counterpart that closes exactly that gap — see
+     * the class javadoc's "Why a full screen close/reopen mid-claim also
+     * needed PendingReconcileTracker" section, and {@link #dispatchClaim}'s
+     * javadoc, for the full reasoning. This field's own contract is
+     * unchanged by that follow-up: it still changes only at {@link
+     * #dispatchClaim}'s check-and-set and {@link #finishClaim}'s
+     * unconditional clear, and is still the only thing standing between two
+     * clicks on the exact same live widget.
+     */
+    private boolean claimRunInFlight;
+
+    /**
+     * How long to wait before the first read-back check {@link
+     * #confirmClaim} makes, and the base of the doubling backoff it applies
+     * between subsequent attempts — mirrors {@code
+     * InventoryScanner.CONFIRM_INITIAL_DELAY_MS}/{@code CONFIRM_MAX_ATTEMPTS}
+     * exactly (250ms, then 500ms, then 1000ms across {@link
+     * #CONFIRM_MAX_ATTEMPTS} of 3 attempts), just declared separately here:
+     * {@code InventoryScanner}'s constants are package-private to {@code
+     * dev.nategriff.mmocpg}, and this class lives in {@code
+     * dev.nategriff.mmocpg.gui} — see this class's own javadoc for why the
+     * confirmation logic itself is new, purpose-built code rather than a
+     * call into {@code InventoryScanner.confirmSlotState}.
+     */
+    private static final long CONFIRM_INITIAL_DELAY_MS = 250;
+
+    /** See {@link #CONFIRM_INITIAL_DELAY_MS}'s javadoc. */
+    private static final int CONFIRM_MAX_ATTEMPTS = 3;
+
     private final Executor fetchExecutor;
     private final Executor renderThreadExecutor;
+
+    /**
+     * The delay-scheduling capability {@link #confirmClaim} needs — production
+     * wires {@link InventoryScanner#PRODUCTION_DELAY_SCHEDULER}, a test passes
+     * a fake that runs (or holds) its queued checks on demand instead of
+     * waiting on the real clock. Same seam {@code ImportTab.confirmScheduler}
+     * takes for its own read-back confirmation.
+     */
+    private final InventoryScanner.DelayScheduler confirmScheduler;
 
     /** Stashed in {@link #build} because {@link #renderExtra} needs the font and dimensions. */
     private VaultScreen screen;
@@ -542,7 +678,7 @@ public class CheckoutTab implements VaultTab {
     private Button tierHelpButton;
 
     public CheckoutTab() {
-        this(BuildFetchExecutor.EXECUTOR, BuildFetchExecutor.RENDER_THREAD);
+        this(BuildFetchExecutor.EXECUTOR, BuildFetchExecutor.RENDER_THREAD, InventoryScanner.PRODUCTION_DELAY_SCHEDULER);
     }
 
     /**
@@ -550,11 +686,29 @@ public class CheckoutTab implements VaultTab {
      * executor is a background thread and the real render-thread executor
      * needs a running game, neither of which a unit test can step through.
      * Same testability concession {@code ShopTab}'s two-executor constructor
-     * takes, for the same reason.
+     * takes, for the same reason. Uses the real {@link
+     * InventoryScanner#PRODUCTION_DELAY_SCHEDULER} for {@link #confirmClaim}
+     * — fine for every test that does not itself exercise the claim
+     * confirmation path (the whole suite before issue #83); the tests that do
+     * use the three-argument constructor below instead.
      */
     CheckoutTab(Executor fetchExecutor, Executor renderThreadExecutor) {
+        this(fetchExecutor, renderThreadExecutor, InventoryScanner.PRODUCTION_DELAY_SCHEDULER);
+    }
+
+    /**
+     * Package-private seam for the subset of {@code CheckoutTabTest} that
+     * drives {@link #dispatchClaim} and needs to control the confirmation
+     * delay directly — a real {@link InventoryScanner.DelayScheduler} waits
+     * on the wall clock, which a unit test cannot step through, and the race
+     * test (issue #83's "a second claim attempt while the first is still
+     * pending must be refused") needs to hold a confirmation open rather than
+     * let it answer immediately.
+     */
+    CheckoutTab(Executor fetchExecutor, Executor renderThreadExecutor, InventoryScanner.DelayScheduler confirmScheduler) {
         this.fetchExecutor = fetchExecutor;
         this.renderThreadExecutor = renderThreadExecutor;
+        this.confirmScheduler = confirmScheduler;
     }
 
     @Override
@@ -884,29 +1038,59 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * Puts up whichever button matches this session's state: the ordinary
-     * Claim button, or — issue #60 — a "Retry closing session" button when
+     * Claim button; a "Retry closing session" button (issue #60) when
      * {@link PendingReconcileTracker} says this session's items were already
-     * given out and only the closing reconcile is still outstanding. Folding
-     * the check in here rather than at each call site means every caller
-     * (currently just {@link #applyOutcome}) gets the swap for free, and a
-     * freshly created session from {@link #onStartPressed} — whose id cannot
-     * possibly have a pending entry yet — pays only a single, harmless map
-     * lookup to confirm that.
+     * given out and only the closing reconcile is still outstanding; or a
+     * disabled, honestly-worded button (issue #83's close/reopen follow-up)
+     * when {@link PendingReconcileTracker} says a claim for this session is
+     * genuinely still in flight, possibly dispatched by a
+     * <em>different</em> {@code CheckoutTab} instance than this one (see
+     * {@link #claimRunInFlight}'s javadoc and the class javadoc's "close/
+     * reopen" section). The two {@link PendingReconcileTracker} checks are
+     * mutually exclusive by construction — {@link #finishClaim} clears the
+     * in-flight marker at the exact same point it either records a failure
+     * or clears any pending one, so a session is never both at once — but
+     * are ordered failure-first anyway since it is the more specific, more
+     * actionable state for the player. Folding both checks in here rather
+     * than at each call site means every caller (currently just {@link
+     * #applyOutcome}) gets the swap for free, and a freshly created session
+     * from {@link #onStartPressed} — whose id cannot possibly have either
+     * kind of entry yet — pays only two harmless map/set lookups to confirm
+     * that.
      */
     private void addClaimButton(VaultScreen screen) {
-        if (sessionDetail != null
-                && PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionDetail.id()) != null) {
+        String sessionId = sessionDetail != null ? sessionDetail.id() : null;
+        if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId) != null) {
             addRetryReconcileButton(screen);
             return;
         }
-        screen.addRenderableWidget(Button.builder(Component.literal("Claim"), this::claim)
+        if (PendingReconcileTracker.INSTANCE.isClaimInFlight(sessionId)) {
+            addClaimInFlightButton(screen);
+            return;
+        }
+        Button button = Button.builder(Component.literal("Claim"), this::claim)
             .bounds(
                 screen.width / 2 - BUTTON_WIDTH / 2,
                 screen.height / 2 + BUTTON_Y_OFFSET,
                 BUTTON_WIDTH,
                 BUTTON_HEIGHT
             )
-            .build());
+            .build();
+        // Issue #83: a rebuild while an earlier claim's confirmation is still
+        // pending (the session is still Active -- the reconcile that would
+        // close it has not run yet, so PendingReconcileTracker's failure map
+        // has no entry and neither branch above fires) must not hand the
+        // player a fresh, enabled Claim button. claimRunInFlight is what
+        // still says no for a rebuild of THIS instance even though this
+        // build has no other way to know a run is pending — see its own
+        // javadoc. Mirrors ImportTab.refreshSendButton's `!importRunInFlight`
+        // term for the same reason. The cross-instance case (a full screen
+        // close/reopen, a different instance's claimRunInFlight always false
+        // here) is what the isClaimInFlight branch above exists to catch
+        // instead — by the time control reaches this line, both guards have
+        // already had their say.
+        button.active = !claimRunInFlight;
+        screen.addRenderableWidget(button);
     }
 
     /**
@@ -923,6 +1107,39 @@ public class CheckoutTab implements VaultTab {
                 BUTTON_HEIGHT
             )
             .build());
+    }
+
+    /**
+     * Issue #83's close/reopen follow-up: what a fresh {@code CheckoutTab}
+     * instance offers in place of the ordinary Claim button when {@link
+     * PendingReconcileTracker#isClaimInFlight} says a claim for this session
+     * is genuinely still being confirmed by a <em>different</em> instance.
+     * Deliberately not wired to {@link #claim} or {@link #retryReconcile} at
+     * all — {@code active = false} makes it inert either way (see {@code
+     * AbstractWidget.mouseClicked}'s early return, already relied on
+     * elsewhere in this class for ineligible checkboxes), but leaving its
+     * {@code onPress} a plain no-op keeps that inert-ness true by
+     * construction rather than by an active state some future change could
+     * accidentally flip. {@link #statusMessage} is overwritten here with the
+     * honest explanation — {@link #applyOutcome} already set it to the
+     * generic "Active session with N item(s)." a moment before calling this
+     * method (see {@link #applyOutcome}'s own ordering), and that generic
+     * line would otherwise leave the player looking at a dead button with no
+     * indication it is temporary rather than stuck.
+     */
+    private void addClaimInFlightButton(VaultScreen screen) {
+        statusMessage = "A claim for this session is already in progress — please wait a moment and try "
+            + "reopening this screen.";
+        Button button = Button.builder(Component.literal("Claim in progress..."), b -> { })
+            .bounds(
+                screen.width / 2 - BUTTON_WIDTH / 2,
+                screen.height / 2 + BUTTON_Y_OFFSET,
+                BUTTON_WIDTH,
+                BUTTON_HEIGHT
+            )
+            .build();
+        button.active = false;
+        screen.addRenderableWidget(button);
     }
 
     // ==================================================================
@@ -1573,55 +1790,388 @@ public class CheckoutTab implements VaultTab {
         // command in this batch.
         Registry<Enchantment> enchantmentRegistry = player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
 
-        int sent = 0;
-        List<VaultApiClient.LiveItemState> claimedStates = new ArrayList<>();
+        dispatchClaim(items, enchantmentRegistry, screen.linkManager().useNamespacedCommands(),
+            screen.client(), productionClaimDispatcher(player), button);
+    }
+
+    /**
+     * One claimed session item's {@code give} command, bundled with the
+     * matching data {@link #finishClaim} needs to decide whether it actually
+     * landed. {@code spec} and {@code count} are computed alongside {@code
+     * command} — from the exact same resolved item and the exact same {@link
+     * #giveCount} — rather than re-derived later, so there is only ever one
+     * place that decides "what does this row's give actually put in the
+     * world."
+     */
+    record GiveDispatch(VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count) {}
+
+    /**
+     * A claimed item's full, physical specification — native id plus the
+     * exact absolute damage taken and the exact enchantment levels — used to
+     * confirm a {@code give} landed. See {@link #dispatchClaim}'s javadoc,
+     * "The matching/correlation strategy," for the full reasoning behind
+     * matching on this rather than native id alone.
+     *
+     * <p>{@code expectedDamage} is always {@code 0} for a non-damageable item
+     * (durability never applies) and, for a damageable item, is the same
+     * "damage taken" integer {@link #damageOverride} computes — {@code 0}
+     * when the session carried no {@code durabilityFraction} at all, since
+     * that is exactly what an omitted {@code minecraft:damage} override
+     * leaves a freshly-given stack holding. Not a separate {@code damageable}
+     * flag plus a nullable amount: whether an item is damageable is entirely
+     * a property of {@code nativeItemId} (every stack of the same item id
+     * agrees), so it can never by itself distinguish two specs that already
+     * differ, or fail to distinguish two that are genuinely the same.
+     *
+     * <p>{@code enchantmentLevels} is a plain {@code id -> level} map, not a
+     * formatted SNBT string: two maps compare equal regardless of iteration
+     * order, which a live {@link ItemStack}'s {@link ItemEnchantments} makes
+     * no promise about, while a formatted string built from the vault's own
+     * (arbitrary) tag order could accidentally disagree with a formatted
+     * string built from the live stack's own (unrelated) internal order even
+     * when the two specs are the same set of enchantments — a false
+     * negative. Record equality on a {@code Map} field is exactly {@link
+     * Map#equals}, which is defined to be order-independent, so this record
+     * is safe to use as a {@code HashMap} key without that risk.
+     */
+    record ItemSpec(String nativeItemId, int expectedDamage, Map<String, Integer> enchantmentLevels) {}
+
+    /**
+     * Confirms a claim's {@code give} commands actually landed, abstracted
+     * behind one seam so {@code CheckoutTabTest} can drive {@link
+     * #dispatchClaim} without a live {@link LocalPlayer} — the same shape
+     * {@code ImportTab.ConfirmingRemover} takes for a single slot's removal,
+     * except this bundles <em>every</em> row's {@code give} plus one
+     * aggregate confirmation pass behind a single call, since confirming a
+     * {@code give} landed is inherently an inventory-wide question (see
+     * {@link #dispatchClaim}'s javadoc) rather than a per-row one.
+     *
+     * <p>{@link #productionClaimDispatcher} is the one production
+     * implementation: it snapshots the inventory, sends every {@code
+     * dispatches} command, saves the world, and schedules {@link
+     * #confirmClaim}. A test's fake can instead record what it was asked to
+     * send and answer {@code onConfirmedDeltas} synchronously (the ordinary
+     * case) or hold it open (the race case) — see {@code
+     * CheckoutTabTest}'s {@code HoldingClaimDispatcher}.
+     */
+    interface ClaimDispatcher {
+        /**
+         * @param onConfirmedDeltas reports, per unique {@link ItemSpec} among
+         *                          {@code dispatches}, how many units of that
+         *                          spec are confirmed to have actually landed
+         *                          in the inventory since the gives were
+         *                          sent — always in {@code [0, expected
+         *                          total for that spec]}, never more (a
+         *                          production implementation clamps; see
+         *                          {@link #confirmClaim}). Called exactly
+         *                          once per {@link #dispatchAndConfirm} call.
+         */
+        void dispatchAndConfirm(List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas);
+    }
+
+    /**
+     * Issue #83's testable core of {@link #claim}: builds one {@link
+     * GiveDispatch} per resolvable session item, hands the whole batch to
+     * {@code dispatcher}, and — once it reports back which specs actually
+     * landed — finishes the claim via {@link #finishClaim}. Package-private,
+     * taking {@code client}/{@code dispatcher} explicitly rather than
+     * reading them off {@link #screen}, so {@code CheckoutTabTest} can drive
+     * it against a fake vault and a fake dispatcher — same seam {@link
+     * #startCheckout} already takes {@code client} for.
+     *
+     * <h2>Why {@code claim} needed a real in-flight guard for the first time</h2>
+     *
+     * <p>See {@link #claimRunInFlight}'s own javadoc for the full race
+     * reasoning. This method is where that guard is actually checked and
+     * set: {@code claimRunInFlight} is checked and, if clear, set to {@code
+     * true} — together with disabling {@code button} — as the very first
+     * thing this method does, <em>before</em> a single {@code give} is built
+     * or sent, exactly matching the brief's "before dispatch starts, not
+     * after" requirement. A second call while a run is still pending is
+     * refused outright: nothing is sent, nothing about the pending run is
+     * touched, and {@code button} (which, being a fresh widget from a
+     * rebuild — see {@link #addClaimButton} — is a different instance than
+     * the one the pending run is holding) is left exactly as {@link
+     * #addClaimButton} built it, mirroring {@code ShopTab}'s own "the button
+     * that lost the race is untouched" convention for an analogous refusal.
+     *
+     * <h2>Why a full screen close/reopen needed a second, cross-instance guard (issue #83 follow-up)</h2>
+     *
+     * <p>{@code claimRunInFlight} alone only stops a second call on <em>this
+     * instance</em>. A full screen close/reopen hands the player a genuinely
+     * different {@code CheckoutTab} instance whose {@code claimRunInFlight}
+     * starts {@code false} — see the class javadoc's "close/reopen" section.
+     * This method also checks {@link PendingReconcileTracker#isClaimInFlight},
+     * keyed by this session's id (captured once, at the top of this method,
+     * into {@code sessionId} — not re-read later, so a rebuild that nulls out
+     * {@link #sessionDetail} mid-run — see {@link #discard} — cannot make the
+     * eventual {@link #finishClaim} clear the wrong session's marker or none
+     * at all), alongside {@code claimRunInFlight}, and marks it via {@link
+     * PendingReconcileTracker#markClaimInFlight} at the exact same instant
+     * {@code claimRunInFlight} itself is set — before a single {@code give}
+     * is built, so the marker exists for the entire window a fresh instance
+     * could otherwise race into. This is exactly the same "not reachable via
+     * a click, here as enforcement anyway" defense-in-depth {@code
+     * claimRunInFlight}'s own check already applies to the same-instance
+     * case: {@link #addClaimButton} never offers an enabled button while
+     * either guard is set, but this method's own check is what makes that an
+     * enforced invariant rather than a hope, for a fresh instance exactly as
+     * much as for this one. A {@code null} {@code sessionId} (unreachable in
+     * production — see {@link #claim}, which never reaches this method with
+     * an empty {@code items} list, and {@code sessionDetail} is what {@code
+     * items} is derived from) degrades this check to a no-op, leaving {@code
+     * claimRunInFlight} as the sole guard, exactly today's behavior.
+     *
+     * <h2>The matching/correlation strategy</h2>
+     *
+     * <p>{@code /give} does not target a slot — Minecraft decides where the
+     * item lands (an existing compatible stack, or any empty slot, or the
+     * ground if none fit) — so confirming "did my claimed item arrive" is an
+     * inventory-<em>wide</em> question, not a single-slot read-back the way
+     * {@code InventoryScanner.confirmSlotState} answers for Import/Sell's
+     * removals. Two claimed rows can also share a native item id while being
+     * physically distinct (different durability or enchantments) — matching
+     * on native id alone could confirm the wrong row, or double-confirm a
+     * row that never landed because a <em>different</em>, coincidentally
+     * similar item did.
+     *
+     * <p>The fix: group the batch's {@link GiveDispatch}es by {@link
+     * ItemSpec} — native id plus exact absolute damage taken plus exact
+     * enchantment levels, the same full specification {@link
+     * #buildGiveCommand} already builds into the command's bracketed
+     * component overrides — rather than by native id. Before any {@code
+     * give} is sent, {@link #productionClaimDispatcher} snapshots the
+     * player's current inventory, once, as a count per {@link ItemSpec}
+     * (the <em>baseline</em>) — this is what lets the read-back tell "a
+     * claimed item arrived" apart from "the player already had one just like
+     * it," which a raw post-give count could not. After the read-back delay,
+     * the same per-spec count is taken again and the (baseline-subtracted,
+     * floored at zero) <em>delta</em> is compared against each spec's
+     * expected total — the sum of {@link #giveCount} across every dispatch
+     * that resolved to that spec.
+     *
+     * <p>Two rows that resolve to the <em>same</em> {@link ItemSpec} really
+     * are fungible — once given, nothing distinguishes "row A's copy" from
+     * "row B's copy" in the inventory — so this deliberately does not try
+     * to. It is the spec's cumulative expected total that is compared
+     * against the spec's cumulative confirmed delta; {@link #finishClaim}
+     * then walks that spec's dispatches in the order they were sent and
+     * greedily allocates the confirmed delta to them one at a time (a row is
+     * confirmed only if the <em>remaining</em> delta at its turn covers its
+     * own {@link #giveCount} in full — never a fraction of a row, matching
+     * {@code claimedStates}' existing all-or-nothing-per-row shape, which
+     * has always reported {@code quantity: 0} — fully consumed — never a
+     * partial remainder). Two rows that share a native id but differ in
+     * durability or enchantments resolve to two <em>different</em> {@link
+     * ItemSpec}s and are never pooled together — each is confirmed strictly
+     * against its own spec's own delta, so a full inventory dropping one
+     * enchanted sword on the ground can never be masked by (or mistakenly
+     * blamed on) a different enchanted sword's copy successfully landing.
+     *
+     * <p>A spec's delta is clamped to at most that spec's own expected total
+     * (see {@link #confirmClaim}) — without the clamp, a player picking up
+     * an unrelated matching item during the confirmation window (or, in a
+     * test, a fake reporting a generous delta) could inflate a spec's count
+     * past what was actually claimed and report more rows Consumed than
+     * were ever sent.
+     */
+    void dispatchClaim(
+        List<VaultApiClient.SessionItem> items,
+        Registry<Enchantment> enchantmentRegistry,
+        boolean useNamespacedCommands,
+        VaultApiClient client,
+        ClaimDispatcher dispatcher,
+        Button button
+    ) {
+        // Captured once, here, rather than re-read from sessionDetail later
+        // (e.g. inside finishClaim) — see this method's javadoc for why a
+        // stable snapshot matters even though sessionDetail is not expected
+        // to change mid-run in the ordinary case.
+        String sessionId = sessionDetail != null ? sessionDetail.id() : null;
+        if (claimRunInFlight || PendingReconcileTracker.INSTANCE.isClaimInFlight(sessionId)) {
+            // claimRunInFlight: not reachable via a click on THIS button —
+            // addClaimButton builds it inactive whenever claimRunInFlight is
+            // already true. isClaimInFlight(sessionId): not reachable via a
+            // click on a FRESH instance's button either — addClaimButton
+            // substitutes the disabled addClaimInFlightButton instead of an
+            // enabled Claim button whenever the tracker already holds this
+            // session's marker. But a rebuild's fresh button (same instance)
+            // or a fresh instance's own button (close/reopen) both race the
+            // check that disables/substitutes them against this run's own
+            // completion, so this is enforcement of the invariant, not
+            // merely a hope about it, mirroring ImportTab.importSelected's
+            // identical guard.
+            statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
+            return;
+        }
+        claimRunInFlight = true;
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
+        button.active = false;
+        button.setMessage(Component.literal("Claiming..."));
+
+        List<GiveDispatch> dispatches = new ArrayList<>();
+        int skipped = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
-            String command = buildGiveCommand(sessionItem, enchantmentRegistry, screen.linkManager().useNamespacedCommands());
+            String command = buildGiveCommand(sessionItem, enchantmentRegistry, useNamespacedCommands);
             if (command == null) {
+                skipped++;
                 continue;
             }
-            player.connection.sendCommand(command);
-            sent++;
+            dispatches.add(new GiveDispatch(
+                sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item())));
+        }
+
+        int totalItems = items.size();
+        int skippedFinal = skipped;
+        dispatcher.dispatchAndConfirm(dispatches, confirmedDeltas ->
+            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, client, button, sessionId));
+    }
+
+    /**
+     * The one production {@link ClaimDispatcher}: sends every dispatch's
+     * command through the live {@code player}, saves the world, and schedules
+     * {@link #confirmClaim}. Built fresh per {@link #claim} call (closes over
+     * {@code player}) rather than held as a field, the same "no state to
+     * leak between calls" reasoning a plain lambda already gets elsewhere in
+     * this class.
+     */
+    private ClaimDispatcher productionClaimDispatcher(LocalPlayer player) {
+        return (dispatches, onConfirmedDeltas) -> {
+            // The baseline snapshot -- taken before a single give is sent --
+            // is what lets the eventual read-back tell "a claimed item
+            // arrived" apart from "the player already had one just like it."
+            Map<ItemSpec, Long> baseline = countBySpec(player.getInventory());
+            for (GiveDispatch dispatch : dispatches) {
+                player.connection.sendCommand(dispatch.command());
+            }
+            // Forces the world to disk before the vault is ever told anything
+            // is Consumed — see requestWorldSave's javadoc for why this
+            // specific ordering, and for the honest limits of what it does
+            // and doesn't fix. Unchanged in spirit from the pre-#83 claim():
+            // still runs immediately after every give is sent and before the
+            // vault hears anything, just now also before the (new)
+            // confirmation wait rather than immediately before closeSession —
+            // harmless, since nothing between here and closeSession touches
+            // disk.
+            if (!dispatches.isEmpty()) {
+                requestWorldSave();
+            }
+            Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
+            confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
+                confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+        };
+    }
+
+    /**
+     * Finishes a claim once {@link ClaimDispatcher#dispatchAndConfirm} has
+     * reported which specs actually landed: allocates the confirmed delta to
+     * individual dispatches (see {@link #dispatchClaim}'s "matching/
+     * correlation strategy" section), builds {@code claimedStates} from
+     * confirmed dispatches only, closes the session, updates {@link
+     * PendingReconcileTracker}, and — last, unconditionally — clears both
+     * {@link #claimRunInFlight} and {@link
+     * PendingReconcileTracker#clearClaimInFlight}. This is the only place
+     * that clears either: whatever happened above, the whole operation this
+     * run represents (every give sent, the confirmation settled, {@link
+     * #closeSession} attempted) has genuinely finished by the time this
+     * method returns, which is exactly what both guards' contracts require.
+     *
+     * <p>{@code sessionId} is the value {@link #dispatchClaim} captured at
+     * the top of its own run — <em>not</em> re-read from {@link
+     * #sessionDetail} here — so the exact marker this run set gets cleared
+     * even if {@link #sessionDetail} has since changed or gone {@code null}
+     * on this instance (e.g. {@link #discard}, from a tab switch away to a
+     * different tab entirely, while this run was still pending). This is
+     * deliberately independent of the pre-existing {@code sessionDetail.id()}
+     * reads a few lines below, which govern {@link PendingReconcileTracker}'s
+     * separate failure-tracking and are unchanged by this follow-up — see
+     * {@link PendingReconcileTracker#clearClaimInFlight}'s own javadoc for
+     * why clearing the in-flight marker with a possibly-different-in-theory
+     * id from the failure bookkeeping still composes correctly in every
+     * real case: the two only diverge if {@code sessionDetail} changed
+     * mid-run, and even then the in-flight marker is cleared for the
+     * session the {@code give}s were actually sent against, which is the
+     * one that matters.
+     */
+    private void finishClaim(
+        List<GiveDispatch> dispatches,
+        Map<ItemSpec, Long> confirmedDeltas,
+        int totalItems,
+        int skipped,
+        VaultApiClient client,
+        Button button,
+        String sessionId
+    ) {
+        // Greedy, send-order allocation within each spec: a dispatch is
+        // confirmed only if the spec's still-remaining confirmed delta
+        // covers its own giveCount in full, in which case that much is
+        // deducted before moving to the next dispatch (of any spec). Two
+        // rows sharing a spec are interchangeable, so which one "gets" a
+        // partial shortfall is arbitrary — send order is simply a
+        // deterministic, easy-to-reason-about choice, not a meaningful one.
+        Map<ItemSpec, Long> remaining = new HashMap<>(confirmedDeltas);
+        List<VaultApiClient.LiveItemState> claimedStates = new ArrayList<>();
+        int confirmedCount = 0;
+        for (GiveDispatch dispatch : dispatches) {
+            long remainingForSpec = remaining.getOrDefault(dispatch.spec(), 0L);
+            if (remainingForSpec < dispatch.count()) {
+                // Not confirmed -- left out of claimedStates entirely, so the
+                // vault's Reconcile handler returns this row to Stored rather
+                // than marking it Consumed. remainingForSpec is left as-is: a
+                // later dispatch in the same spec with a smaller count may
+                // still fit even though this one didn't.
+                continue;
+            }
+            remaining.put(dispatch.spec(), remainingForSpec - dispatch.count());
+            confirmedCount++;
             // The reported state is keyed by the *canonical* item id, not the
             // native one. A row with no canonical id cannot be reported at all,
             // so it is simply left out and the vault returns it to Stored — the
             // only available outcome, and unreachable in practice since the Go
             // handler always writes an id.
+            VaultApiClient.SessionItem sessionItem = dispatch.sessionItem();
             if (sessionItem.item() != null && sessionItem.item().id() != null) {
                 claimedStates.add(new VaultApiClient.LiveItemState(sessionItem.item().id(), null, 0L));
             }
         }
 
-        int skipped = items.size() - sent;
+        int sent = dispatches.size();
+        int notConfirmed = sent - confirmedCount;
         StringBuilder status = new StringBuilder()
             .append("Sent claim command for ").append(sent)
-            .append(" of ").append(items.size()).append(" item(s) — check your inventory.");
+            .append(" of ").append(totalItems).append(" item(s) — ")
+            .append(confirmedCount).append(" confirmed in your inventory.");
+        if (notConfirmed > 0) {
+            // Distinct from the "skipped" wording below on purpose (issue #83):
+            // a skip never sent anything, while this is a give that was sent
+            // but never showed up — a full inventory (the give drops a real,
+            // magnetized ItemEntity on the ground instead — see
+            // sdd/command-confirmation-research.md section 2) or a permission
+            // gap that changed mid-command are the two live examples, and the
+            // player deserves to know this is not the same as "unknown item."
+            status.append(' ').append(notConfirmed)
+                .append(" sent but could not be confirmed in your inventory (full inventory, or a permission "
+                    + "change?) and were not marked as claimed — check the ground near you.");
+        }
         if (skipped > 0) {
             // Silent skips would look like the vault lost the item, so name them.
             status.append(' ').append(skipped)
                 .append(" skipped (unknown item id — this game may not have that item).");
         }
 
-        // Forces the world to disk before the vault is told these items are
-        // Consumed — see requestWorldSave's javadoc for why this specific
-        // ordering, and for the honest limits of what it does and doesn't fix.
-        if (sent > 0) {
-            requestWorldSave();
-        }
-
         // Always attempt to close the session, even when sent == 0 (every item was
-        // skipped): an all-skipped claim still leaves the session Active with the
-        // same sweeper-Locks-everything exposure as a normal claim would, and an
-        // empty claimedStates list is not a no-op here — the vault's Reconcile
-        // handler treats "reported nothing" as "return everything in the session
-        // to Stored, then close it," which is exactly the right outcome when
-        // nothing was actually given to the player.
-        boolean closed = closeSession(claimedStates, status);
+        // skipped, or every send failed to confirm): an all-skipped/all-unconfirmed
+        // claim still leaves the session Active with the same sweeper-Locks-everything
+        // exposure as a normal claim would, and an empty claimedStates list is not a
+        // no-op here — the vault's Reconcile handler treats "reported nothing" as
+        // "return everything in the session to Stored, then close it," which is
+        // exactly the right outcome when nothing was actually confirmed for the player.
+        boolean closed = closeSession(client, claimedStates, status);
         // Issue #60: a reconcile that fails here leaves the session Active with
-        // the player already holding sent items — a rebuild (tab switch, or a
+        // the player already holding confirmed items — a rebuild (tab switch, or a
         // full screen close/reopen) must not offer a fresh, enabled Claim button
         // that would resend every /give above. Recorded only when sent > 0: if
-        // nothing was actually given, there is nothing a re-claim could
+        // nothing was actually sent, there is nothing a re-claim could
         // duplicate, so there is nothing worth tracking. See
         // PendingReconcileTracker's class javadoc for the full design.
         //
@@ -1640,6 +2190,233 @@ public class CheckoutTab implements VaultTab {
         button.active = false;
         button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
         statusMessage = status.toString();
+        // Must clear regardless of everything above: this run — every give
+        // sent, the confirmation settled, closeSession attempted — has
+        // genuinely finished. See claimRunInFlight's own javadoc.
+        claimRunInFlight = false;
+        // Issue #83 close/reopen follow-up: the cross-instance counterpart,
+        // cleared unconditionally at the same point and for the same reason.
+        // Runs after the recordFailure/clear pair above, not before, so a
+        // failed reconcile leaves sessionId present in the failure map and
+        // (as of this line) absent from the in-flight set at the same time —
+        // read together by addClaimButton as "failed, offer a retry," never
+        // as "still in flight." See PendingReconcileTracker.clearClaimInFlight's
+        // own javadoc for the full composition argument.
+        PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
+    }
+
+    /**
+     * Issue #83's aggregate read-back confirmation: repeatedly re-snapshots
+     * the inventory (via {@code currentCounts}) until every spec in {@code
+     * expectedTotals} has a confirmed delta covering its own total, or
+     * {@link #CONFIRM_MAX_ATTEMPTS} is exhausted, and reports the (per-spec,
+     * clamped) outcome to {@code onResult} exactly once. Mirrors {@code
+     * InventoryScanner.confirmSlotState}'s retry/backoff/marshalling shape
+     * exactly (a doubling delay, {@code delayScheduler.schedule} rather than
+     * inline recursion so the stack unwinds between attempts, {@code
+     * onResult} always invoked from inside {@code renderThreadExecutor}) —
+     * but the predicate is new, purpose-built logic: {@code
+     * confirmSlotState}'s predicates check one slot against one expected
+     * post-state, which is not the right shape for "did any of several
+     * possible slots, in aggregate, receive enough of several different
+     * items" (see {@link #dispatchClaim}'s "matching/correlation strategy"
+     * section).
+     */
+    private static void confirmClaim(
+        Supplier<Map<ItemSpec, Long>> currentCounts,
+        Map<ItemSpec, Long> baseline,
+        Map<ItemSpec, Long> expectedTotals,
+        InventoryScanner.DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        Consumer<Map<ItemSpec, Long>> onResult
+    ) {
+        confirmClaim(currentCounts, baseline, expectedTotals, delayScheduler, renderThreadExecutor,
+            CONFIRM_INITIAL_DELAY_MS, CONFIRM_MAX_ATTEMPTS, onResult);
+    }
+
+    private static void confirmClaim(
+        Supplier<Map<ItemSpec, Long>> currentCounts,
+        Map<ItemSpec, Long> baseline,
+        Map<ItemSpec, Long> expectedTotals,
+        InventoryScanner.DelayScheduler delayScheduler,
+        Executor renderThreadExecutor,
+        long delayMs,
+        int attemptsRemaining,
+        Consumer<Map<ItemSpec, Long>> onResult
+    ) {
+        delayScheduler.schedule(() -> renderThreadExecutor.execute(() -> {
+            Map<ItemSpec, Long> deltas = clampedDeltas(currentCounts.get(), baseline, expectedTotals);
+            if (attemptsRemaining <= 1 || fullyConfirmed(deltas, expectedTotals)) {
+                onResult.accept(deltas);
+            } else {
+                confirmClaim(currentCounts, baseline, expectedTotals, delayScheduler, renderThreadExecutor,
+                    delayMs * 2, attemptsRemaining - 1, onResult);
+            }
+        }), delayMs);
+    }
+
+    /**
+     * Per spec in {@code expectedTotals}: how much {@code current}'s count
+     * has grown over {@code baseline}'s, floored at zero (a player who
+     * dropped or used a matching item during the confirmation window must
+     * never read as a <em>negative</em> confirmation) and capped at that
+     * spec's own expected total (see {@link #dispatchClaim}'s javadoc for
+     * why an inflated delta must never be allowed to over-report).
+     */
+    private static Map<ItemSpec, Long> clampedDeltas(
+        Map<ItemSpec, Long> current, Map<ItemSpec, Long> baseline, Map<ItemSpec, Long> expectedTotals
+    ) {
+        Map<ItemSpec, Long> deltas = new HashMap<>();
+        for (Map.Entry<ItemSpec, Long> entry : expectedTotals.entrySet()) {
+            long before = baseline.getOrDefault(entry.getKey(), 0L);
+            long after = current.getOrDefault(entry.getKey(), 0L);
+            long delta = Math.max(0L, after - before);
+            deltas.put(entry.getKey(), Math.min(delta, entry.getValue()));
+        }
+        return deltas;
+    }
+
+    /** Whether every spec in {@code expectedTotals} has a fully-covering confirmed delta. */
+    private static boolean fullyConfirmed(Map<ItemSpec, Long> deltas, Map<ItemSpec, Long> expectedTotals) {
+        for (Map.Entry<ItemSpec, Long> entry : expectedTotals.entrySet()) {
+            if (deltas.getOrDefault(entry.getKey(), 0L) < entry.getValue()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * {@link ItemSpec} for one claimed session item — the target this
+     * item's confirmation is matched against. Resolves the item and computes
+     * the absolute damage taken the same way {@link #buildGiveCommand} does
+     * (via {@link #damageOverride}'s own logic), and the enchantment levels
+     * the same way {@link #enchantmentsOverride} does, but returns
+     * structured, order-independent data instead of the SNBT-formatted
+     * strings those two build — see {@link ItemSpec}'s own javadoc for why a
+     * formatted string is the wrong shape for this comparison. A deliberate
+     * sibling of {@link #buildGiveCommand}'s item resolution rather than a
+     * call into it, the same "different purpose, same underlying facts"
+     * relationship {@code InventoryScanner.itemArgument} already has with
+     * this class's own item-argument construction — see that method's
+     * javadoc.
+     *
+     * <p>Only ever called for a {@code sessionItem} {@link #buildGiveCommand}
+     * has already resolved successfully for (see {@link #dispatchClaim}'s
+     * loop), so the defensive fallbacks below are unreachable in practice —
+     * cheap insurance against future divergence, not a path this class's own
+     * tests need to hit.
+     */
+    private static ItemSpec specOf(VaultApiClient.SessionItem sessionItem, Registry<Enchantment> enchantmentRegistry) {
+        Identifier itemId = Identifier.tryParse(sessionItem.nativeItemId());
+        Optional<Holder.Reference<Item>> itemHolder = itemId == null ? Optional.empty() : BuiltInRegistries.ITEM.get(itemId);
+        if (itemHolder.isEmpty()) {
+            return new ItemSpec(sessionItem.nativeItemId(), 0, Map.of());
+        }
+        ItemStack referenceStack = new ItemStack(itemHolder.get(), 1);
+
+        int expectedDamage = 0;
+        Double durabilityFraction = sessionItem.durabilityFraction();
+        if (durabilityFraction != null && referenceStack.isDamageableItem()) {
+            int maxDamage = referenceStack.getMaxDamage();
+            if (maxDamage > 0) {
+                double fraction = Math.max(0.0, Math.min(1.0, durabilityFraction));
+                int damage = maxDamage - (int) Math.round(fraction * maxDamage);
+                expectedDamage = Math.max(0, Math.min(maxDamage, damage));
+            }
+        }
+        return new ItemSpec(sessionItem.nativeItemId(), expectedDamage,
+            expectedEnchantments(sessionItem.item(), enchantmentRegistry));
+    }
+
+    /**
+     * The {@code id -> level} map {@link #specOf} needs, parsed from {@code
+     * item.tags()} with exactly {@link #enchantmentsOverride}'s drop rules
+     * (malformed tag, unresolvable id, out-of-range level) so an entry ends
+     * up in this map if and only if it would have ended up in the actual
+     * {@code give} command's {@code minecraft:enchantments} override —
+     * anything else would make this spec claim to expect an enchantment the
+     * command never actually carried, or vice versa.
+     */
+    private static Map<String, Integer> expectedEnchantments(
+        VaultApiClient.CanonicalItem item, Registry<Enchantment> enchantmentRegistry
+    ) {
+        Map<String, Integer> levels = new HashMap<>();
+        if (item == null || item.tags() == null) {
+            return levels;
+        }
+        for (String tag : item.tags()) {
+            if (tag == null || !tag.startsWith(ItemDisplay.ENCHANT_TAG_PREFIX)) {
+                continue;
+            }
+            String[] parts = tag.split(":");
+            if (parts.length != ItemDisplay.ENCHANT_TAG_PARTS || parts[1].isEmpty()) {
+                continue;
+            }
+            int level;
+            try {
+                level = Integer.parseInt(parts[2]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            if (level < ItemDisplay.MIN_ENCHANT_LEVEL || level > ItemDisplay.MAX_ENCHANT_LEVEL) {
+                continue;
+            }
+            Identifier enchantmentId = Identifier.tryParse("minecraft:" + parts[1]);
+            if (enchantmentId == null || enchantmentRegistry.get(enchantmentId).isEmpty()) {
+                continue;
+            }
+            levels.put(enchantmentId.toString(), level);
+        }
+        return levels;
+    }
+
+    /**
+     * {@link ItemSpec} for a live inventory stack — the counterpart {@link
+     * #countBySpec} matches read-back state against the specs {@link
+     * #specOf} built from the session. Reads the stack's actual damage taken
+     * ({@code 0} for a non-damageable item, matching {@link ItemSpec}'s own
+     * javadoc) and actual enchantments via {@link EnchantmentHelper}, the
+     * same call {@code InventoryScanner.toImportItem} already reads a live
+     * stack's enchantments with.
+     */
+    private static ItemSpec specOfLiveStack(ItemStack stack) {
+        String nativeItemId = BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+        int damage = stack.isDamageableItem() ? stack.getDamageValue() : 0;
+
+        Map<String, Integer> enchantmentLevels = new HashMap<>();
+        ItemEnchantments enchantments = EnchantmentHelper.getEnchantmentsForCrafting(stack);
+        for (var entry : enchantments.entrySet()) {
+            entry.getKey().unwrapKey().ifPresent(key -> enchantmentLevels.put(key.identifier().toString(), entry.getIntValue()));
+        }
+        return new ItemSpec(nativeItemId, damage, enchantmentLevels);
+    }
+
+    /**
+     * Scans {@code inventory} once and totals every non-empty stack's count
+     * by its {@link ItemSpec} — the single read {@link
+     * #productionClaimDispatcher} takes both for the pre-give baseline and
+     * for every confirmation attempt afterward.
+     */
+    private static Map<ItemSpec, Long> countBySpec(Inventory inventory) {
+        Map<ItemSpec, Long> counts = new HashMap<>();
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack stack = inventory.getItem(i);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            counts.merge(specOfLiveStack(stack), (long) stack.getCount(), Long::sum);
+        }
+        return counts;
+    }
+
+    /** Sums {@code dispatches}' own {@link GiveDispatch#count()} per {@link ItemSpec}. */
+    private static Map<ItemSpec, Long> totalsBySpec(List<GiveDispatch> dispatches) {
+        Map<ItemSpec, Long> totals = new HashMap<>();
+        for (GiveDispatch dispatch : dispatches) {
+            totals.merge(dispatch.spec(), dispatch.count(), Long::sum);
+        }
+        return totals;
     }
 
     /**
@@ -1659,6 +2436,18 @@ public class CheckoutTab implements VaultTab {
      * would resend the gives and duplicate the items.
      */
     private void retryReconcile(Button button) {
+        retryReconcile(screen.client(), button);
+    }
+
+    /**
+     * Package-private twin of {@link #retryReconcile(Button)} taking {@code
+     * client} explicitly, same reason {@link #closeSession} and {@link
+     * #dispatchClaim} do (issue #83) — it lets {@code CheckoutTabTest} pin
+     * that {@link PendingReconcileTracker}'s retry-without-resend contract
+     * still holds against the new confirmed-only {@code claimedStates} this
+     * class now builds, with no live {@link VaultScreen} required.
+     */
+    void retryReconcile(VaultApiClient client, Button button) {
         if (sessionDetail == null || sessionDetail.id() == null) {
             statusMessage = "No session to retry.";
             return;
@@ -1674,7 +2463,7 @@ public class CheckoutTab implements VaultTab {
         }
 
         StringBuilder status = new StringBuilder("Retrying vault sync for previously claimed items.");
-        boolean closed = closeSession(claimedStates, status);
+        boolean closed = closeSession(client, claimedStates, status);
         if (closed) {
             PendingReconcileTracker.INSTANCE.clear(sessionId);
             button.active = false;
@@ -1823,14 +2612,24 @@ public class CheckoutTab implements VaultTab {
      * sweeper will eventually Lock its items; that is bad, but it is strictly
      * better than duplicating them, and the player is told it happened.
      *
+     * <p>Takes {@code client} explicitly rather than reading {@code
+     * screen.client()} itself (issue #83) — the same reason {@link
+     * #startCheckout} takes a {@link VaultApiClient} parameter instead of
+     * reading it off {@link #screen}: it lets {@code CheckoutTabTest} drive
+     * the whole claim flow, including this call, against a fake vault with
+     * no live {@link VaultScreen}. Both of this method's production callers
+     * ({@link #finishClaim}, {@link #retryReconcile}) still resolve the same
+     * {@code screen.client()} value at their own call site, so production
+     * behaviour is unchanged.
+     *
      * @return whether the session was successfully closed out
      */
-    private boolean closeSession(List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status) {
+    private boolean closeSession(VaultApiClient client, List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status) {
         if (sessionDetail == null || sessionDetail.id() == null) {
             return false;
         }
         try {
-            screen.client().reconcile(sessionDetail.id(), claimedStates);
+            client.reconcile(sessionDetail.id(), claimedStates);
             return true;
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching build() — whatever owns this
