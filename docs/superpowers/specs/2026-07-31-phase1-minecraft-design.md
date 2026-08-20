@@ -169,11 +169,15 @@ Real implementation of Architecture §4 against the existing `checkout_sessions`
 A single `Screen` (Fabric's `Screen`/`ScreenHandler` APIs — not a fake chest inventory; there's no vanilla-client interop requirement to accommodate in Phase 1, so a real custom GUI is simpler and more flexible) opened by a configurable keybind and a `/vault` command as a fallback:
 
 - **Not-linked state:** "Link this game to your vault" → triggers device-code start, displays the code and dashboard URL, polls in the background, transitions automatically once claimed.
-- **Wallet tab:** coin balance.
-- **My Vault tab:** list of owned `CanonicalItem`s (icon by category, tier badge, material, quantity), split `Stored`/`CheckedOut`.
-- **Import tab:** live scan of the player's current inventory, filtered to catalog-recognized items, multi-select, "Send to Vault."
+- **MyVault tab:** list of owned `CanonicalItem`s (icon by category, tier badge, material, quantity), split `Stored`/`CheckedOut`.
+- **Import tab:** live scan of the player's current inventory, filtered to catalog-recognized items, per-item selection (a checkbox per stack, plus select-all/none, and a "Send Selected (N)" button), "Send to Vault."
 - **Checkout tab:** shows the active session (if the dashboard created one), "Claim" button.
-- **Shop tab:** buy/sell allowlisted resources (below).
+- **Shop tab:** buy/sell allowlisted resources (below), with a per-row Vault/Inventory sell-source toggle (see Resource shop).
+- **Link tab:** the linked-state view of the device-code flow above — link status, unlink/relink.
+
+`VaultScreen` builds all five tabs (MyVault, Import, Checkout, Shop, Link) once the mod is linked; while unlinked it shows only the not-linked view (both states live in the same tab class).
+
+**Coin balance is not a tab.** `WalletHud` (issue #82) is a persistent HUD element drawn in the bottom-right corner, polling the vault for the balance in the background independently of whichever tab or screen is open. It renders during ordinary play and is unaffected by `VaultScreen` (or any other screen) being open, since Minecraft draws the whole HUD layer before the active screen's background. `VaultScreen` additionally redraws that same balance at the same corner position from inside the screen itself — reading `WalletHud`'s already-fetched value rather than polling again — since the screen's own background would otherwise cover the HUD layer sitting underneath it there.
 
 ## Resource shop
 
@@ -187,7 +191,9 @@ POST /api/shop/:gameId/sell     # { subcategory, quantity }
 
 Default `shop_listings` seed for Minecraft (illustrative, admin-tunable, buy always > sell per the existing CHECK constraint): coal, copper ingot, iron ingot, gold ingot, redstone, lapis lazuli, diamond, emerald, netherite scrap, cobblestone, oak log.
 
-**Sell** requires the stack to already be a `Stored` `CanonicalItem` — no parallel "sell raw in-game item" path that bypasses import and its capacity accounting. The mod's Shop-tab "sell" action is presented to the player as one step but is mechanically import-then-sell under the hood (two vault calls), keeping import as the single path items ever enter the vault through.
+**Sell** has two paths, by design. The two-call path — import, then `POST /api/shop/:gameId/sell` against the resulting `Stored` `CanonicalItem` — is what the Shop tab's per-row "sell" action uses for a subcategory already in the vault: one player-facing click that is mechanically import-then-sell under the hood, keeping import as the only way an item ever becomes a `Stored` row.
+
+A second, single-request path, `POST /api/shop/:gameId/sell-direct` (`SellDirect` in `shop.go`), sells straight out of the player's live inventory without ever creating a `CanonicalItem`: it resolves the native item id to a subcategory via the same `catalog.ForwardLookup` import uses, confirms that subcategory has a listing, and credits the wallet — no vault row is minted or touched. This is a deliberate, capacity-exempt convenience path, not a loophole: `importOne`'s `CountStoredItemsByOwner`/`HasCapacity` check exists specifically to gate items entering `Stored` state, and an item sold via `sell-direct` never enters that state in the first place, so there is no capacity slot for it to consume. It is still validated the same way any sale is — `ForwardLookup` and `GetShopListingBySubcategory` both have to succeed, so an unmapped or unlisted item is still rejected — it just skips the capacity check that only applies to items actually being stored. The mod's bulk "Sell inventory" button and the Shop tab's per-row Inventory-mode sell (see Fabric mod: native UI) both use this path; the row's Vault-mode sell uses the two-call path above.
 
 **Buy** mints a `Stored` `CanonicalItem` like any other — no special-cased instant-spawn-in-game path. A bought item is retrieved the same way any vault item is: through the normal checkout/claim flow. (Phase 1's "done when" criterion only requires selling to work end-to-end; buy reusing the existing claim path rather than adding a second delivery mechanism is a deliberate simplification, not a gap.)
 
@@ -203,6 +209,8 @@ PUT  /admin/shop/:gameId                 # replace them
 ```
 
 `import_rules` stays migration-seeded only in Phase 1 (see Scope) — no admin endpoint for it yet.
+
+The admin router these routes hang off runs on its own port, `ADMIN_PORT` (`vault/internal/config/config.go`), defaulting to `8081` when unset — separate from the player-facing `PORT` (default `8080`) so the two surfaces can be exposed differently. `docker-compose.yml` publishes it as `127.0.0.1:8081:8081`, bound to localhost only, unlike the player port's plain `8080:8080` — the admin surface is reachable from the host machine but not the wider network the container's host sits on.
 
 ## Dashboard
 
