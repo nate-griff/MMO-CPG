@@ -507,6 +507,47 @@ func TestBuyAtMaxTradeQuantitySucceeds(t *testing.T) {
 	}
 }
 
+// TestSellRejectsOverflowingPayoutAndLeavesWalletUnchanged is issue #87's
+// regression test: unlike Buy and SellDirect, Sell's payout :=
+// listing.SellPrice * req.Quantity had no economy.SafeMultiply guard, so an
+// admin-settable, unbounded SellPrice (AdminShopHandler.Replace has no
+// ceiling of its own) could overflow int64 against a perfectly ordinary,
+// legitimately-owned quantity -- no need for the quantity itself to be
+// extreme, unlike Buy/SellDirect's overflow tests above. Reproduced
+// empirically before the fix: sell_price 6148914691236517206 * quantity 3
+// wrapped to 2, and the handler returned 200 with a wrong wallet credit
+// instead of rejecting. Asserts on the wallet balance and the stored item's
+// quantity, not just the status code, matching
+// TestBuyRejectsOverflowingQuantityAndLeavesWalletUnchanged's own reasoning.
+func TestSellRejectsOverflowingPayoutAndLeavesWalletUnchanged(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	if _, err := sqlDB.Exec(
+		`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES ('overflow-listing', 'minecraft', 'Material', 'OverflowOre', 6148914691236517206, 9223372036854775807)`,
+	); err != nil {
+		t.Fatalf("seeding an overflow-priced shop listing: %v", err)
+	}
+	const insertItem = `INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES ('item-1', ?, 'Material', 'OverflowOre', 2, '{}', 10, 'minecraft', 'minecraft:overflow_ore', '[]', 'Stored')`
+	sqlDB.Exec(insertItem, player.ID)
+
+	rec := postSell(t, router, cookie, "OverflowOre", 3)
+	if rec.Code < 400 || rec.Code >= 500 {
+		t.Fatalf("expected a 4xx rejection for an overflowing payout, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Fatalf("a rejected overflowing sell must not touch the wallet, got balance %d", got)
+	}
+	item := getItem(t, queries, "item-1")
+	if item.Quantity != 10 {
+		t.Fatalf("a rejected overflowing sell must not touch the stored item, got quantity %d", item.Quantity)
+	}
+}
+
 // TestBuyThenClaimBackResolvesNativeItemID is the brief's explicitly-required
 // claim-back check: a shop-bought item is minted with its base tier resolved
 // from the catalog (issue #79 -- Coal's seeded game_item_mappings row has
@@ -883,5 +924,192 @@ func TestSellDirectRequiresAuthentication(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without a session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Issue #75 item 1: boundary/hostile-input coverage across Buy, Sell and
+// SellDirect, closing the gaps a whole-branch review found nobody had ever
+// driven directly -- #61, #62 and #64 were all found by sending large/extreme
+// values at handlers no test had tried that against, and this is the
+// "shared hostile-input pass" the issue asked for. Quantity is a signed
+// int64 on every one of these request structs (never a uint), so a negative
+// value really is reachable on the wire -- worth confirming directly rather
+// than assumed from the type alone.
+// ---------------------------------------------------------------------------
+
+// TestSellRejectsNonPositiveQuantity mirrors TestSellDirectRejectsNonPositiveQuantity:
+// Sell's own `req.Quantity < 1` guard (shop.go) already existed but had never
+// been driven with an actual zero or negative quantity before this.
+func TestSellRejectsNonPositiveQuantity(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding stored coal: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	for _, quantity := range []int{0, -5} {
+		rec := postSell(t, router, cookie, "Coal", quantity)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for quantity %d, got %d: %s", quantity, rec.Code, rec.Body.String())
+		}
+	}
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not credit the wallet, got balance %d", got)
+	}
+	item := getItem(t, queries, "item-1")
+	if item.Quantity != 10 {
+		t.Errorf("a rejected sale must not touch the stored item, got quantity %d", item.Quantity)
+	}
+}
+
+// TestBuyRejectsNonPositiveQuantity is Buy's own zero/negative boundary,
+// parallel to TestSellDirectRejectsNonPositiveQuantity and
+// TestSellRejectsNonPositiveQuantity above -- Buy's guard (`req.Quantity < 1`)
+// existed before this but had never been driven with these exact values.
+func TestBuyRejectsNonPositiveQuantity(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	for _, quantity := range []int64{0, -5} {
+		body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": quantity})
+		req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for quantity %d, got %d: %s", quantity, rec.Code, rec.Body.String())
+		}
+	}
+	if got := walletBalance(t, queries, player.ID); got != 1000 {
+		t.Errorf("a rejected purchase must not touch the wallet, got balance %d", got)
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("a rejected purchase must not mint anything, got %d item(s)", len(items))
+	}
+}
+
+// TestBuyRejectsQuantityOneOverCeiling is the boundary complement to
+// TestBuyAtMaxTradeQuantitySucceeds: the ceiling itself must succeed
+// (asserted there) but one quantity past it must be rejected. This is
+// distinct from TestBuyRejectsOverflowingQuantityAndLeavesWalletUnchanged,
+// which drives a huge, overflow-triggering quantity -- this instead pins the
+// exact boundary MaxTradeQuantity itself enforces, nowhere near int64
+// overflow on its own.
+func TestBuyRejectsQuantityOneOverCeiling(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 100000000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": economy.MaxTradeQuantity + 1})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a quantity one past the ceiling, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := walletBalance(t, queries, player.ID); got != 100000000 {
+		t.Errorf("a rejected purchase must not touch the wallet, got balance %d", got)
+	}
+}
+
+// TestSellDirectRejectsQuantityOneOverCeiling mirrors
+// TestBuyRejectsQuantityOneOverCeiling for SellDirect, whose own ceiling
+// (economy.MaxTradeQuantity) was, before this, only ever tested at the
+// boundary itself (TestSellDirectAtMaxTradeQuantitySucceeds) or with a huge
+// overflow-triggering value, never at exactly one past the ceiling.
+func TestSellDirectRejectsQuantityOneOverCeiling(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, cookie := newSellDirectPlayer(t, sessions, queries)
+
+	rec := postSellDirect(t, router, cookie, map[string]any{"nativeItemId": "minecraft:coal", "quantity": economy.MaxTradeQuantity + 1})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a quantity one past the ceiling, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := walletBalance(t, queries, player.ID); got != 0 {
+		t.Errorf("a rejected sale must not credit the wallet, got balance %d", got)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Malformed / wrong-typed JSON bodies across Buy, Sell and SellDirect.
+// Each handler's `json.NewDecoder(r.Body).Decode(&req)` was already written
+// to fold a decode failure into the same 400 as an invalid quantity, but
+// nothing had ever driven that branch directly with a body that fails to
+// decode at all, so a future refactor that quietly broke it (e.g. dropped
+// the `err != nil` check, or let a decode panic escape instead of erroring)
+// would have gone unnoticed.
+// ---------------------------------------------------------------------------
+
+// postRawJSON sends rawBody exactly as given, unlike every other helper in
+// this file (which builds a body through json.Marshal and so can never
+// produce a malformed one) -- necessary here specifically to exercise the
+// decode-failure branch itself.
+func postRawJSON(t *testing.T, router http.Handler, cookie *http.Cookie, path, rawBody string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte(rawBody)))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestBuySellSellDirectRejectMalformedAndWrongTypedJSONBodies(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding stored coal: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	cases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"buy/not-json", "/api/shop/minecraft/buy", `not json at all`},
+		{"buy/truncated", "/api/shop/minecraft/buy", `{"subcategory":"Coal","quantity":`},
+		{"buy/quantity-is-a-string", "/api/shop/minecraft/buy", `{"subcategory":"Coal","quantity":"five"}`},
+		{"buy/quantity-is-an-array", "/api/shop/minecraft/buy", `{"subcategory":"Coal","quantity":[1,2,3]}`},
+		{"sell/not-json", "/api/shop/minecraft/sell", `not json at all`},
+		{"sell/truncated", "/api/shop/minecraft/sell", `{"subcategory":"Coal","quantity":`},
+		{"sell/quantity-is-a-string", "/api/shop/minecraft/sell", `{"subcategory":"Coal","quantity":"five"}`},
+		{"sell-direct/not-json", "/api/shop/minecraft/sell-direct", `not json at all`},
+		{"sell-direct/truncated", "/api/shop/minecraft/sell-direct", `{"nativeItemId":"minecraft:coal","quantity":`},
+		{"sell-direct/quantity-is-a-string", "/api/shop/minecraft/sell-direct", `{"nativeItemId":"minecraft:coal","quantity":"five"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := postRawJSON(t, router, cookie, c.path, c.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	// None of the rejected requests above should have left any trace.
+	if got := walletBalance(t, queries, player.ID); got != 1000 {
+		t.Errorf("no rejected request should have touched the wallet, got balance %d", got)
+	}
+	item := getItem(t, queries, "item-1")
+	if item.Quantity != 10 {
+		t.Errorf("no rejected request should have touched the stored item, got quantity %d", item.Quantity)
 	}
 }

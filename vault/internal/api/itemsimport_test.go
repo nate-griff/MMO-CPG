@@ -442,3 +442,112 @@ func TestImportUnstackableItemNeverMerges(t *testing.T) {
 		t.Errorf("second import: expected different ID than first import, both were %s", firstID)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Issue #75 item 1: boundary/hostile-input coverage for the import endpoint,
+// completing the shared hostile-input pass shop_test.go's own new section
+// (search "Issue #75 item 1") runs for Buy/Sell/SellDirect.
+// ---------------------------------------------------------------------------
+
+// TestImportClampsNonPositiveItemQuantityToOne documents (rather than
+// exercises a guard against) a real asymmetry the issue asked this pass to
+// surface either way: unlike Buy/Sell/SellDirect, which all reject a
+// zero/negative quantity outright with a 400, importOne's own `if quantity <
+// 1 { quantity = 1 }` (itemsimport.go) silently mints a single unit instead
+// of refusing the item or rejecting the request. That is a deliberate
+// per-item degrade -- consistent with this endpoint's own established
+// "rejected list, not a hard failure" convention for a single bad item in an
+// otherwise fine batch -- but it is a materially different policy from the
+// other three handlers' hard rejection, worth pinning explicitly rather than
+// leaving as an unstated difference between them. A client bug that sends a
+// negative quantity (rather than a hostile one) would otherwise silently
+// mint 1 unit instead of surfacing the bug via a 400.
+func TestImportClampsNonPositiveItemQuantityToOne(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	for _, tc := range []struct {
+		name     string
+		quantity int64
+		nativeID string
+	}{
+		{"zero", 0, "minecraft:cobblestone"},
+		{"negative", -5, "minecraft:coal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, _ := json.Marshal(map[string]any{
+				"gameId": "minecraft",
+				"items":  []map[string]any{{"nativeItemId": tc.nativeID, "quantity": tc.quantity}},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader(body))
+			req.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200 (a clamp, not a rejection), got %d: %s", rec.Code, rec.Body.String())
+			}
+			var got struct {
+				Imported []struct {
+					Quantity int64 `json:"quantity"`
+				} `json:"imported"`
+				Rejected []any `json:"rejected"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+			}
+			if len(got.Imported) != 1 || len(got.Rejected) != 0 {
+				t.Fatalf("expected 1 imported item and no rejection, got imported=%v rejected=%v", got.Imported, got.Rejected)
+			}
+			if got.Imported[0].Quantity != 1 {
+				t.Errorf("expected a non-positive requested quantity to clamp to 1, got %d", got.Imported[0].Quantity)
+			}
+		})
+	}
+}
+
+// TestImportRejectsMalformedAndWrongTypedJSONBodies is the import endpoint's
+// half of the malformed-JSON pass shop_test.go's
+// TestBuySellSellDirectRejectMalformedAndWrongTypedJSONBodies runs for
+// Buy/Sell/SellDirect: Import's own `json.NewDecoder(r.Body).Decode(&req)`
+// (itemsimport.go) already folded a decode failure into a 400, but nothing
+// had ever driven that branch directly, for either the outer request or a
+// wrong-typed field nested inside one of its items.
+func TestImportRejectsMalformedAndWrongTypedJSONBodies(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"not-json", `not json at all`},
+		{"truncated", `{"gameId":"minecraft","items":[`},
+		{"items-is-a-string", `{"gameId":"minecraft","items":"not an array"}`},
+		{"item-quantity-is-a-string", `{"gameId":"minecraft","items":[{"nativeItemId":"minecraft:coal","quantity":"five"}]}`},
+		{"item-quantity-is-an-object", `{"gameId":"minecraft","items":[{"nativeItemId":"minecraft:coal","quantity":{}}]}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader([]byte(c.body)))
+			req.AddCookie(cookie)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("no rejected request should have minted anything, got %d item(s)", len(items))
+	}
+}

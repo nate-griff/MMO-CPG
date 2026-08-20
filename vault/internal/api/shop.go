@@ -100,7 +100,7 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 || req.Quantity > economy.MaxTradeQuantity {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -156,7 +156,16 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		needed -= take
 	}
 
-	payout := listing.SellPrice * req.Quantity
+	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace
+	// lets SellPrice be set arbitrarily high with no upper bound of its own, so
+	// this handler must not trust that a bounded quantity times an unbounded
+	// price stays within int64 (issue #87 -- Buy and SellDirect already guarded
+	// this the same way for issues #61/#62; Sell was missed).
+	payout, ok := economy.SafeMultiply(listing.SellPrice, req.Quantity)
+	if !ok {
+		http.Error(w, "sale payout is too large", http.StatusBadRequest)
+		return
+	}
 	newWallet, err := txQueries.CreditWallet(r.Context(), db.CreditWalletParams{Amount: payout, PlayerID: playerID})
 	if err != nil {
 		http.Error(w, "failed to credit wallet", http.StatusInternalServerError)
