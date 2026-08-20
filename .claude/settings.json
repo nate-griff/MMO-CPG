@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Edit(C:\\Users\\natet\\Documents\\MMO-CPG\\**)",
+      "Write(C:\\Users\\natet\\Documents\\MMO-CPG\\**)"
+    ]
+  }
+}
