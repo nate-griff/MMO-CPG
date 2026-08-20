@@ -1,10 +1,16 @@
 package dev.nategriff.mmocpg;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -17,9 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * executor and no network call, so every case here is drivable with no live
  * game at all.
  *
- * <p>Each test builds its own instance rather than going through {@link
+ * <p>Each test above this point builds its own instance with the plain
+ * no-arg constructor rather than going through {@link
  * PendingReconcileTracker#INSTANCE}, so no test's recorded state can leak
- * into another's.
+ * into another's, and (as of issue #88's disk persistence) touches no file
+ * either — see {@link PendingReconcileTracker#PendingReconcileTracker()}'s
+ * own javadoc.
+ *
+ * <p>The "Issue #88" section further down covers the disk-backed
+ * persistence itself, using {@link
+ * PendingReconcileTracker#PendingReconcileTracker(Path)} against a JUnit
+ * {@code @TempDir} instead.
  */
 class PendingReconcileTrackerTest {
 
@@ -241,5 +255,155 @@ class PendingReconcileTrackerTest {
     @Test
     void theSharedInstanceStartsWithNothingInFlight() {
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight("some-session-no-test-should-have-touched"));
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #88: PendingReconcileTracker is now disk-backed, so it survives
+    // the process restart that a full game close (Alt+F4) causes. Every
+    // test below uses the package-private PendingReconcileTracker(Path)
+    // constructor against a fresh JUnit @TempDir (never the real mod's
+    // config directory), and simulates "the game relaunched" the same way
+    // in every case: construct a *second*, completely independent instance
+    // pointed at the *same* directory as the first. That second instance
+    // shares no in-memory state with the first — it only ever sees what
+    // got written to disk — which is exactly what a brand-new JVM process
+    // reading PendingReconcileTracker.INSTANCE's real file would see.
+    // ------------------------------------------------------------------
+
+    /**
+     * The core regression test for the actual reported bug: Alt+F4 shortly
+     * after clicking Claim, then relaunching, must not present a fresh,
+     * live Claim button for a session whose claim was already in flight —
+     * that would resend {@code /give} for items the previous process
+     * already handed out.
+     */
+    @Test
+    void anInFlightMarkerSurvivesAFreshInstancePointedAtTheSameDirectory(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.markClaimInFlight("sess-1");
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertTrue(second.isClaimInFlight("sess-1"),
+            "a fresh process must see a claim its predecessor marked in flight, "
+                + "or a relaunch mid-claim re-offers a live Claim button for items already given out");
+    }
+
+    /**
+     * The companion case for a claim whose closing reconcile had already
+     * failed (rather than still being in flight) at the moment of the
+     * Alt+F4 — the retry state must survive the restart too, with the exact
+     * claimed-states list intact so a retry does not need to re-derive it.
+     */
+    @Test
+    void aRecordedFailureSurvivesAFreshInstancePointedAtTheSameDirectory(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        List<VaultApiClient.LiveItemState> claimedStates = List.of(state("item-a"), state("item-b"));
+
+        first.recordFailure("sess-1", claimedStates);
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertEquals(claimedStates, second.pendingClaimedStates("sess-1"),
+            "a fresh process must see a failed reconcile its predecessor recorded, "
+                + "with the same claimed-states list a retry needs");
+    }
+
+    /**
+     * The other direction matters just as much: a marker cleared before the
+     * process died must not resurrect itself on the next launch, or a
+     * session that finished cleanly would wrongly look unresolved forever.
+     */
+    @Test
+    void clearingAnInFlightMarkerPersistsAcrossARestart(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.markClaimInFlight("sess-1");
+        first.clearClaimInFlight("sess-1");
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertFalse(second.isClaimInFlight("sess-1"),
+            "a cleared in-flight marker must not resurrect itself for the next process");
+    }
+
+    /** {@link #clearingAnInFlightMarkerPersistsAcrossARestart}'s analogue for {@code recordFailure}/{@code clear}. */
+    @Test
+    void clearingARecordedFailurePersistsAcrossARestart(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.recordFailure("sess-1", List.of(state("item-a")));
+        first.clear("sess-1");
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertNull(second.pendingClaimedStates("sess-1"),
+            "a cleared failure record must not resurrect itself for the next process");
+    }
+
+    /**
+     * The two on-disk maps must restore independently of each other, the
+     * same "keyed per session, never conflated" guarantee the in-memory
+     * tests above already cover for a single process — this confirms it
+     * survives a restart too.
+     */
+    @Test
+    void bothMapsSurviveARestartIndependently(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.markClaimInFlight("sess-in-flight");
+        first.recordFailure("sess-failed", List.of(state("item-a")));
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertTrue(second.isClaimInFlight("sess-in-flight"));
+        assertFalse(second.isClaimInFlight("sess-failed"),
+            "a session recorded only as a failure must not also read as in flight");
+        assertNull(second.pendingClaimedStates("sess-in-flight"),
+            "a session marked only in flight must not also read as a pending failure");
+        assertNotNull(second.pendingClaimedStates("sess-failed"));
+    }
+
+    // ------------------------------------------------------------------
+    // Issue #88's stale-entry pruning: PendingReconcileTracker.MAX_ENTRY_AGE
+    // — see that constant's own javadoc for why the threshold is
+    // comfortably longer than the vault's own abandon-sweep window (a 5
+    // minute staleness cutoff checked every 60 seconds).
+    // ------------------------------------------------------------------
+
+    private static String pendingEntryJson(String sessionId, long timestampMillis) {
+        return "\"" + sessionId + "\":{\"timestampMillis\":" + timestampMillis
+            + ",\"claimedStates\":[{\"itemId\":\"item-a\",\"durability\":null,\"quantity\":null}]}";
+    }
+
+    /** An entry older than {@code MAX_ENTRY_AGE} must be dropped on load, not restored as if the previous process had just set it. */
+    @Test
+    void loadFromDiskPrunesAnEntryOlderThanMaxEntryAge(@TempDir Path storageDir) throws Exception {
+        long staleTimestamp = System.currentTimeMillis()
+            - PendingReconcileTracker.MAX_ENTRY_AGE.toMillis()
+            - Duration.ofMinutes(5).toMillis();
+        Files.writeString(storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME),
+            "{\"pending\":{" + pendingEntryJson("stale-sess", staleTimestamp) + "},"
+                + "\"claimInFlight\":{\"stale-inflight-sess\":" + staleTimestamp + "}}");
+
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        assertNull(tracker.pendingClaimedStates("stale-sess"),
+            "a pending entry older than MAX_ENTRY_AGE must be dropped on load");
+        assertFalse(tracker.isClaimInFlight("stale-inflight-sess"),
+            "an in-flight marker older than MAX_ENTRY_AGE must be dropped on load too");
+    }
+
+    /** The pruning check must not be so aggressive it drops an entry that is still comfortably within {@code MAX_ENTRY_AGE}. */
+    @Test
+    void loadFromDiskKeepsAnEntryYoungerThanMaxEntryAge(@TempDir Path storageDir) throws Exception {
+        long freshTimestamp = System.currentTimeMillis() - Duration.ofMinutes(1).toMillis();
+        Files.writeString(storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME),
+            "{\"pending\":{" + pendingEntryJson("fresh-sess", freshTimestamp) + "},"
+                + "\"claimInFlight\":{\"fresh-inflight-sess\":" + freshTimestamp + "}}");
+
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        assertNotNull(tracker.pendingClaimedStates("fresh-sess"),
+            "an entry well within MAX_ENTRY_AGE must survive a restart");
+        assertTrue(tracker.isClaimInFlight("fresh-inflight-sess"),
+            "an in-flight marker well within MAX_ENTRY_AGE must survive a restart too");
     }
 }
