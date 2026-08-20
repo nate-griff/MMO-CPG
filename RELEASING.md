@@ -18,7 +18,7 @@ Release candidates are numbered (`-rc.1`, `-rc.2`, ...) since a version can go t
 ## Cutting a release
 
 1. **Bump `mod_version` in [`adapters/minecraft/gradle.properties`](adapters/minecraft/gradle.properties)** to the version you're releasing, *without* the `v` prefix and *without* the pre-release suffix — `gradle.properties` only ever holds the bare `MAJOR.MINOR.PATCH`. For example, if you're tagging `v0.2.0-beta`, set `mod_version=0.2.0` (the same value you'd use for `v0.2.0-alpha`, `v0.2.0-rc.1`, or the eventual `v0.2.0`).
-2. **Commit that bump** on `main`.
+2. **Commit that bump.** The release workflow (`.github/workflows/release.yml`) triggers purely on a `v*` tag push (`on: push: tags:`) — it has no branch restriction and checks out whatever commit the tag itself points to, so this commit does **not** need to be on `main` first. In practice: alpha/beta/rc tags are commonly cut directly from a long-running phase branch (see [AGENTS.md's workflow rules](AGENTS.md#workflow-rules) on phases living on one long-running draft PR, e.g. Phase 1's PR #19) while that phase is still being stabilized through live testing — only the eventual plain, no-suffix release should be cut from `main`, after that phase's PR has actually merged. `main` is treated as the release branch: don't merge a phase's PR into it until it's genuinely ready for that final tag.
 3. **Tag the commit and push the tag**, e.g.:
    ```
    git tag v0.2.0-beta
