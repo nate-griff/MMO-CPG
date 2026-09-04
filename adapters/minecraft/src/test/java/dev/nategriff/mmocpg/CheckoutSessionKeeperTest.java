@@ -189,6 +189,87 @@ class CheckoutSessionKeeperTest {
         assertDoesNotThrow(keeper::heartbeatTick);
     }
 
+    /**
+     * B5: before this fix, {@code heartbeatTick} pinged whatever session
+     * {@code getActiveSession} reported {@code Active} unconditionally,
+     * including one {@link PendingReconcileTracker#isClaimInFlight} reports
+     * still in flight — which, thanks to issue #88's disk persistence,
+     * survives an Alt+F4 into the very next process. Heartbeating that
+     * session every 60 seconds kept it {@code Active} indefinitely, so the
+     * vault's own abandon sweeper (5 minutes with no heartbeat) never fired
+     * — silently defeating {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s
+     * whole premise that "by 30 minutes any session this tracker still has
+     * an entry for has certainly already been swept server-side": 32 minutes
+     * in, {@code loadFromDisk} pruned the now-stale in-flight marker on the
+     * next ordinary relaunch while the session was still genuinely {@code
+     * Active}, and {@code CheckoutTab.addClaimButton} rendered a fresh,
+     * enabled Claim button for a session whose items had already been given
+     * out once — a second claim, a second round of {@code /give}, real
+     * duplication.
+     *
+     * <p>Pinned directly against the same marker {@code
+     * CheckoutTab.dispatchClaim} sets in production — matching {@code
+     * disconnectSkipsReconcileWhenAClaimIsInFlightForTheSession}'s own
+     * convention above — rather than a hand-rolled boolean standing in for
+     * it, so this fails if a future change swaps out {@code
+     * isClaimInFlight}'s semantics without updating this guard to match.
+     */
+    @Test
+    void heartbeatTickSkipsASessionWithAClaimInFlight(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> heartbeatBody = new AtomicReference<>();
+        AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
+
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(SESSION_ID);
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            assertDoesNotThrow(keeper::heartbeatTick);
+
+            assertEquals(0, heartbeats.get(),
+                "a session whose claim is still in flight must not be heartbeated -- doing so pins it Active "
+                    + "forever and defeats the vault's own abandon sweeper");
+        } finally {
+            // Static singleton -- must not leak this session's marker into
+            // any other test, including the sibling test below if test
+            // order ever changes.
+            PendingReconcileTracker.INSTANCE.clearClaimInFlight(SESSION_ID);
+        }
+    }
+
+    /**
+     * The other half of B5's fix: the brief is explicit that this is a
+     * deliberate exception, not an oversight. {@code
+     * PendingReconcileTracker#pendingClaimedStates} — issue #60's
+     * failed-reconcile retry state, seeded here via {@code recordFailure} the
+     * same way {@code disconnectResendsRecordedStatesWhenAClaimsCloseHadAlreadyFailed}
+     * seeds it above — must keep being heartbeated, so a session waiting on
+     * the player to press "Retry closing session" does not get abandoned
+     * out from under them while they are still looking at the tab.
+     */
+    @Test
+    void heartbeatTickStillPingsASessionWithAPendingFailedReconcile(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> heartbeatBody = new AtomicReference<>();
+        AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
+
+        List<VaultApiClient.LiveItemState> claimedStates =
+            List.of(new VaultApiClient.LiveItemState("item-confirmed-1", null, 0L));
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID, claimedStates);
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            assertDoesNotThrow(keeper::heartbeatTick);
+
+            assertEquals(1, heartbeats.get(),
+                "a session merely awaiting a failed-reconcile retry must keep being heartbeated -- issue #60's "
+                    + "retry button must stay live, not get abandoned out from under the player");
+            assertEquals("{\"items\":[]}", heartbeatBody.get());
+        } finally {
+            // Static singleton -- must not leak this session's record into
+            // any other test.
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
     // --- disconnect -----------------------------------------------------------
 
     /**

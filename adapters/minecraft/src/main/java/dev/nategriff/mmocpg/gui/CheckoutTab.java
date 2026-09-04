@@ -2081,17 +2081,32 @@ public class CheckoutTab implements VaultTab {
      * #sessionDetail} here — so the exact marker this run set gets cleared
      * even if {@link #sessionDetail} has since changed or gone {@code null}
      * on this instance (e.g. {@link #discard}, from a tab switch away to a
-     * different tab entirely, while this run was still pending). This is
-     * deliberately independent of the pre-existing {@code sessionDetail.id()}
-     * reads a few lines below, which govern {@link PendingReconcileTracker}'s
-     * separate failure-tracking and are unchanged by this follow-up — see
-     * {@link PendingReconcileTracker#clearClaimInFlight}'s own javadoc for
-     * why clearing the in-flight marker with a possibly-different-in-theory
-     * id from the failure bookkeeping still composes correctly in every
-     * real case: the two only diverge if {@code sessionDetail} changed
-     * mid-run, and even then the in-flight marker is cleared for the
-     * session the {@code give}s were actually sent against, which is the
-     * one that matters.
+     * different tab entirely, while this run was still pending).
+     *
+     * <p><b>B4:</b> every read below that governs {@link
+     * PendingReconcileTracker}'s bookkeeping — {@link #closeSession}'s own
+     * guard, and the {@code sent > 0 && ...} guard around {@link
+     * PendingReconcileTracker#clear}/{@link PendingReconcileTracker#recordFailure}
+     * — now uses this same captured {@code sessionId} too, not {@link
+     * #sessionDetail}. Before this fix only {@link
+     * PendingReconcileTracker#clearClaimInFlight} (the very last call in this
+     * method) actually used the captured id despite this javadoc's own
+     * paragraph above claiming otherwise; the two calls that are the actual
+     * anti-duplication guard here re-read the live, possibly-since-nulled
+     * {@link #sessionDetail} field instead. A tab-switch-triggered {@link
+     * #refreshSession} failure landing while this run was still waiting on
+     * its own confirmation (see {@link #applyOutcome}, which nulls {@link
+     * #sessionDetail} on any {@link #fetchOutcome} failure) made {@link
+     * #closeSession} return {@code false} without even attempting a
+     * reconcile, and then made the {@code recordFailure} guard false too —
+     * so a claim whose {@code give}s had already landed left the session
+     * {@code Active}, the tracker completely empty, and no warning shown
+     * (since {@link #closeSession} never got far enough to append one)
+     * before {@link PendingReconcileTracker#clearClaimInFlight} unconditionally
+     * removed the one marker that had been protecting it. Threading the
+     * captured {@code sessionId} through both calls closes that gap: {@link
+     * #sessionDetail} going {@code null} mid-run can no longer make this
+     * method's own reconcile/failure-recording silently no-op.
      */
     private void finishClaim(
         List<GiveDispatch> dispatches,
@@ -2166,7 +2181,7 @@ public class CheckoutTab implements VaultTab {
         // no-op here — the vault's Reconcile handler treats "reported nothing" as
         // "return everything in the session to Stored, then close it," which is
         // exactly the right outcome when nothing was actually confirmed for the player.
-        boolean closed = closeSession(client, claimedStates, status);
+        boolean closed = closeSession(client, sessionId, claimedStates, status);
         // Issue #60: a reconcile that fails here leaves the session Active with
         // the player already holding confirmed items — a rebuild (tab switch, or a
         // full screen close/reopen) must not offer a fresh, enabled Claim button
@@ -2175,16 +2190,26 @@ public class CheckoutTab implements VaultTab {
         // duplicate, so there is nothing worth tracking. See
         // PendingReconcileTracker's class javadoc for the full design.
         //
-        // sessionDetail != null is checked explicitly here, matching
-        // closeSession's own guard just above, rather than relying on
-        // closeSession(null session) already returning false: that would
-        // route here into the recordFailure branch and NPE on
-        // sessionDetail.id() below it.
-        if (sent > 0 && sessionDetail != null) {
+        // B4: guarded on sessionId (the value dispatchClaim captured at the
+        // top of this run), not sessionDetail != null. Before this fix, a
+        // tab-switch-triggered refresh failure landing mid-run (applyOutcome
+        // nulling sessionDetail while this run was still waiting on its own
+        // confirmation) made this guard false, which skipped recordFailure
+        // entirely -- on top of closeSession above having already skipped
+        // its own reconcile attempt for the exact same reason. The net
+        // effect was silent: no reconcile attempted, no failure recorded, no
+        // warning shown (closeSession returns before appending one), and
+        // clearClaimInFlight below still removes the in-flight marker
+        // unconditionally -- leaving the session Active, the tracker empty,
+        // and a rebuild's addClaimButton free to offer a fresh, enabled
+        // Claim button for items already given out once. sessionId is never
+        // null here in practice (dispatchClaim refuses to reach this point
+        // without one), so this is not merely a cosmetic rename.
+        if (sent > 0 && sessionId != null) {
             if (closed) {
-                PendingReconcileTracker.INSTANCE.clear(sessionDetail.id());
+                PendingReconcileTracker.INSTANCE.clear(sessionId);
             } else {
-                PendingReconcileTracker.INSTANCE.recordFailure(sessionDetail.id(), claimedStates);
+                PendingReconcileTracker.INSTANCE.recordFailure(sessionId, claimedStates);
             }
         }
         button.active = false;
@@ -2463,7 +2488,7 @@ public class CheckoutTab implements VaultTab {
         }
 
         StringBuilder status = new StringBuilder("Retrying vault sync for previously claimed items.");
-        boolean closed = closeSession(client, claimedStates, status);
+        boolean closed = closeSession(client, sessionId, claimedStates, status);
         if (closed) {
             PendingReconcileTracker.INSTANCE.clear(sessionId);
             button.active = false;
@@ -2622,14 +2647,34 @@ public class CheckoutTab implements VaultTab {
      * {@code screen.client()} value at their own call site, so production
      * behaviour is unchanged.
      *
+     * <p>Takes {@code sessionId} explicitly too (B4), rather than reading
+     * {@link #sessionDetail}'s own id — the same "captured, not re-read"
+     * reasoning {@link #dispatchClaim} and {@link #finishClaim} already give
+     * for {@code sessionId} itself: {@link #applyOutcome} can null out
+     * {@link #sessionDetail} out from under a run still waiting on {@link
+     * #finishClaim} (a tab-switch-triggered refresh whose {@code
+     * getActiveSession} call fails lands here), and this guard used to read
+     * the live, now-{@code null} field instead of the id the run actually
+     * dispatched its {@code give}s against — silently skipping the reconcile
+     * entirely rather than attempting (and, on failure, recording) it. Both
+     * production callers ({@link #finishClaim}, {@link #retryReconcile})
+     * pass a {@code sessionId} that is never actually stale in practice
+     * ({@code retryReconcile} reads it fresh from {@link #sessionDetail} a
+     * few lines before calling this, with no asynchronous gap in between —
+     * see its own javadoc), so this parameter changes nothing for either of
+     * them; it only stops this method from silently substituting a
+     * different, possibly-null value of its own.
+     *
      * @return whether the session was successfully closed out
      */
-    private boolean closeSession(VaultApiClient client, List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status) {
-        if (sessionDetail == null || sessionDetail.id() == null) {
+    private boolean closeSession(
+        VaultApiClient client, String sessionId, List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status
+    ) {
+        if (sessionId == null) {
             return false;
         }
         try {
-            client.reconcile(sessionDetail.id(), claimedStates);
+            client.reconcile(sessionId, claimedStates);
             return true;
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching build() — whatever owns this

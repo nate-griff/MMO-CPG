@@ -1,12 +1,28 @@
 package dev.nategriff.mmocpg;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.LoggerContext;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -14,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Covers {@link PendingReconcileTracker}'s record/lookup/clear behaviour —
@@ -405,5 +422,430 @@ class PendingReconcileTrackerTest {
             "an entry well within MAX_ENTRY_AGE must survive a restart");
         assertTrue(tracker.isClaimInFlight("fresh-inflight-sess"),
             "an in-flight marker well within MAX_ENTRY_AGE must survive a restart too");
+    }
+
+    // ------------------------------------------------------------------
+    // B1: INSTANCE's own static-init path. Every test above this point
+    // (including the "Issue #88" restart-survival section) constructs a
+    // PendingReconcileTracker with `new PendingReconcileTracker(tempDir)`
+    // directly, which — as the class javadoc's ordering note explains — runs
+    // strictly *after* this class has already finished static
+    // initialisation, by which point MAX_ENTRY_AGE (wherever it is declared)
+    // already holds its real value regardless of field order. That is
+    // exactly why every one of those tests kept passing while B1 shipped
+    // broken: none of them could ever exercise the one window where the bug
+    // actually lived — INSTANCE's own field initialiser, which runs
+    // `loadFromDisk()` from *inside* this class's <clinit>, before any
+    // later-declared static field's own initialiser has run.
+    //
+    // resolveRealStorageDir() returns null in this test JVM (confirmed
+    // empirically: FabricLoader.getInstance() succeeds, but
+    // getConfigDir() throws an NPE — the game directory was never set,
+    // since no real Fabric launch happened here), which is why INSTANCE
+    // itself can never be driven through a real file from a normal test —
+    // its `storageFile` is permanently null the moment its <clinit> runs, in
+    // this or any other headless JVM, so `loadFromDisk` always short-circuits
+    // before ever reaching MAX_ENTRY_AGE regardless of whether this bug is
+    // fixed.
+    //
+    // The test below closes that gap the only way available without a live
+    // launched game: it loads a completely fresh copy of
+    // PendingReconcileTracker under a throwaway child ClassLoader (so its
+    // own <clinit> — INSTANCE's field initialiser included — has never run
+    // and is not shared with the copy every other test in this class
+    // already touched), and reflectively points the real, shared
+    // FabricLoaderImpl singleton's private `configDir` field at a real
+    // @TempDir *before* triggering that fresh class's first active use. That
+    // makes resolveRealStorageDir() succeed for this one, isolated class
+    // object, so INSTANCE's field initialiser runs with a genuinely non-null
+    // storageFile — the exact condition needed to reach the
+    // MAX_ENTRY_AGE.toMillis() line inside loadFromDisk(), through the exact
+    // same code path (`INSTANCE = new PendingReconcileTracker(resolveRealStorageDir())`)
+    // production runs, not a stand-in for it.
+    // ------------------------------------------------------------------
+
+    /**
+     * The real, shared {@code net.fabricmc.loader.impl.FabricLoaderImpl}
+     * singleton's {@code configDir} field, hijacked for the duration of one
+     * test so {@link PendingReconcileTracker#resolveRealStorageDir()} — real
+     * production code, never faked — resolves to a real directory instead of
+     * throwing. Restored in {@link #restoreFabricLoaderConfigDir()} so this
+     * never leaks into whatever other test happens to share this JVM.
+     */
+    private Object fabricLoaderImplInstance;
+    private Field fabricLoaderConfigDirField;
+    private Object previousFabricLoaderConfigDir;
+
+    @AfterEach
+    void restoreFabricLoaderConfigDir() throws Exception {
+        if (fabricLoaderConfigDirField != null) {
+            fabricLoaderConfigDirField.set(fabricLoaderImplInstance, previousFabricLoaderConfigDir);
+            fabricLoaderConfigDirField = null;
+        }
+    }
+
+    /**
+     * Loads exactly one class name fresh, from its {@code .class} bytes,
+     * regardless of whether the same-named class has already been loaded
+     * (and initialised) by {@code parent} — every other class it references
+     * (including {@code MmoCpgMod}, {@code VaultApiClient}, {@code Gson} and
+     * {@code FabricLoader} itself) still resolves through {@code parent} as
+     * normal, so this fresh copy shares the real, process-wide {@code
+     * FabricLoaderImpl} singleton with everything else in this JVM — which
+     * is exactly what lets hijacking that singleton's {@code configDir}
+     * affect this fresh class's own, independent static initialisation
+     * without needing a fake {@code FabricLoader} implementation of its own.
+     */
+    private static final class SingleClassReloadingClassLoader extends ClassLoader {
+        private final String targetClassName;
+        private final String nestedPrefix;
+        private final Map<String, Class<?>> loaded = new HashMap<>();
+
+        SingleClassReloadingClassLoader(ClassLoader parent, String targetClassName) {
+            super(parent);
+            this.targetClassName = targetClassName;
+            // Nested classes (PendingReconcileTracker$DiskState, $PendingEntry)
+            // must be reloaded fresh too, alongside the outer class: the JVM's
+            // nestmate private-access check (Java 11+) compares actual runtime
+            // Class objects, not just names, so a nested private class loaded
+            // by the PARENT while its outer class is loaded by THIS loader
+            // would fail with IllegalAccessError the instant the outer class's
+            // own code tries to construct or touch it -- confirmed by hand: an
+            // earlier version of this loader that only intercepted the exact
+            // top-level name hit exactly that error the moment INSTANCE's own
+            // field initialiser reached loadFromDisk's `new DiskState()`.
+            this.nestedPrefix = targetClassName + "$";
+        }
+
+        private boolean isTarget(String name) {
+            return name.equals(targetClassName) || name.startsWith(nestedPrefix);
+        }
+
+        @Override
+        protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (!isTarget(name)) {
+                return super.loadClass(name, resolve);
+            }
+            synchronized (getClassLoadingLock(name)) {
+                Class<?> found = loaded.get(name);
+                if (found == null) {
+                    String resource = name.replace('.', '/') + ".class";
+                    byte[] bytes;
+                    try (InputStream in = getParent().getResourceAsStream(resource)) {
+                        if (in == null) {
+                            throw new ClassNotFoundException(name);
+                        }
+                        bytes = in.readAllBytes();
+                    } catch (IOException e) {
+                        throw new ClassNotFoundException(name, e);
+                    }
+                    found = defineClass(name, bytes, 0, bytes.length);
+                    loaded.put(name, found);
+                }
+                if (resolve) {
+                    resolveClass(found);
+                }
+                return found;
+            }
+        }
+    }
+
+    /**
+     * The B1 regression test: an in-flight marker written by a "previous
+     * process" must survive into a freshly-initialised {@code
+     * PendingReconcileTracker.INSTANCE} the same way {@link
+     * #anInFlightMarkerSurvivesAFreshInstancePointedAtTheSameDirectory}
+     * already proves it does for a plain, post-class-init construction — but
+     * this time driven through {@code INSTANCE}'s own static field
+     * initialiser, the one place the original bug actually lived.
+     *
+     * <p>Confirmed (by hand, before this fix) to fail with the field order
+     * this bug shipped with — {@code INSTANCE} declared ahead of {@code
+     * MAX_ENTRY_AGE} — where the fresh class's {@code loadFromDisk()} NPEs
+     * on {@code MAX_ENTRY_AGE.toMillis()} while {@code MAX_ENTRY_AGE} is
+     * still {@code null}, the exception is swallowed by {@code
+     * loadFromDisk}'s own catch-all, and {@code isClaimInFlight} below reads
+     * {@code false} instead of {@code true}. See this task's report for the
+     * exact RED command and output.
+     */
+    @Test
+    void freshlyInitialisedInstanceLoadsAnInFlightMarkerAPreviousProcessWrote(@TempDir Path configDir) throws Exception {
+        // resolveRealStorageDir() always appends "mmocpg" to whatever
+        // FabricLoader reports as the config directory, so the file a
+        // "previous process" wrote has to live at
+        // <configDir>/mmocpg/pending-reconcile.json for INSTANCE's own
+        // resolution of that same path to find it.
+        Path mmocpgDir = configDir.resolve("mmocpg");
+        Files.createDirectories(mmocpgDir);
+        // Simulates "a previous process already wrote this file" -- the
+        // exact shape persistToDisk itself produces, with a timestamp
+        // comfortably inside MAX_ENTRY_AGE so pruning is not what is under
+        // test here.
+        long freshTimestamp = System.currentTimeMillis() - Duration.ofMinutes(1).toMillis();
+        Files.writeString(mmocpgDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME),
+            "{\"pending\":{},\"claimInFlight\":{\"sess-1\":" + freshTimestamp + "}}");
+
+        Class<?> fabricLoaderImplClass = Class.forName("net.fabricmc.loader.impl.FabricLoaderImpl");
+        fabricLoaderImplInstance = fabricLoaderImplClass.getField("INSTANCE").get(null);
+        fabricLoaderConfigDirField = fabricLoaderImplClass.getDeclaredField("configDir");
+        fabricLoaderConfigDirField.setAccessible(true);
+        previousFabricLoaderConfigDir = fabricLoaderConfigDirField.get(fabricLoaderImplInstance);
+        fabricLoaderConfigDirField.set(fabricLoaderImplInstance, configDir);
+
+        SingleClassReloadingClassLoader isolatedLoader = new SingleClassReloadingClassLoader(
+            PendingReconcileTrackerTest.class.getClassLoader(), "dev.nategriff.mmocpg.PendingReconcileTracker");
+        // Loaded but deliberately NOT initialised yet (`initialize=false`):
+        // <clinit> -- and with it INSTANCE's own field initialiser -- must
+        // not run until AFTER the FabricLoader hijack above is already in
+        // place.
+        Class<?> freshClass = Class.forName(
+            "dev.nategriff.mmocpg.PendingReconcileTracker", false, isolatedLoader);
+
+        // Reading a static field via reflection is an active use and forces
+        // <clinit> to run now, per JLS 12.4.1/12.4.2 -- this is the actual
+        // moment production's own `INSTANCE = new
+        // PendingReconcileTracker(resolveRealStorageDir())` field
+        // initialiser executes, for the very first time, for this
+        // (isolated) copy of the class.
+        Object freshInstance;
+        try {
+            freshInstance = freshClass.getField("INSTANCE").get(null);
+        } catch (ExceptionInInitializerError e) {
+            fail("PendingReconcileTracker's own static initialiser threw -- INSTANCE's field initialiser must "
+                + "never propagate an exception, only degrade gracefully (see loadFromDisk's own javadoc): " + e.getCause());
+            return;
+        }
+
+        Method isClaimInFlight = freshClass.getMethod("isClaimInFlight", String.class);
+        boolean inFlight;
+        try {
+            inFlight = (boolean) isClaimInFlight.invoke(freshInstance, "sess-1");
+        } catch (InvocationTargetException e) {
+            throw new AssertionError("isClaimInFlight must never throw", e.getCause());
+        }
+
+        assertTrue(inFlight,
+            "PendingReconcileTracker.INSTANCE's own field initialiser -- the real static-init path production "
+                + "uses, not a test-only bypass -- must load a claimInFlight marker a previous process left on "
+                + "disk. Before B1's fix, MAX_ENTRY_AGE (declared after INSTANCE) read null inside INSTANCE's own "
+                + "constructor's loadFromDisk() call, NPE'd, was silently swallowed, and left this false -- "
+                + "exactly issue #88's fix shipping inert.");
+    }
+
+    // ------------------------------------------------------------------
+    // Should-fix #5: both halves of the tracker's disk persistence used to
+    // fail completely silently -- no log, no failing test -- which is
+    // exactly how B1 above shipped broken in the first place (a code
+    // defect, not a corrupt file, went unnoticed). Both catch blocks now log
+    // at warn with the throwable, and the write side additionally retries a
+    // transient Files.move failure a bounded number of times before giving
+    // up. CapturingAppender hooks the real Log4j2 backend (log4j-slf4j2-impl
+    // is on this module's own runtime classpath -- see build.gradle) at the
+    // "mmocpg" logger name MmoCpgMod.LOGGER actually uses, rather than
+    // asserting on some stand-in logger a production code path never
+    // touches.
+    // ------------------------------------------------------------------
+
+    /**
+     * A minimal Log4j2 {@link AbstractAppender} that just remembers every
+     * {@link LogEvent} handed to it. Registered directly on the
+     * {@value MmoCpgMod#MOD_ID} logger — the same one {@link
+     * MmoCpgMod#LOGGER} is — for the duration of one test, via {@link
+     * #captureWarnings()}/{@link #stopCapturing()}, so a test can assert
+     * that a specific call actually logged something, not merely that it
+     * did not throw.
+     */
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<LogEvent> events = new CopyOnWriteArrayList<>();
+
+        CapturingAppender() {
+            super("PendingReconcileTrackerTest-capture", null, null, false, Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            events.add(event.toImmutable());
+        }
+
+        boolean loggedWarnWithThrowable(String messageFragment) {
+            return events.stream().anyMatch(e ->
+                e.getLevel() == Level.WARN
+                    && e.getThrown() != null
+                    && e.getMessage().getFormattedMessage().contains(messageFragment));
+        }
+    }
+
+    private CapturingAppender capturingAppender;
+    private Logger capturedLogger;
+
+    private CapturingAppender captureWarnings() {
+        LoggerContext context = (LoggerContext) LogManager.getContext(false);
+        capturedLogger = context.getLogger(MmoCpgMod.MOD_ID);
+        capturingAppender = new CapturingAppender();
+        capturingAppender.start();
+        capturedLogger.addAppender(capturingAppender);
+        return capturingAppender;
+    }
+
+    @AfterEach
+    void stopCapturingWarnings() {
+        if (capturedLogger != null) {
+            capturedLogger.removeAppender(capturingAppender);
+            capturingAppender.stop();
+            capturedLogger = null;
+        }
+    }
+
+    /**
+     * The read side: a file that exists but fails to parse must both
+     * degrade gracefully (unchanged behaviour) <em>and</em> now log at warn
+     * with the throwable — before this fix, this exact case (a code defect,
+     * not a corrupt file — see B1) was hidden with no log and no failing
+     * test, which is precisely how it shipped broken.
+     */
+    @Test
+    void loadFromDiskLogsAWarningWhenAnExistingFileFailsToParse(@TempDir Path storageDir) throws Exception {
+        Files.writeString(storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME), "{ not valid json ]");
+        CapturingAppender appender = captureWarnings();
+
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        assertNull(tracker.pendingClaimedStates("sess-1"), "a malformed file must still degrade to nothing pending");
+        assertFalse(tracker.isClaimInFlight("sess-1"), "a malformed file must still degrade to nothing in flight");
+        assertTrue(appender.loggedWarnWithThrowable("failed to load"),
+            "a file that exists but fails to load must be logged at warn with its throwable, not swallowed silently");
+    }
+
+    /**
+     * The companion "ordinary, expected" case: a file that simply does not
+     * exist yet (nothing has ever failed or been left in flight) must
+     * <em>not</em> log anything — {@link
+     * PendingReconcileTracker#loadFromDisk}'s early return for this case
+     * happens before the try/catch the new logging lives in, so this also
+     * guards against a future change accidentally moving the log statement
+     * somewhere that fires on every ordinary, log-spam-free startup.
+     */
+    @Test
+    void loadFromDiskLogsNothingWhenTheFileSimplyDoesNotExistYet(@TempDir Path storageDir) {
+        CapturingAppender appender = captureWarnings();
+
+        new PendingReconcileTracker(storageDir);
+
+        assertTrue(appender.events.isEmpty(), "the ordinary 'nothing recorded yet' case must not log anything");
+    }
+
+    /**
+     * The write side: {@link PendingReconcileTracker#moveIntoPlace} retries
+     * a transient {@link Files#move} failure rather than giving up on the
+     * first attempt. {@code storageFile} is made to point at a
+     * <em>non-empty directory</em> — a target no {@link Files#move} call
+     * with {@code ATOMIC_MOVE}/{@code REPLACE_EXISTING} can ever succeed
+     * against, portably across filesystems, standing in for a real
+     * transient lock (an AV scanner briefly holding the file open, the
+     * reported real-world trigger) without needing to reproduce one — so
+     * this proves the <em>bounded</em> half of the fix: it must eventually
+     * give up and rethrow, in roughly {@link
+     * PendingReconcileTracker#MOVE_RETRY_ATTEMPTS} {@code - 1} retry delays'
+     * worth of time, not hang forever and not fail after a single attempt
+     * either.
+     */
+    @Test
+    void moveIntoPlaceRetriesABoundedNumberOfTimesBeforeGivingUp(@TempDir Path storageDir) throws Exception {
+        // Constructed against a clean (nonexistent-file) directory first, so
+        // this test's own obstruction below is not also mistaken by
+        // loadFromDisk for something worth logging about.
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+        Path storageFile = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME);
+        Files.createDirectory(storageFile);
+        Files.writeString(storageFile.resolve("not-empty.txt"), "x");
+        Path tmp = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME + ".tmp");
+        Files.writeString(tmp, "{}");
+
+        long start = System.nanoTime();
+        try {
+            tracker.moveIntoPlace(tmp);
+            fail("moving onto a non-empty directory must never succeed");
+        } catch (IOException expected) {
+            // The exact failure reason is filesystem-specific (FileSystemException,
+            // DirectoryNotEmptyException, ...); only that it is an IOException,
+            // and that it is the one moveIntoPlace itself surfaces, matters here.
+        }
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+        // MOVE_RETRY_DELAY_MILLIS itself is private -- 20 is duplicated from
+        // production here deliberately, the same way other tests in this
+        // suite pin a production constant's current value rather than
+        // reading it back, so a change to the delay is a visible, deliberate
+        // edit to this assertion too, not a silent, unnoticed drift.
+        long minExpectedMillis = (PendingReconcileTracker.MOVE_RETRY_ATTEMPTS - 1) * 20L;
+        assertTrue(elapsedMillis >= minExpectedMillis,
+            "with MOVE_RETRY_ATTEMPTS (" + PendingReconcileTracker.MOVE_RETRY_ATTEMPTS + ") attempts there must be "
+                + "at least (attempts - 1) real retry delays between them, or this never actually retried at "
+                + "all: elapsed " + elapsedMillis + "ms, expected >= " + minExpectedMillis + "ms");
+        assertTrue(elapsedMillis < 5_000,
+            "must give up within a small, bounded number of attempts, not retry indefinitely: elapsed "
+                + elapsedMillis + "ms");
+    }
+
+    /**
+     * The recovery half: a failure that clears <em>within</em> the retry
+     * budget must let the write actually succeed, not merely fail slower.
+     * The source file this test's {@code tmp} names does not exist for the
+     * first attempt (guaranteeing {@link Files#move} throws {@code
+     * NoSuchFileException}, an {@link IOException}), and a background
+     * thread creates it a few milliseconds later — comfortably inside the
+     * first retry delay — so the second attempt finds it and succeeds.
+     */
+    @Test
+    void moveIntoPlaceSucceedsOnceATransientFailureClearsWithinTheRetryBudget(@TempDir Path storageDir) throws Exception {
+        Path storageFile = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME);
+        Path tmp = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME + ".tmp");
+        // tmp deliberately does not exist yet -- the first Files.move
+        // attempt (source missing) throws NoSuchFileException.
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        Thread delayedCreate = new Thread(() -> {
+            try {
+                Thread.sleep(5);
+                Files.writeString(tmp, "{}");
+            } catch (Exception ignored) {
+                // Best-effort for this test's own fixture thread; a failure
+                // here shows up as the assertion below failing instead.
+            }
+        }, "moveIntoPlace-test-delayed-create");
+        delayedCreate.setDaemon(true);
+        delayedCreate.start();
+
+        tracker.moveIntoPlace(tmp);
+
+        assertTrue(Files.exists(storageFile), "the move must have succeeded once the source file appeared");
+        assertEquals("{}", Files.readString(storageFile));
+        delayedCreate.join();
+    }
+
+    /**
+     * End-to-end through the real mutating-method path (not {@code
+     * moveIntoPlace} directly): a write that fails every attempt must still
+     * leave the in-memory state correct (best-effort, matching {@code
+     * markClaimInFlight}'s existing contract) <em>and</em> now log at warn
+     * with the throwable, instead of vanishing with no trace the way it did
+     * before this fix — the AV-scanner-holds-the-file-open scenario the
+     * brief describes.
+     */
+    @Test
+    void persistToDiskLogsAWarningWhenEveryMoveAttemptFails(@TempDir Path storageDir) throws Exception {
+        // Constructed against a clean directory first, for the same reason
+        // as moveIntoPlaceRetriesABoundedNumberOfTimesBeforeGivingUp above.
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+        Path storageFile = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME);
+        Files.createDirectory(storageFile);
+        Files.writeString(storageFile.resolve("not-empty.txt"), "x");
+        CapturingAppender appender = captureWarnings();
+
+        tracker.markClaimInFlight("sess-1");
+
+        assertTrue(tracker.isClaimInFlight("sess-1"),
+            "the in-memory state must still be correct even though persisting it to disk failed");
+        assertTrue(appender.loggedWarnWithThrowable("failed to persist"),
+            "a write that fails every attempt must be logged at warn with its throwable, not swallowed silently");
     }
 }

@@ -219,8 +219,66 @@ public class ImportTab implements VaultTab {
      * UI. This field now changes only at the two points named above: set the
      * instant a chain actually starts, cleared the instant it actually ends,
      * regardless of how many rebuilds happened in between.
+     *
+     * <p><b>B3 — {@code static}, not per-instance.</b> Race-fix Finding 1
+     * above only closes the gap for a rebuild of the <em>same</em> {@code
+     * ImportTab} instance (a tab switch away and back). {@code VaultScreen}'s
+     * constructor builds a fresh tab list — a fresh {@code ImportTab} among
+     * them — every time the vault screen opens (keybind or {@code /vault}),
+     * so a plain instance field left this guard unable to see a run a
+     * <em>different</em>, now-superseded instance had already dispatched:
+     * pressing Esc mid-run and reopening with the keybind handed the player a
+     * brand-new {@code ImportTab} whose fresh, {@code false}
+     * {@code importRunInFlight} knew nothing about it, and a fresh scan (not
+     * yet caught up to a removal still mid-flight — see the class javadoc's
+     * "Where the selection lives" section) could still show the very stack
+     * already being sent. A second "Send Selected" click there dispatched a
+     * second, independent {@code removeAndConfirm}/{@code importItems} chain
+     * for the same physical item; the removal command is idempotent, so both
+     * chains' read-backs could report confirmed and both mint into the vault
+     * — credited twice for one item. Mirrors {@code ShopTab}'s identical fix
+     * for its own "Sell inventory" bulk button ({@code
+     * ShopTab.inventorySellInFlight}), which the same review that caught this
+     * cites verbatim: {@code ShopTab}'s comment there names <em>why</em> its
+     * own instance does not survive a screen close and reopen, and this
+     * class's "Send Selected" is structurally identical to that button, not
+     * to {@code ShopTab}'s per-row Buy/Sell ({@code ShopTab.inFlight}, keyed
+     * per {@code sell:<subcategory>}/{@code buy:<subcategory>}) — one click
+     * here always dispatches one run over however many slots are ticked, the
+     * same "one bulk action, one outstanding-run slot" shape {@code
+     * ShopTab.inventorySellInFlight} has, not "one outstanding slot per
+     * independently-clickable row" the way {@code ShopTab.inFlight} is keyed.
+     * A per-slot guard was considered (the brief that reported this asked
+     * for one "if practical") and rejected for the same reason {@code
+     * ShopTab} rejected a finer-grained lock for its own bulk sell path
+     * (see {@code ShopTab.sellRowFromInventory}'s javadoc): this run is a
+     * single sequential dispatch chain over the whole selection, not N
+     * independently-lockable ones, so a per-slot set would only ever be
+     * fully held or fully empty in practice while adding real complexity
+     * (acquiring/releasing per slot as {@link #dispatchImportStack}'s
+     * recursion reaches and finishes each one) for no genuine increase in
+     * concurrency.
      */
-    private boolean importRunInFlight;
+    private static boolean importRunInFlight;
+
+    /**
+     * The <em>current</em> "Send Selected" button, replaced by every {@link
+     * #buildControls} — including a fresh {@code ImportTab}'s first {@link
+     * #build()} after a screen reopen. B3's cross-instance counterpart to
+     * {@link #sendButton}: {@link #finishImportRun}'s completion can land
+     * after the instance that dispatched it has been superseded by a screen
+     * close/reopen, and re-enabling only {@code this} (stale) instance's own,
+     * now off-screen {@link #sendButton} would leave the <em>live</em>
+     * button — built by whichever instance is actually on screen when the
+     * run finishes — stuck disabled forever, since nothing else would ever
+     * flip it back on. Mirrors {@code ShopTab.currentInventorySellButton}
+     * exactly, for the identical reason. {@code null} until the first {@link
+     * #buildControls}, or in a test that never called it — {@link
+     * #useSendButtonForTests} sets both this and {@link #sendButton}
+     * together so every pre-existing single-instance test keeps seeing
+     * {@code this} as its own live instance, unchanged.
+     */
+    private static Button currentSendButton;
 
     /**
      * Bumped every time {@link #layout} runs — i.e. every {@link #build} and
@@ -427,6 +485,9 @@ public class ImportTab implements VaultTab {
         sendButton = Button.builder(Component.literal(""), b -> runImport())
             .bounds(sendButtonLeft(), CONTROL_Y, SEND_BUTTON_WIDTH, CONTROL_HEIGHT)
             .build();
+        // B3: this instance's button is now the live one -- see
+        // currentSendButton's own javadoc.
+        currentSendButton = sendButton;
         screen.addRenderableWidget(sendButton);
         refreshSendButton();
     }
@@ -515,6 +576,15 @@ public class ImportTab implements VaultTab {
      * clicking (the button is already disabled the instant a run starts), but
      * enforced here the same way {@code ShopTab.buildInventorySellButton} enforces
      * its own in-flight flag, rather than merely hoped for.
+     *
+     * <p>Touches only {@code this} instance's own {@link #sendButton}, {@link
+     * #sendLocked} and {@link #selectedSlots} — correct whenever {@code this}
+     * is the live instance (every call site except one: a press, a build, or
+     * this same instance's own run finishing), which is also the only case
+     * where those per-instance fields are the right ones to read from at
+     * all. {@link #finishImportRun} is the one call site that is not
+     * guaranteed to be the live instance (B3) and handles the cross-instance
+     * case separately, through {@link #currentSendButton}, rather than here.
      */
     private void refreshSendButton() {
         Button button = this.sendButton;
@@ -975,11 +1045,48 @@ public class ImportTab implements VaultTab {
         // on the generation match too would leave the flag stuck true forever
         // the first time a rebuild happened mid-run, since nothing else would
         // ever clear it -- refusing every future run, not just the racing one
-        // this guard exists to stop. refreshSendButton() reads the CURRENT
-        // sendLocked/selectedSlots either way, so re-arming the button here is
-        // correct for whichever build is actually live now, stale run or not.
+        // this guard exists to stop. Now that importRunInFlight is static
+        // (B3), clearing it here unblocks every ImportTab instance, not just
+        // this one.
         importRunInFlight = false;
-        refreshSendButton();
+        if (currentSendButton == null || currentSendButton == sendButton) {
+            // this is still the live instance (the ordinary case, and the one
+            // every pre-existing test exercises) -- refreshSendButton() reads
+            // the CURRENT sendLocked/selectedSlots either way, so re-arming
+            // the button here is correct for whichever build is actually
+            // live now, stale generation or not.
+            refreshSendButton();
+        } else {
+            // B3: a screen close/reopen replaced this instance (and its own
+            // sendButton) with a different, live one while this run was
+            // still outstanding -- refreshSendButton() above would only ever
+            // touch this now-superseded instance's own, off-screen button,
+            // which matters for nothing once the screen has moved on (see
+            // ShopTab's "the screen was closed" case for why that alone is
+            // harmless). The live button belongs to an instance this one has
+            // no reference to and cannot safely read sendLocked/selectedSlots
+            // from -- but the live instance's own scan was necessarily taken
+            // AFTER this run started (a fresh ImportTab always re-scans on
+            // construction), so it already reflects whatever this run has
+            // physically done to the inventory by now; the only thing this
+            // run's own completion can still leave stale on it is the
+            // disabled flag importRunInFlight itself forced at that build.
+            // Mirrors ShopTab.finishTrade's preference for the live button
+            // over a stale captured one. Conservatively locked (not simply
+            // re-enabled) when this run confirmed a removal, for the same
+            // reason sendLocked itself is set below: the live instance's
+            // already-taken scan cannot know about a removal this run
+            // confirms AFTER that scan happened, so treating it as an
+            // unresolved physical change -- exactly what sendLocked already
+            // means -- is the safe default rather than guessing it is fine
+            // to re-arm immediately.
+            if (importedCount > 0) {
+                currentSendButton.setMessage(Component.literal(LOCKED_LABEL));
+                currentSendButton.active = false;
+            } else {
+                currentSendButton.active = true;
+            }
+        }
         // The completion callback still fires even for a superseded run: a test
         // driving dispatchImportStack directly (without going through a second
         // layout() call) never sees myGeneration diverge, and production's own
@@ -1059,10 +1166,34 @@ public class ImportTab implements VaultTab {
      * {@link Button} on its own needs nothing but the game registries, so the
      * test builds a real one and this hands it to the same
      * {@link #refreshSendButton} the production button goes through.
+     *
+     * <p>Also marks {@code this} as the live instance ({@link
+     * #currentSendButton}, B3), the same way {@link #buildControls} does —
+     * so every pre-existing single-instance test keeps seeing {@code this} as
+     * its own live instance, and only a test that deliberately builds a
+     * <em>second</em> instance (to stand in for a screen close/reopen) needs
+     * to call this again on that second instance to move liveness onto it,
+     * exactly as a real reopen would.
      */
     void useSendButtonForTests(Button button) {
         this.sendButton = button;
+        currentSendButton = button;
         refreshSendButton();
+    }
+
+    /**
+     * Test-only reset of the shared static state B3 introduced ({@link
+     * #importRunInFlight}, {@link #currentSendButton}) — the same convention
+     * {@code ShopTab.resetSharedStateForTests} follows for its own analogous
+     * fields. Production code never needs this — the process only ever runs
+     * one {@code ImportTab} lineage — but a test suite that constructs a
+     * fresh {@code ImportTab} per method would otherwise see one test's
+     * in-flight run or button leak into the next, since these fields now
+     * belong to the class, not the instance.
+     */
+    static void resetSharedStateForTests() {
+        importRunInFlight = false;
+        currentSendButton = null;
     }
 
     @Override

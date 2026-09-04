@@ -103,6 +103,16 @@ class ImportTabTest {
 
     @BeforeEach
     void setUp() throws IOException {
+        // B3: importRunInFlight and currentSendButton are now static (see
+        // their own javadoc) so a fresh ImportTab's guard can see a run
+        // dispatched by a DIFFERENT, superseded instance -- matching
+        // ShopTab.inFlight/tradeButtons' own cross-instance survival. Reset
+        // here for the same reason ShopTabTest resets ShopTab's analogous
+        // static state in its own @BeforeEach: this class only ever runs one
+        // ImportTab lineage in production, but a test suite constructing a
+        // fresh instance per method would otherwise see one test's in-flight
+        // run or button leak into the next.
+        ImportTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();
@@ -827,6 +837,160 @@ class ImportTabTest {
         ImportTab.ImportRunResult result = importSelected(client, new FakeConfirmingRemover());
         assertEquals(1, result.importedCount(), "importRunInFlight must not be stuck true forever once the "
             + "pending run genuinely finishes");
+    }
+
+    // ------------------------------------------------------------------
+    // B3: importRunInFlight/currentSendButton are now static, closing the
+    // gap the two tests above never covered -- both call layout() twice on
+    // the SAME tab instance, standing in for a same-instance rebuild
+    // (VaultScreen.switchTo re-selecting an already-active tab), never for a
+    // full screen close/reopen, which VaultScreen's constructor answers with
+    // a genuinely NEW ImportTab instance. Mirrors ShopTabTest's own
+    // secondInstanceSeesAnInFlightTradeStartedByAnEarlierInstance and
+    // secondInstanceCannotStartASellFromInventoryRunWhileAnEarlierOneIsInFlight
+    // for the identical shape.
+    // ------------------------------------------------------------------
+
+    /**
+     * The bug this fix closes: before {@code importRunInFlight} was made
+     * static, a brand-new {@code ImportTab} — standing in for a screen
+     * close/reopen mid-run — had its own fresh, {@code false}
+     * {@code importRunInFlight} and knew nothing about a different
+     * instance's still-outstanding run, so its own fresh scan (which can
+     * still show a stack whose removal has not visibly landed yet — see the
+     * class javadoc's "Where the selection lives" section) let a second
+     * "Send Selected" press dispatch a second, independent
+     * {@code removeAndConfirm}/mint chain for the same physical item. Since
+     * the removal command is idempotent, both chains' read-backs could
+     * report confirmed and both mint into the vault. Uses
+     * {@link HoldingConfirmingRemover} — which never answers its own
+     * confirmation callback — so this proves the refusal by construction
+     * (the first instance's removal is provably still unconfirmed when the
+     * second instance attempts its own) rather than by a timing coincidence
+     * that would have passed even with no guard at all.
+     */
+    @Test
+    void aFreshInstanceCannotStartASendWhileAnEarlierInstancesRunIsStillPending() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        Button firstButton = sendButton();
+        tab.useSendButtonForTests(firstButton);
+
+        // The first (original) instance's run: genuinely pending, not a
+        // synchronous round trip.
+        tab.importSelected(client, remover);
+        assertEquals(List.of(0), remover.attemptedSlots, "the first instance's removal must have been attempted");
+        assertFalse(firstButton.active, "the button must be disabled the instant dispatch starts");
+
+        // A genuinely different ImportTab instance -- its own fresh fields,
+        // its own executors -- primed against the exact same scan, exactly
+        // what a full screen close/reopen hands the player while the
+        // original instance's run is still outstanding. Its own fresh scan
+        // still shows the same stack, per the failure scenario above.
+        ImportTab reopened = new ImportTab(
+            InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
+        reopened.layout(List.of(stack(0, COAL, 5)), 10);
+        Button secondButton = sendButton();
+        reopened.useSendButtonForTests(secondButton);
+
+        assertFalse(secondButton.active,
+            "a fresh ImportTab's own button must come back disabled while a different instance's run is "
+                + "still outstanding");
+
+        reopened.importSelected(client, remover);
+
+        assertEquals(List.of(0), remover.attemptedSlots,
+            "a fresh ImportTab must be refused before it ever attempts a second removeAndConfirm for a slot "
+                + "an earlier, different instance's still-pending run already attempted");
+
+        // Only now does the ORIGINAL instance's run settle -- it must
+        // complete normally, and the vault must see exactly one call for
+        // this slot, never two.
+        remover.releaseAll(true);
+        drainImport();
+
+        assertEquals(1, importRequests.size(),
+            "only one vault call may ever happen for this slot once the pending run's confirmation lands");
+    }
+
+    /**
+     * The button-recovery half of the same fix: once a stale, cross-instance
+     * run finishes having confirmed nothing (e.g. the player picked the item
+     * back up before the read-back landed), the <em>live</em> instance's own
+     * button — not the now-superseded original instance's, which is off
+     * screen and touching it would be inert — must be re-enabled, routed
+     * through the static {@code currentSendButton} reference the way
+     * {@code ShopTab.currentInventorySellButton} routes its own analogous
+     * cross-instance re-enable. Without this, a fresh instance's button
+     * would stay stuck disabled forever once its own build happened to land
+     * while a different, now-abandoned instance's run was still pending,
+     * since nothing else would ever flip it back on.
+     */
+    @Test
+    void theLiveInstancesButtonIsReEnabledOnceAnEarlierStaleRunFinishesConfirmingNothing() {
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        tab.useSendButtonForTests(sendButton());
+
+        tab.importSelected(client, remover);
+
+        ImportTab reopened = new ImportTab(
+            InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
+        reopened.layout(List.of(stack(0, COAL, 5)), 10);
+        Button reopenedButton = sendButton();
+        reopened.useSendButtonForTests(reopenedButton);
+        assertFalse(reopenedButton.active, "must start disabled -- the first instance's run is still pending");
+
+        // The stale (first instance's) run's removal never actually
+        // confirms. dispatchImportStack's "not confirmed" branch recurses
+        // synchronously past the end of the (one-item) selection, so
+        // finishImportRun runs inline here -- nothing to drain.
+        remover.releaseAll(false);
+
+        assertTrue(reopenedButton.active,
+            "the live (reopened) instance's own button must be re-enabled once the stale run finishes, even "
+                + "though the run that finished belongs to a different, no-longer-displayed instance");
+        assertEquals(0, importRequests.size(), "nothing was confirmed removed, so the vault must never have been called");
+    }
+
+    /**
+     * The conservative counterpart: when the stale, cross-instance run
+     * <em>did</em> confirm and mint something, the live instance's button
+     * must come back locked, not simply re-enabled — the live instance's own
+     * scan was necessarily taken before this confirmation happened (a fresh
+     * {@code ImportTab} always re-scans on construction, but construction
+     * here precedes the release below), so it cannot know the physical
+     * inventory just changed under it. This mirrors {@code sendLocked}'s own
+     * "a run that removed stacks leaves the button dead until the next
+     * build" reasoning, applied across the instance boundary instead of
+     * within one instance's own rebuild.
+     */
+    @Test
+    void theLiveInstancesButtonIsLockedOnceAnEarlierStaleRunFinishesHavingImportedSomething() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        tab.useSendButtonForTests(sendButton());
+
+        tab.importSelected(client, remover);
+
+        ImportTab reopened = new ImportTab(
+            InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
+        reopened.layout(List.of(stack(0, COAL, 5)), 10);
+        Button reopenedButton = sendButton();
+        reopened.useSendButtonForTests(reopenedButton);
+
+        remover.releaseAll(true);
+        drainImport();
+
+        assertEquals(1, importRequests.size(), "the stale run's own item must still have reached the vault exactly once");
+        assertFalse(reopenedButton.active,
+            "the live instance's button must come back locked, not re-enabled, once a stale run actually "
+                + "confirmed and minted something it could not have known about");
+        assertNotEquals("Send Selected (1)", reopenedButton.getMessage().getString(),
+            "and the label must say why it is dead, matching aRunThatImportedSomethingLocksTheSendButton's "
+                + "same-instance convention");
     }
 
     // ------------------------------------------------------------------

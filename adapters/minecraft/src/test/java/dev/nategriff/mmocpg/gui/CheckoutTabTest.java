@@ -1695,6 +1695,119 @@ class CheckoutTabTest {
     }
 
     // ------------------------------------------------------------------
+    // B4: finishClaim must reconcile/record its PendingReconcileTracker
+    // bookkeeping off the sessionId dispatchClaim captured at the top of its
+    // own run, not the live sessionDetail field -- applyOutcome can null
+    // sessionDetail out from under a run still waiting on its own
+    // confirmation (a tab-switch-triggered refresh whose getActiveSession
+    // call fails lands here -- see anUnreachableVaultLandsOnTheStatusOnlyViewOnceDrained
+    // above for the same production path driven in isolation), and before
+    // this fix that silently skipped both the reconcile attempt
+    // (closeSession's own guard) and the failure recording (the
+    // sent > 0 && ... guard around recordFailure/clear) -- leaving the
+    // session Active and the tracker completely empty for a claim whose
+    // gives had already landed, with no warning shown either.
+    // ------------------------------------------------------------------
+
+    /**
+     * Reproduces the brief's exact failure scenario: a claim is genuinely
+     * still confirming ({@link HoldingClaimDispatcher} never answers on its
+     * own) when the player switches tabs and back, triggering a fresh
+     * {@link CheckoutTab#refreshSession} whose {@code getActiveSession}
+     * lookup fails against an unreachable vault -- landing on {@code
+     * applyOutcome}'s failure branch, which nulls {@link
+     * CheckoutTab#sessionDetail}. The original claim's own confirmation then
+     * settles. Before B4, {@code finishClaim}'s reconcile/failure-recording
+     * guard read that now-null field instead of the {@code sessionId}
+     * {@code dispatchClaim} captured, so {@code closeSession} returned
+     * {@code false} without attempting reconcile at all and the failure
+     * record was never written either -- only {@code clearClaimInFlight}
+     * (unconditional, and already using the captured id even before this
+     * fix) ran, removing the one marker that had been protecting the
+     * session and leaving it Active with nothing tracked.
+     */
+    @Test
+    void finishClaimReconcilesOffTheCapturedSessionIdEvenWhenSessionDetailGoesNullMidRun() throws IOException {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, button);
+        assertEquals(1, holding.callCount, "the claim must have dispatched");
+        assertEquals(0, reconcileRequests.size(), "reconcile must not run until the confirmation pass settles");
+
+        // Simulates the tab-switch-triggered refresh failure landing mid-claim:
+        // a fresh refreshSession call against an unreachable vault fails, and
+        // applyOutcome's failure branch nulls sessionDetail -- the same
+        // production path anUnreachableVaultLandsOnTheStatusOnlyViewOnceDrained
+        // drives in isolation, here interleaved with a still-pending claim.
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+        tab.refreshSession(unreachable);
+        background.runNext();
+        renderThread.runNext();
+        assertFalse(tab.claimAvailable(), "sessionDetail must have gone null for this to be a real reproduction");
+
+        // Only now does the ORIGINAL claim's confirmation settle -- after
+        // sessionDetail is already null.
+        holding.release(confirmAll(holding.lastDispatches));
+
+        assertEquals(1, reconcileRequests.size(),
+            "finishClaim must still reconcile off the sessionId captured at dispatch even though sessionDetail "
+                + "is now null -- before B4 this silently skipped reconcile entirely");
+        assertTrue(reconcileRequests.getFirst().contains("row-1"));
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a successful reconcile must clear any pending entry -- proving recordFailure/clear ran off the "
+                + "captured id, not the (now null) live sessionDetail");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID),
+            "the run must not still read as in flight once it has genuinely finished");
+    }
+
+    /**
+     * The failure-recording half of the same fix: when {@link
+     * #sessionDetail} has gone null mid-run <em>and</em> the reconcile
+     * itself then fails (a doubly-unlucky vault), the confirmed items must
+     * still be recorded for {@link PendingReconcileTracker#recordFailure}'s
+     * retry — not silently dropped the way the {@code sessionDetail != null}
+     * guard used to drop them.
+     */
+    @Test
+    void aFailedReconcileIsStillRecordedWhenSessionDetailGoesNullMidRun() throws IOException {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+        reconcileResponseStatus = 500;
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, button);
+
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+        tab.refreshSession(unreachable);
+        background.runNext();
+        renderThread.runNext();
+        assertFalse(tab.claimAvailable());
+
+        holding.release(confirmAll(holding.lastDispatches));
+
+        assertEquals(1, reconcileRequests.size(), "the reconcile attempt itself must still have been made");
+        List<VaultApiClient.LiveItemState> pending = PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID);
+        assertNotNull(pending,
+            "a failed reconcile must still be recorded for retry even though sessionDetail went null mid-run -- "
+                + "before B4 the sent > 0 && sessionDetail != null guard silently dropped this");
+        assertEquals("row-1", pending.getFirst().itemId());
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID),
+            "a finished run -- successful or failed -- must never still read as in flight");
+    }
+
+    // ------------------------------------------------------------------
     // Layout budget
     // ------------------------------------------------------------------
 

@@ -229,6 +229,44 @@ public class CheckoutSessionKeeper {
      * at any louder level that is log spam about a condition the player already
      * knows about from every other tab.
      *
+     * <h2>Skips a session with a claim genuinely in flight (B5)</h2>
+     *
+     * <p>Before this check existed, this method heartbeated whatever session
+     * {@code getActiveSession} reported {@code Active} unconditionally —
+     * including one {@link PendingReconcileTracker#isClaimInFlight} reports
+     * still in flight from a <em>previous</em> process (issue #88: the
+     * marker survives an Alt+F4 via {@link PendingReconcileTracker}'s disk
+     * persistence). {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s own
+     * javadoc justifies its 30-minute prune on the premise that "any session
+     * this tracker still has [a {@code claimInFlight}] entry for has
+     * certainly already been swept server-side" by then — a premise this
+     * method used to quietly defeat: heartbeating that session every 60
+     * seconds kept it {@code Active} indefinitely, so the vault's own
+     * abandon sweeper (5 minutes with no heartbeat) never fired, and 30
+     * minutes later {@link PendingReconcileTracker#loadFromDisk} pruned the
+     * now-stale marker on the next relaunch while the session was still
+     * genuinely {@code Active} — {@code addClaimButton} then rendered a
+     * fresh, enabled Claim button for a session whose items were already
+     * given out once, and clicking it duplicated them. Skipping the
+     * heartbeat here restores the premise: an in-flight claim that never
+     * gets to finish now goes properly {@code Abandoned}/{@code Locked} on
+     * the vault's own schedule instead of being propped up forever, which
+     * — per {@code CheckoutSessionKeeper.reconcileActiveSession}'s own
+     * "either branch trades a duplication risk for a strictly safer one"
+     * reasoning for the identical marker — is the correct, contained
+     * failure mode for a claim this process cannot itself resolve, not a
+     * new risk.
+     *
+     * <p>Deliberately does <em>not</em> skip a session {@link
+     * PendingReconcileTracker#pendingClaimedStates} reports pending
+     * (issue #60's failed-reconcile retry case): that session's items were
+     * already confirmed given and the vault still needs to hear about them,
+     * so this class keeps heartbeating it for as long as it takes the
+     * player to notice and press "Retry closing session" — an intentional,
+     * unbounded-in-practice exception to the reasoning above, not an
+     * oversight. See {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s own
+     * javadoc for the resulting (accepted) gap between the two cases.
+     *
      * <p>Package-private so {@code CheckoutSessionKeeperTest} can drive a tick
      * directly instead of waiting a real minute on a real scheduler. Same
      * testability concession {@code ShopTab}'s executor-injection constructor and
@@ -251,6 +289,15 @@ public class CheckoutSessionKeeper {
                 // body and leaves an absent field null, so the id is not assumed
                 // present just because the call did not throw. Same guard
                 // CheckoutTab.build applies to the same response.
+                return;
+            }
+            if (PendingReconcileTracker.INSTANCE.isClaimInFlight(session.id())) {
+                // B5: see this method's own javadoc. Left un-heartbeated on
+                // purpose, so the vault's abandon sweeper can eventually
+                // reclaim a claim this process never got to finish, rather
+                // than pinning it Active forever.
+                MmoCpgMod.LOGGER.debug(
+                    "skipping heartbeat for session {} -- a claim is still in flight for it", session.id());
                 return;
             }
             client.heartbeat(session.id(), List.of());
