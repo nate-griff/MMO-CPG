@@ -993,6 +993,81 @@ class ImportTabTest {
                 + "same-instance convention");
     }
 
+    /**
+     * Important #1 (review of the original B3 fix): a stale, cross-instance
+     * lock must survive the live instance's own next ordinary interaction,
+     * not just persist until the next line of test code. Before this fix,
+     * {@code finishImportRun}'s cross-instance branch set only the {@link
+     * Button}'s own {@code active} flag — nothing the live instance's {@code
+     * refreshSendButton()} itself consults. Since a checkbox click ({@link
+     * ImportTab#setSelected}) calls exactly that method, and the live
+     * instance's own {@code sendLocked} was never touched by the stale
+     * run's completion, a single tick anywhere re-armed the "locked" button
+     * as "Send Selected (1)" — and a press then sent {@code
+     * removeAndConfirm} against a slot the stale run had already emptied,
+     * which (an already-empty slot confirms on the very first read-back)
+     * minted the same physical item a second time. Not a rebuild-shaped gap
+     * like the ones {@code sendLocked} itself already covers — reachable by
+     * the single most ordinary next action on the tab.
+     */
+    @Test
+    void aStaleRunsLockSurvivesTheLiveInstancesNextCheckboxClick() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        tab.useSendButtonForTests(sendButton());
+
+        tab.importSelected(client, remover);
+
+        ImportTab reopened = new ImportTab(
+            InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
+        reopened.layout(List.of(stack(0, COAL, 5)), 10);
+        Button reopenedButton = sendButton();
+        reopened.useSendButtonForTests(reopenedButton);
+
+        remover.releaseAll(true);
+        drainImport();
+        assertFalse(reopenedButton.active, "sanity check: the live button must be locked before this test's own click");
+
+        // The single most ordinary next action on a live tab: tick (or
+        // untick and re-tick) a checkbox. Must not resurrect a lock a
+        // different instance's stale run just placed.
+        reopened.setSelected(0, false);
+        reopened.setSelected(0, true);
+
+        assertFalse(reopenedButton.active,
+            "an ordinary checkbox click must not re-arm a button a stale, cross-instance run just locked -- "
+                + "doing so lets the very next Send Selected press re-mint an already-imported item");
+        assertNotEquals("Send Selected (1)", reopenedButton.getMessage().getString(),
+            "the label must still say why it is dead, not silently revert to the ordinary count label");
+    }
+
+    /** Same property as {@link #aStaleRunsLockSurvivesTheLiveInstancesNextCheckboxClick} for the other {@code refreshSendButton()} call site. */
+    @Test
+    void aStaleRunsLockSurvivesTheLiveInstancesNextSelectAll() {
+        importServer(body -> 200);
+        HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+        tab.useSendButtonForTests(sendButton());
+
+        tab.importSelected(client, remover);
+
+        ImportTab reopened = new ImportTab(
+            InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
+        reopened.layout(List.of(stack(0, COAL, 5)), 10);
+        Button reopenedButton = sendButton();
+        reopened.useSendButtonForTests(reopenedButton);
+
+        remover.releaseAll(true);
+        drainImport();
+        assertFalse(reopenedButton.active, "sanity check: the live button must be locked before this test's own click");
+
+        reopened.setAllSelected(true);
+
+        assertFalse(reopenedButton.active,
+            "Select All must not re-arm a button a stale, cross-instance run just locked");
+    }
+
     // ------------------------------------------------------------------
     // Issue #66: the mint call itself must not block the render thread.
     // Every test above this point uses ManualExecutor for both mint and

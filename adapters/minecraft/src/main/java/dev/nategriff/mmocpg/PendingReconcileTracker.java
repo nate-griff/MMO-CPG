@@ -200,21 +200,36 @@ public final class PendingReconcileTracker {
      * a correctness problem) and avoids ever pruning something a slow but
      * still-legitimate retry needs.
      *
-     * <p>That reasoning does <em>not</em> extend to a {@link #pending}
-     * (recordFailure) entry the same way: {@code heartbeatTick} deliberately
-     * keeps heartbeating <em>that</em> session for as long as the player
-     * might still come back and press "Retry closing session" (issue #60) —
-     * so a session this tracker still has a {@code pending} entry for is
-     * not guaranteed swept server-side by 30 minutes, only by however much
-     * longer the player leaves it un-retried. This threshold still applies
-     * to it (a wide, one-size-fits-both margin is simpler than two separate
-     * ones, and a pruned-but-still-Active retry entry is a UX regression —
-     * the player has to reopen the tab to re-derive it — not a duplication
-     * risk the way a wrongly-pruned {@code claimInFlight} entry would be),
-     * but the javadoc here previously overclaimed that both maps' entries
-     * were equally covered, which was only true by accident, while {@link
-     * #isClaimInFlight} was itself dead code (see this class's own commit
-     * history around issue #88's fix landing broken).
+     * <p><b>That reasoning does <em>not</em> extend to a {@link #pending}
+     * (recordFailure) entry, and this threshold's application to that map
+     * is a known, tracked gap (issue #116), not a second safe case.</b>
+     * {@code heartbeatTick} deliberately keeps heartbeating <em>that</em>
+     * session for as long as the player might still come back and press
+     * "Retry closing session" (issue #60) — so a session this tracker still
+     * has a {@code pending} entry for is <em>not</em> guaranteed swept
+     * server-side by 30 minutes, only by however much longer the player
+     * leaves it un-retried, which can easily exceed this threshold. If a
+     * player leaves a failed reconcile un-retried for 30+ minutes and then
+     * relaunches, this same prune drops the {@code pending} entry while the
+     * session is still genuinely {@code Active} server-side with the player
+     * already holding the confirmed items — and unlike an ordinary claim,
+     * {@code CheckoutTab.retryReconcile} has no way to re-derive a pruned
+     * entry (it reads {@link #pendingClaimedStates} as its only source),
+     * so a rebuild's {@code addClaimButton} is left with neither a pending
+     * entry nor an in-flight marker to justify anything but a fresh,
+     * enabled Claim button — the same class of duplication {@link
+     * #claimInFlight}'s own case above closes, via a longer, ordinary-play
+     * window instead of a crash-timing race. This one-size-fits-both
+     * threshold was kept anyway for this pass rather than given its own,
+     * longer (or absent) value for {@code pending} specifically, because
+     * that split is a design choice for its own task, not a one-line
+     * follow-on to the {@code claimInFlight} fix above — see issue #116 for
+     * the options considered. The javadoc here previously overclaimed that
+     * both maps' entries were equally covered by the 30-minute reasoning,
+     * which was only true by accident while {@link #isClaimInFlight} was
+     * itself dead code (see this class's own commit history around issue
+     * #88's fix landing broken) — that overclaim is corrected here, not
+     * the underlying gap it was hiding.
      *
      * <p><b>Declared, and initialised, ahead of {@link #INSTANCE} for a
      * reason that is not merely stylistic:</b> static initialisers run in

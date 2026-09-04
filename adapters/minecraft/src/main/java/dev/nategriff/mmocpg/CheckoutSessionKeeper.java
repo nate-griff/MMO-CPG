@@ -262,10 +262,11 @@ public class CheckoutSessionKeeper {
      * (issue #60's failed-reconcile retry case): that session's items were
      * already confirmed given and the vault still needs to hear about them,
      * so this class keeps heartbeating it for as long as it takes the
-     * player to notice and press "Retry closing session" — an intentional,
-     * unbounded-in-practice exception to the reasoning above, not an
-     * oversight. See {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s own
-     * javadoc for the resulting (accepted) gap between the two cases.
+     * player to notice and press "Retry closing session" — an intentional
+     * exception to the reasoning above, not an oversight. See {@link
+     * PendingReconcileTracker#MAX_ENTRY_AGE}'s own javadoc for the real,
+     * narrower, tracked (issue #116) duplication-risk gap this exception
+     * leaves between the two cases — not merely a UX rough edge.
      *
      * <p>Package-private so {@code CheckoutSessionKeeperTest} can drive a tick
      * directly instead of waiting a real minute on a real scheduler. Same

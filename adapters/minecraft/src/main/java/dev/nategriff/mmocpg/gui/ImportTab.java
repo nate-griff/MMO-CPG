@@ -281,6 +281,38 @@ public class ImportTab implements VaultTab {
     private static Button currentSendButton;
 
     /**
+     * {@code true} exactly when a <em>different, now-superseded</em>
+     * instance's stale run locked {@link #currentSendButton} on its way out
+     * — the cross-instance branch of {@link #finishImportRun} — and the
+     * <em>live</em> instance's own {@link #sendLocked} has no way to know
+     * it. Without this, {@link #refreshSendButton} recomputes {@code
+     * button.active} solely from {@code this} instance's own {@link
+     * #sendLocked}/{@link #selectedSlots}, which the cross-instance branch
+     * never touches (it cannot safely touch a different instance's private
+     * fields) — so the very next ordinary interaction on the live instance
+     * ({@link #setSelected}, any checkbox click, or {@link
+     * #setAllSelected}) calls {@link #refreshSendButton} and silently
+     * re-arms a button {@link #finishImportRun} just locked, since {@code
+     * this.sendLocked} is still {@code false}. A player who then clicks
+     * "Send Selected" dispatches {@code removeAndConfirm} against a slot
+     * the stale run already emptied — idempotent-command shaped, so it
+     * confirms empty on the first read-back and mints the same physical
+     * item a second time. Exactly the family of duplication B3 exists to
+     * close, reachable by an entirely ordinary next click, not a rebuild.
+     *
+     * <p>Static for the same reason {@link #importRunInFlight} and {@link
+     * #currentSendButton} are: it describes a fact about the shared,
+     * currently-live button, not about any one instance. Set in the
+     * cross-instance branch of {@link #finishImportRun} (mirroring whatever
+     * it decides {@link #currentSendButton}'s own state should be), read by
+     * {@link #refreshSendButton} alongside {@link #sendLocked}, and cleared
+     * only by {@link #layout} — exactly {@link #sendLocked}'s own "dead
+     * until the next build" contract, extended to cover a lock this
+     * instance did not itself set.
+     */
+    private static boolean staleRunLockedSend;
+
+    /**
      * Bumped every time {@link #layout} runs — i.e. every {@link #build} and
      * every direct test call — and captured by {@link #importSelected} at the
      * start of a run. An in-flight run's completion callbacks compare their
@@ -456,6 +488,13 @@ public class ImportTab implements VaultTab {
         this.visibleCount = Math.min(this.scanned.size(), Math.max(0, rowCapacity));
         this.scrollOffset = 0;
         this.sendLocked = false;
+        // B3 fix (Important #1): a stale, cross-instance lock must not
+        // survive past the next build the way sendLocked itself does not --
+        // a fresh layout() means a fresh scan, so whatever an earlier,
+        // now-superseded instance's run locked this button over is no
+        // longer relevant to what THIS scan shows. See staleRunLockedSend's
+        // own javadoc.
+        staleRunLockedSend = false;
         // importRunInFlight is deliberately NOT reset here -- see its own
         // javadoc (race-fix Finding 1, sdd/issues-76-78-race-fix-brief.md).
         // Resetting it on every rebuild -- including VaultScreen.switchTo
@@ -585,15 +624,23 @@ public class ImportTab implements VaultTab {
      * all. {@link #finishImportRun} is the one call site that is not
      * guaranteed to be the live instance (B3) and handles the cross-instance
      * case separately, through {@link #currentSendButton}, rather than here.
+     *
+     * <p>{@link #staleRunLockedSend} wins alongside {@link #sendLocked} —
+     * Important #1's fix: a lock a <em>different</em> instance's stale run
+     * placed on this same live button must survive an ordinary checkbox
+     * click ({@link #setSelected}/{@link #setAllSelected} both call this),
+     * not just a rebuild's own {@link #sendLocked}. See that field's own
+     * javadoc for the exact duplication this closes.
      */
     private void refreshSendButton() {
         Button button = this.sendButton;
         if (button == null) {
             return;
         }
+        boolean locked = sendLocked || staleRunLockedSend;
         button.setMessage(Component.literal(
-            sendLocked ? LOCKED_LABEL : "Send Selected (" + selectedSlots.size() + ")"));
-        button.active = !sendLocked && !importRunInFlight && !selectedSlots.isEmpty();
+            locked ? LOCKED_LABEL : "Send Selected (" + selectedSlots.size() + ")"));
+        button.active = !locked && !importRunInFlight && !selectedSlots.isEmpty();
     }
 
     /** The stacks the window currently puts on screen. */
@@ -1080,11 +1127,22 @@ public class ImportTab implements VaultTab {
             // unresolved physical change -- exactly what sendLocked already
             // means -- is the safe default rather than guessing it is fine
             // to re-arm immediately.
+            //
+            // staleRunLockedSend is set/cleared alongside the button itself
+            // (Important #1's fix): setting only the Button's own active
+            // flag here left it re-armable by the live instance's very next
+            // ordinary interaction, since refreshSendButton() recomputes
+            // active from the LIVE instance's own sendLocked (still false --
+            // it never ran this stale run) rather than from anything this
+            // branch touches. See staleRunLockedSend's own javadoc for the
+            // exact duplication that gap reopened.
             if (importedCount > 0) {
                 currentSendButton.setMessage(Component.literal(LOCKED_LABEL));
                 currentSendButton.active = false;
+                staleRunLockedSend = true;
             } else {
                 currentSendButton.active = true;
+                staleRunLockedSend = false;
             }
         }
         // The completion callback still fires even for a superseded run: a test
@@ -1183,17 +1241,19 @@ public class ImportTab implements VaultTab {
 
     /**
      * Test-only reset of the shared static state B3 introduced ({@link
-     * #importRunInFlight}, {@link #currentSendButton}) — the same convention
-     * {@code ShopTab.resetSharedStateForTests} follows for its own analogous
+     * #importRunInFlight}, {@link #currentSendButton}, {@link
+     * #staleRunLockedSend}) — the same convention {@code
+     * ShopTab.resetSharedStateForTests} follows for its own analogous
      * fields. Production code never needs this — the process only ever runs
      * one {@code ImportTab} lineage — but a test suite that constructs a
      * fresh {@code ImportTab} per method would otherwise see one test's
-     * in-flight run or button leak into the next, since these fields now
-     * belong to the class, not the instance.
+     * in-flight run, button, or lock leak into the next, since these fields
+     * now belong to the class, not the instance.
      */
     static void resetSharedStateForTests() {
         importRunInFlight = false;
         currentSendButton = null;
+        staleRunLockedSend = false;
     }
 
     @Override
