@@ -293,7 +293,18 @@ func main() {
 	// full argument.
 	sweepCtx, cancelSweep := context.WithCancel(context.Background())
 	defer cancelSweep()
-	go reconcile.StartAbandonSweeper(sweepCtx, sqlDB, queries, 60*time.Second, 5*time.Minute)
+	// The never-heartbeat timeout (rc.2 stabilization B2) is an hour, not the
+	// same 5 minutes as the heartbeat timeout: the dashboard is the only
+	// place a checkout session is actually created in Phase 1, and it never
+	// calls the heartbeat endpoint at all, so a session with no heartbeat yet
+	// just means "checked out from the dashboard, game not launched yet" --
+	// not "abandoned". An hour is on the same order as how long a player
+	// might reasonably take between checking an item out on a phone or work
+	// laptop and actually launching Minecraft; it is a judgment call (the
+	// review left the exact number open), not a precisely-tuned constant --
+	// see internal/reconcile/abandon.go's doc comment on SweepAbandonedSessions
+	// for the full split-predicate rationale.
+	go reconcile.StartAbandonSweeper(sweepCtx, sqlDB, queries, 60*time.Second, 5*time.Minute, time.Hour)
 	// Shares sweepCtx with the abandon sweeper above (issue #72 item 3b): a
 	// single signal-triggered cancellation (below) stops every background
 	// hygiene loop this process runs, not just one of them. See

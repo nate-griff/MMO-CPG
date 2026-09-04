@@ -130,11 +130,17 @@ func assertItemVaultState(t *testing.T, q *db.Queries, itemID, want string) {
 	}
 }
 
+// longRunning is a processStartedAt far enough in the past that Should-fix
+// #1's restart grace period never applies. Tests exercising steady-state
+// heartbeat/never-heartbeat behavior pass this so they mean exactly what they
+// meant before that fix existed.
+var longRunning = time.Now().UTC().Add(-24 * time.Hour)
+
 func TestSweepFlipsStaleSessionAndLocksItems(t *testing.T) {
 	q, sqlDB := newTestQueries(t)
 	seedStaleSession(t, q, sqlDB, 10*time.Minute)
 
-	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatalf("SweepAbandonedSessions: %v", err)
 	}
@@ -160,7 +166,7 @@ func TestSweepFlipsStaleSessionSeededInSQLiteTimestampFormat(t *testing.T) {
 	q, sqlDB := newTestQueries(t)
 	seedStaleSessionSQLiteTimestampFormat(t, q, sqlDB, 10*time.Minute)
 
-	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatalf("SweepAbandonedSessions: %v", err)
 	}
@@ -185,7 +191,7 @@ func TestSweepIgnoresRecentSessionWithNoHeartbeatYet(t *testing.T) {
 		t.Fatalf("seeding fresh session: %v", err)
 	}
 
-	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatalf("SweepAbandonedSessions: %v", err)
 	}
@@ -211,7 +217,7 @@ func TestSweepIgnoresAlreadyReconciledSession(t *testing.T) {
 		t.Fatalf("returning item: %v", err)
 	}
 
-	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, 5*time.Minute)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
 	if err != nil {
 		t.Fatalf("SweepAbandonedSessions: %v", err)
 	}
@@ -240,8 +246,11 @@ func TestSweepSessionAbortsWhenReconciledAfterCandidateRead(t *testing.T) {
 	q, sqlDB := newTestQueries(t)
 	seedStaleSession(t, q, sqlDB, 10*time.Minute)
 
-	cutoff := time.Now().UTC().Add(-5 * time.Minute)
-	candidates, err := q.ListStaleActiveSessions(t.Context(), cutoff)
+	heartbeatCutoff := time.Now().UTC().Add(-5 * time.Minute)
+	neverHeartbeatCutoff := time.Now().UTC().Add(-time.Hour)
+	candidates, err := q.ListStaleActiveSessions(t.Context(), db.ListStaleActiveSessionsParams{
+		HeartbeatCutoff: sql.NullTime{Time: heartbeatCutoff, Valid: true}, NeverHeartbeatCutoff: neverHeartbeatCutoff,
+	})
 	if err != nil {
 		t.Fatalf("ListStaleActiveSessions: %v", err)
 	}
@@ -261,7 +270,7 @@ func TestSweepSessionAbortsWhenReconciledAfterCandidateRead(t *testing.T) {
 		t.Fatalf("simulating concurrent reconcile (session): %v", err)
 	}
 
-	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", cutoff)
+	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", heartbeatCutoff, neverHeartbeatCutoff)
 	if err != nil {
 		t.Fatalf("sweepSession must abort cleanly on a lost race, got error: %v", err)
 	}
@@ -281,8 +290,11 @@ func TestSweepSessionAbortsWhenHeartbeatArrivesAfterCandidateRead(t *testing.T) 
 	q, sqlDB := newTestQueries(t)
 	seedStaleSession(t, q, sqlDB, 10*time.Minute)
 
-	cutoff := time.Now().UTC().Add(-5 * time.Minute)
-	candidates, err := q.ListStaleActiveSessions(t.Context(), cutoff)
+	heartbeatCutoff := time.Now().UTC().Add(-5 * time.Minute)
+	neverHeartbeatCutoff := time.Now().UTC().Add(-time.Hour)
+	candidates, err := q.ListStaleActiveSessions(t.Context(), db.ListStaleActiveSessionsParams{
+		HeartbeatCutoff: sql.NullTime{Time: heartbeatCutoff, Valid: true}, NeverHeartbeatCutoff: neverHeartbeatCutoff,
+	})
 	if err != nil {
 		t.Fatalf("ListStaleActiveSessions: %v", err)
 	}
@@ -296,7 +308,7 @@ func TestSweepSessionAbortsWhenHeartbeatArrivesAfterCandidateRead(t *testing.T) 
 		t.Fatalf("simulating concurrent heartbeat: %v", err)
 	}
 
-	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", cutoff)
+	flipped, err := sweepSession(t.Context(), sqlDB, q, "session-1", heartbeatCutoff, neverHeartbeatCutoff)
 	if err != nil {
 		t.Fatalf("sweepSession must abort cleanly on a lost race, got error: %v", err)
 	}
@@ -321,7 +333,7 @@ func TestStartAbandonSweeperRunsOnIntervalAndStopsOnCancel(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		StartAbandonSweeper(ctx, sqlDB, q, 10*time.Millisecond, 5*time.Minute)
+		StartAbandonSweeper(ctx, sqlDB, q, 10*time.Millisecond, 5*time.Minute, time.Hour)
 	}()
 
 	deadline := time.Now().Add(10 * time.Second)
@@ -362,4 +374,170 @@ func TestMarkCanonicalItemLockedRequiresCheckedOut(t *testing.T) {
 		t.Fatalf("expected sql.ErrNoRows for an item that is not CheckedOut, got %v", err)
 	}
 	assertItemVaultState(t, q, "item-1", "Stored")
+}
+
+// seedNeverHeartbeatedSession creates one player, one Active checkout session
+// that started startedAgo ago and has never received a heartbeat
+// (last_heartbeat_at NULL - exactly what a dashboard-only checkout looks
+// like, since dashboard/src/ never calls the heartbeat endpoint), and one
+// CheckedOut item belonging to it.
+func seedNeverHeartbeatedSession(t *testing.T, q *db.Queries, sqlDB *sql.DB, startedAgo time.Duration) {
+	t.Helper()
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, err := json.Marshal([]string{"item-1"})
+	if err != nil {
+		t.Fatalf("marshalling item ids: %v", err)
+	}
+	startedAt := time.Now().UTC().Add(-startedAgo)
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, status) VALUES (?, ?, 'minecraft', ?, ?, NULL, 'Active')`,
+		"session-1", player.ID, string(itemIDs), startedAt,
+	); err != nil {
+		t.Fatalf("seeding never-heartbeated session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id) VALUES ('item-1', ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'CheckedOut', 'minecraft', 'session-1')`,
+		player.ID,
+	); err != nil {
+		t.Fatalf("seeding checked-out item: %v", err)
+	}
+}
+
+// TestSweepIgnoresNeverHeartbeatedSessionPast5Minutes is B2's core regression
+// test. A dashboard-only checkout (phone, work laptop, game not running yet)
+// never heartbeats at all - dashboard/src/api.ts has no heartbeat call. Before
+// the fix, ListStaleActiveSessions/MarkCheckoutSessionAbandoned treated
+// "last_heartbeat_at IS NULL" as equivalent to "last_heartbeat_at < cutoff",
+// so this session would be abandoned and its item permanently Locked (no
+// admin-unlock tooling in Phase 1) just 5 minutes after a perfectly normal
+// checkout, before the player even launched the game.
+func TestSweepIgnoresNeverHeartbeatedSessionPast5Minutes(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedNeverHeartbeatedSession(t, q, sqlDB, 10*time.Minute)
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 sessions swept (never heartbeated, within the long grace window), got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Active")
+	assertItemVaultState(t, q, "item-1", "CheckedOut")
+}
+
+// TestSweepReturnsNeverHeartbeatedSessionToStoredAfterLongWindow is B2's other
+// half: a never-heartbeated session is eventually judged abandoned once
+// started_at clears the much longer never-heartbeat window, but because it
+// never handed anything to a live game (no heartbeat ever arrived to prove
+// otherwise), its items come home to Stored rather than being stranded
+// Locked.
+func TestSweepReturnsNeverHeartbeatedSessionToStoredAfterLongWindow(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedNeverHeartbeatedSession(t, q, sqlDB, 2*time.Hour)
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 session swept, got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Stored")
+
+	item, err := q.GetCanonicalItemByID(t.Context(), "item-1")
+	if err != nil {
+		t.Fatalf("GetCanonicalItemByID: %v", err)
+	}
+	if item.CheckedOutToGameID.Valid || item.CheckedOutToSessionID.Valid {
+		t.Errorf("expected checked-out pointers cleared, got game=%v session=%v", item.CheckedOutToGameID, item.CheckedOutToSessionID)
+	}
+}
+
+// TestSweepProtectsLiveSessionDuringRestartGracePeriod is Should-fix #1's
+// regression test. seedStaleSession-style fixtures always set started_at ==
+// last_heartbeat_at, so this seeds its own fixture with an explicit
+// last_heartbeat_at just past the 5-minute heartbeat timeout - reproducing a
+// session that was heartbeating fine until a ~5-minute vault outage
+// swallowed its last few heartbeat attempts. processStartedAt is set to 30
+// seconds ago, simulating the sweeper's first tick (60s after main.go starts
+// it) right after the vault came back from that outage. Without the grace
+// period, cutoff = now-5min would already be past this session's last
+// heartbeat and it would be wrongly Locked before it gets a chance to prove
+// itself alive with a fresh heartbeat to the now-live vault.
+func TestSweepProtectsLiveSessionDuringRestartGracePeriod(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, _ := json.Marshal([]string{"item-1"})
+	startedAt := time.Now().UTC().Add(-1 * time.Hour)
+	lastHeartbeat := time.Now().UTC().Add(-(5*time.Minute + time.Second))
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, status) VALUES (?, ?, 'minecraft', ?, ?, ?, 'Active')`,
+		"session-1", player.ID, string(itemIDs), startedAt, lastHeartbeat,
+	); err != nil {
+		t.Fatalf("seeding session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id) VALUES ('item-1', ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'CheckedOut', 'minecraft', 'session-1')`,
+		player.ID,
+	); err != nil {
+		t.Fatalf("seeding checked-out item: %v", err)
+	}
+
+	processStartedAt := time.Now().UTC().Add(-30 * time.Second)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, processStartedAt, 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("expected 0 sessions swept (protected by restart grace period), got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Active")
+	assertItemVaultState(t, q, "item-1", "CheckedOut")
+}
+
+// TestSweepFlipsGenuinelyStaleSessionOnceGraceHasElapsed is the counterpart to
+// TestSweepProtectsLiveSessionDuringRestartGracePeriod: the exact same fixture
+// (last heartbeat just past 5 minutes stale), but with a processStartedAt far
+// in the past. This proves the restart-grace fix does not change behavior for
+// the already-covered case - a session that genuinely went quiet for 5+
+// minutes on a long-running process must still be swept exactly as before.
+func TestSweepFlipsGenuinelyStaleSessionOnceGraceHasElapsed(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	player, err := q.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	itemIDs, _ := json.Marshal([]string{"item-1"})
+	startedAt := time.Now().UTC().Add(-1 * time.Hour)
+	lastHeartbeat := time.Now().UTC().Add(-(5*time.Minute + time.Second))
+	if _, err := sqlDB.Exec(
+		`INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, status) VALUES (?, ?, 'minecraft', ?, ?, ?, 'Active')`,
+		"session-1", player.ID, string(itemIDs), startedAt, lastHeartbeat,
+	); err != nil {
+		t.Fatalf("seeding session: %v", err)
+	}
+	if _, err := sqlDB.Exec(
+		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, stats_json, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id) VALUES ('item-1', ?, 'Weapon', 'Sword', 7, 'Diamond', '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'CheckedOut', 'minecraft', 'session-1')`,
+		player.ID,
+	); err != nil {
+		t.Fatalf("seeding checked-out item: %v", err)
+	}
+
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 session swept, got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Locked")
 }

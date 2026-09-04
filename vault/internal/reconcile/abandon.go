@@ -14,37 +14,58 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 )
 
-// SweepAbandonedSessions flips any 'Active' checkout session whose
-// last_heartbeat_at (or, if it never got one, started_at) is older than
-// timeout to 'Abandoned', locking its items so they're excluded from any
-// new checkout until a manual reconciliation step runs - see Architecture
-// section 4's crash/abandon case and the spec's stated Phase 1 scope cut (no
-// admin unlock tooling yet; a Locked item is fixed via direct DB access).
-// It returns the number of sessions actually flipped.
+// SweepAbandonedSessions flips any 'Active' checkout session that looks
+// abandoned to 'Abandoned', reconciling its items so they're excluded from
+// any new checkout until a manual reconciliation step runs - see
+// Architecture section 4's crash/abandon case and the spec's stated Phase 1
+// scope cut (no admin unlock tooling yet; a Locked item is fixed via direct
+// DB access). It returns the number of sessions actually flipped.
 //
-// It takes both the *sql.DB and the *db.Queries, rather than the *db.Queries
-// alone that Task 10's brief specified, because each session's sweep has to
-// run in its own transaction and db.Queries deliberately hides the DBTX it was
-// built over - there is no way to reach BeginTx from it. This mirrors how
-// every other multi-write path in the vault is wired (api.SessionsHandler and
-// api.WalletHandler both carry Queries plus DB for exactly this reason).
+// "Abandoned" is judged by two independent rules (rc.2 stabilization B2 and
+// Should-fix #1 - both live in this one function because they touch the same
+// predicate: B2 needs a second timeout, and Should-fix #1's grace period has
+// to apply to each of the two resulting cutoffs identically, so computing
+// them side by side here is easier to get right than duplicating the grace
+// logic in two separate call sites):
 //
-// Concurrency, which is the whole point of this function: it runs in a
-// background goroutine against the same database as the live
-// Heartbeat/Reconcile handlers, so the candidate list below is only ever a
-// *hint*. Between reading it and writing, the mod can legitimately reconcile a
-// session or send a late heartbeat proving it is alive. Every real decision is
-// therefore re-made inside sweepSession's transaction, against the same cutoff,
-// as a compare-and-swap.
-func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, timeout time.Duration) (int, error) {
+//  1. A session that has heartbeated at least once is stale once
+//     last_heartbeat_at is older than heartbeatTimeout (a few minutes - once
+//     a live game has proven it's there, going quiet really does mean it's
+//     gone). Its items are Locked: they were live in a game the vault lost
+//     contact with, so their true state is unknown.
+//  2. A session that has NEVER heartbeated is stale only once started_at is
+//     older than the much longer neverHeartbeatTimeout. The dashboard - the
+//     only place checkout sessions are actually created in Phase 1 - never
+//     calls the heartbeat endpoint at all, so a player who checks an item
+//     out before launching the game must not be judged by rule 1's short
+//     window (that was B2: it permanently Locked a perfectly normal
+//     dashboard checkout's items 5 minutes after checkout, with no
+//     admin-unlock tooling to recover them). Because a session that matches
+//     this rule provably never handed anything to a live game, its items
+//     are returned straight to Stored instead of Locked - see sweepSession.
+//
+// Both cutoffs are also clamped to this process's own start time (Should-fix
+// #1): see graceAdjustedCutoff for why a sweep can't distinguish "the client
+// died" from "the vault was unreachable" using evidence gathered before this
+// process existed to observe anything.
+func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, processStartedAt time.Time, heartbeatTimeout, neverHeartbeatTimeout time.Duration) (int, error) {
 	// UTC, not local time: the staleness comparison happens in SQLite, which
 	// stores these timestamps as text and writes heartbeats with
 	// CURRENT_TIMESTAMP - always UTC. A local cutoff on a host east of UTC
 	// would look later than it is and sweep live sessions early; west of UTC
 	// it would never sweep anything. (Same trap adapterlink.go documents for
 	// device_links.expires_at.)
-	cutoff := time.Now().UTC().Add(-timeout)
-	candidates, err := q.ListStaleActiveSessions(ctx, cutoff)
+	now := time.Now().UTC()
+	heartbeatCutoff := graceAdjustedCutoff(now, processStartedAt, heartbeatTimeout)
+	neverHeartbeatCutoff := graceAdjustedCutoff(now, processStartedAt, neverHeartbeatTimeout)
+	candidates, err := q.ListStaleActiveSessions(ctx, db.ListStaleActiveSessionsParams{
+		// last_heartbeat_at is a nullable column, so sqlc types this
+		// parameter sql.NullTime even though it's always supplied - wrap it
+		// rather than leave it a bare time.Time (see queries.sql's comment on
+		// this query for the column-nullability rule sqlc infers from).
+		HeartbeatCutoff:      sql.NullTime{Time: heartbeatCutoff, Valid: true},
+		NeverHeartbeatCutoff: neverHeartbeatCutoff,
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -57,7 +78,7 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, t
 	// unswept run after run.
 	var errs []error
 	for _, candidate := range candidates {
-		flipped, err := sweepSession(ctx, sqlDB, q, candidate.ID, cutoff)
+		flipped, err := sweepSession(ctx, sqlDB, q, candidate.ID, heartbeatCutoff, neverHeartbeatCutoff)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("sweeping session %s: %w", candidate.ID, err))
 			continue
@@ -67,6 +88,44 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, t
 		}
 	}
 	return swept, errors.Join(errs...)
+}
+
+// graceAdjustedCutoff computes one branch's staleness cutoff, but refuses to
+// let a process's own recent restart count against a session (rc.2
+// stabilization Should-fix #1).
+//
+// The naive fix suggested by the initial review - cutoff := max(now-timeout,
+// processStartedAt) - is backwards. Substitute a concrete case: process
+// restarts at T0, first tick fires at T0+60s (main.go's ticker interval),
+// heartbeatTimeout is 5 minutes, and a session heartbeated at T0-2min (2
+// minutes before the restart - clearly still alive). That formula gives
+// cutoff = max(T0-4min, T0) = T0, and T0-2min < T0 is true, so the session
+// gets flagged - MORE aggressively than the unfixed sweeper, not less,
+// because pushing the cutoff to a more recent instant only ever makes the "<
+// cutoff" staleness test easier to satisfy.
+//
+// What actually gives a restarted process a fair grace period is pinning the
+// cutoff at processStartedAt-timeout - exactly where it would have sat the
+// instant the process started - for as long as the process has been up less
+// than timeout, then letting it resume tracking now-timeout normally once
+// that grace window has elapsed:
+//
+//   - Same example: cutoff = T0-5min. T0-2min is not older than that, so the
+//     live session is correctly left alone. A session that was already
+//     stale by more than a full timeout measured from process start itself
+//     (its evidence predates the restart entirely) is still caught
+//     immediately - only sessions whose staleness is wholly or partly
+//     explained by the process having just come back up get protected.
+//   - Once now has advanced timeout past processStartedAt, this returns
+//     exactly now.Add(-timeout): indistinguishable from having no grace
+//     period at all, which is what keeps this from changing behavior for a
+//     long-running process evaluating a session that has genuinely gone
+//     quiet.
+func graceAdjustedCutoff(now, processStartedAt time.Time, timeout time.Duration) time.Time {
+	if now.Sub(processStartedAt) < timeout {
+		return processStartedAt.Add(-timeout)
+	}
+	return now.Add(-timeout)
 }
 
 // sweepSession abandons one session and locks its items, atomically, or does
@@ -101,7 +160,7 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, t
 // this transaction is never in a read-first state to upgrade from. The
 // ordering above is kept anyway, and is still exactly correct, for the
 // decision-point reason alone.
-func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID string, cutoff time.Time) (bool, error) {
+func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID string, heartbeatCutoff, neverHeartbeatCutoff time.Time) (bool, error) {
 	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -110,13 +169,15 @@ func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID s
 	txQueries := q.WithTx(tx)
 
 	// MarkCheckoutSessionAbandoned re-evaluates the full staleness predicate
-	// against the same cutoff the candidate read used. sql.ErrNoRows means the
+	// against the same cutoffs the candidate read used. sql.ErrNoRows means the
 	// session stopped being stale-and-Active underneath us - the mod
 	// reconciled it, or heartbeat to prove it is alive - so this sweep lost the
 	// race and must abort cleanly, leaving the row exactly as the winner left
 	// it. That is a normal outcome, not an error: the next tick re-evaluates.
 	session, err := txQueries.MarkCheckoutSessionAbandoned(ctx, db.MarkCheckoutSessionAbandonedParams{
-		ID: sessionID, Cutoff: cutoff,
+		ID:                   sessionID,
+		HeartbeatCutoff:      sql.NullTime{Time: heartbeatCutoff, Valid: true},
+		NeverHeartbeatCutoff: neverHeartbeatCutoff,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -132,8 +193,26 @@ func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID s
 	if err := json.Unmarshal([]byte(session.ItemIdsJson), &itemIDs); err != nil {
 		return false, fmt.Errorf("parsing item_ids_json for session %s: %w", session.ID, err)
 	}
+
+	// session.LastHeartbeatAt tells us which branch of the predicate matched
+	// (see MarkCheckoutSessionAbandoned's doc comment): NULL means this
+	// session never heartbeated at all, so it provably never handed anything
+	// to a live game (B2) - its items go straight back to Stored rather than
+	// being stranded Locked with no admin-unlock tooling in Phase 1. A
+	// non-NULL value means it heartbeated at some point and then went quiet
+	// past heartbeatCutoff, so its true in-game state is unknown and it must
+	// be Locked, exactly as before this fix.
+	neverHeartbeated := !session.LastHeartbeatAt.Valid
 	for _, itemID := range itemIDs {
-		if _, err := txQueries.MarkCanonicalItemLocked(ctx, itemID); err != nil {
+		var itemErr error
+		if neverHeartbeated {
+			_, itemErr = txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
+				ID: itemID, VaultState: "Stored",
+			})
+		} else {
+			_, itemErr = txQueries.MarkCanonicalItemLocked(ctx, itemID)
+		}
+		if itemErr != nil {
 			// The item is no longer CheckedOut. Inside this transaction, after
 			// the session compare-and-swap succeeded, that cannot be a race -
 			// it is a pre-existing inconsistency (an item already Consumed,
@@ -143,10 +222,10 @@ func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID s
 			// its own. Aborting here would leave the session Active forever,
 			// retried and failing every tick, with its remaining items stranded
 			// CheckedOut and no admin tooling in Phase 1 to free them.
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(itemErr, sql.ErrNoRows) {
 				continue
 			}
-			return false, err
+			return false, itemErr
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -158,7 +237,13 @@ func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID s
 // StartAbandonSweeper runs SweepAbandonedSessions on a fixed interval until
 // ctx is cancelled. Intended to be launched with `go StartAbandonSweeper(...)`
 // from main.go - it never returns on its own.
-func StartAbandonSweeper(ctx context.Context, sqlDB *sql.DB, q *db.Queries, interval, timeout time.Duration) {
+//
+// processStartedAt (Should-fix #1) is captured once, here, at the moment the
+// sweeper actually starts running - not per-tick - so every tick agrees on
+// how long this process has been up and graceAdjustedCutoff's grace period
+// counts down consistently across the whole process lifetime.
+func StartAbandonSweeper(ctx context.Context, sqlDB *sql.DB, q *db.Queries, interval, heartbeatTimeout, neverHeartbeatTimeout time.Duration) {
+	processStartedAt := time.Now().UTC()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -169,7 +254,7 @@ func StartAbandonSweeper(ctx context.Context, sqlDB *sql.DB, q *db.Queries, inte
 			// A sweep can partially succeed (see SweepAbandonedSessions), so
 			// the count and the error are both reported - never one instead of
 			// the other.
-			count, err := SweepAbandonedSessions(ctx, sqlDB, q, timeout)
+			count, err := SweepAbandonedSessions(ctx, sqlDB, q, processStartedAt, heartbeatTimeout, neverHeartbeatTimeout)
 			if count > 0 {
 				log.Printf("abandon sweep: flipped %d stale session(s) to Abandoned", count)
 			}

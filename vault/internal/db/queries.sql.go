@@ -1098,26 +1098,46 @@ func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopLi
 const listStaleActiveSessions = `-- name: ListStaleActiveSessions :many
 SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions
 WHERE status = 'Active' AND ended_at IS NULL
-  AND started_at < ?1
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?1)
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?1)
+    OR (last_heartbeat_at IS NULL AND started_at < ?2)
+  )
 `
 
+type ListStaleActiveSessionsParams struct {
+	HeartbeatCutoff      sql.NullTime `json:"heartbeat_cutoff"`
+	NeverHeartbeatCutoff time.Time    `json:"never_heartbeat_cutoff"`
+}
+
 // ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
-// sessions still Active whose adapter stopped heartbeating. The
-// `started_at < cutoff` clause matters independently of the heartbeat clause:
-// a session created seconds ago has no last_heartbeat_at yet, and must not be
-// swept merely for lacking one.
+// sessions still Active whose adapter stopped heartbeating.
+//
+// The predicate is split into two independent branches by whether a
+// heartbeat ever arrived at all (issue: rc.2 stabilization B2):
+//
+//   - A session that DID heartbeat at least once is judged by
+//     heartbeat_cutoff (a short window, e.g. 5 minutes): once a live game
+//     proved it was there, a few minutes of silence really does mean the
+//     game vanished.
+//   - A session that has NEVER heartbeated is judged by
+//     never_heartbeat_cutoff (a much longer window) against started_at
+//     instead. The dashboard - where every checkout session is actually
+//     created - never calls the heartbeat endpoint at all (confirmed: no
+//     occurrence of "heartbeat" anywhere in dashboard/src/), so a player who
+//     checks an item out from the dashboard before launching Minecraft would
+//     otherwise get their session judged abandoned by a clock meant for
+//     "the game stopped calling in", not "the game hasn't been launched
+//     yet". Collapsing both cases onto one short cutoff (the pre-fix
+//     behavior) permanently Locked a perfectly normal dashboard checkout's
+//     items after 5 minutes, with no admin-unlock tooling in Phase 1 to
+//     recover them.
 //
 // This is only a candidate list. It is read outside any transaction, so a
 // concurrent heartbeat or reconcile can change any of these rows before the
 // sweep gets round to writing; MarkCheckoutSessionAbandoned below re-evaluates
 // this exact predicate as a compare-and-swap before anything is written.
-// (started_at is compared before last_heartbeat_at so sqlc infers the cutoff
-// parameter from the NOT NULL column and types it time.Time; leading with the
-// nullable last_heartbeat_at gets it typed sql.NullTime, where an accidental
-// zero value would silently match nothing.)
-func (q *Queries) ListStaleActiveSessions(ctx context.Context, cutoff time.Time) ([]CheckoutSession, error) {
-	rows, err := q.db.QueryContext(ctx, listStaleActiveSessions, cutoff)
+func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActiveSessionsParams) ([]CheckoutSession, error) {
+	rows, err := q.db.QueryContext(ctx, listStaleActiveSessions, arg.HeartbeatCutoff, arg.NeverHeartbeatCutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -1249,14 +1269,17 @@ const markCheckoutSessionAbandoned = `-- name: MarkCheckoutSessionAbandoned :one
 UPDATE checkout_sessions SET status = 'Abandoned'
 WHERE id = ?1
   AND status = 'Active' AND ended_at IS NULL
-  AND started_at < ?2
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?2)
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?2)
+    OR (last_heartbeat_at IS NULL AND started_at < ?3)
+  )
 RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
 `
 
 type MarkCheckoutSessionAbandonedParams struct {
-	ID     string    `json:"id"`
-	Cutoff time.Time `json:"cutoff"`
+	ID                   string       `json:"id"`
+	HeartbeatCutoff      sql.NullTime `json:"heartbeat_cutoff"`
+	NeverHeartbeatCutoff time.Time    `json:"never_heartbeat_cutoff"`
 }
 
 // MarkCheckoutSessionAbandoned is the sweep's decision point, and is a
@@ -1265,15 +1288,24 @@ type MarkCheckoutSessionAbandonedParams struct {
 // matches into sql.ErrNoRows instead of a silent blind write.
 //
 // The WHERE clause deliberately repeats ListStaleActiveSessions' *whole*
-// staleness predicate, not just `status = 'Active'`. Between the candidate
-// read and this write, the mod can legitimately either reconcile the session
-// (status stops being 'Active' - caught by the status/ended_at clauses) or
-// simply send a late heartbeat that proves it is alive (status stays 'Active'
-// - caught only by the heartbeat clause). Re-checking staleness here is what
-// makes "this session is dead" a single atomic decision rather than a stale
-// one carried over from the earlier read.
+// staleness predicate (both branches - see that query's comment), not just
+// `status = 'Active'`. Between the candidate read and this write, the mod can
+// legitimately either reconcile the session (status stops being 'Active' -
+// caught by the status/ended_at clauses) or simply send a late heartbeat that
+// proves it is alive (status stays 'Active' - caught only by the heartbeat
+// clause, and also flips last_heartbeat_at from NULL to non-NULL, moving the
+// row from the never-heartbeat branch to the heartbeat branch out from under
+// this re-check). Re-checking staleness here is what makes "this session is
+// dead" a single atomic decision rather than a stale one carried over from
+// the earlier read.
+//
+// The caller tells the two branches apart on the row this returns: RETURNING
+// includes last_heartbeat_at, so `session.LastHeartbeatAt.Valid` is exactly
+// which branch matched - NULL means "never heartbeated", the only case where
+// it is safe to return the session's items straight to Stored instead of
+// Locked (see sweepSession).
 func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkCheckoutSessionAbandonedParams) (CheckoutSession, error) {
-	row := q.db.QueryRowContext(ctx, markCheckoutSessionAbandoned, arg.ID, arg.Cutoff)
+	row := q.db.QueryRowContext(ctx, markCheckoutSessionAbandoned, arg.ID, arg.HeartbeatCutoff, arg.NeverHeartbeatCutoff)
 	var i CheckoutSession
 	err := row.Scan(
 		&i.ID,

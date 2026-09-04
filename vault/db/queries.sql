@@ -222,24 +222,39 @@ UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
 UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?;
 
 -- ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
--- sessions still Active whose adapter stopped heartbeating. The
--- `started_at < cutoff` clause matters independently of the heartbeat clause:
--- a session created seconds ago has no last_heartbeat_at yet, and must not be
--- swept merely for lacking one.
+-- sessions still Active whose adapter stopped heartbeating.
+--
+-- The predicate is split into two independent branches by whether a
+-- heartbeat ever arrived at all (issue: rc.2 stabilization B2):
+--
+--   - A session that DID heartbeat at least once is judged by
+--     heartbeat_cutoff (a short window, e.g. 5 minutes): once a live game
+--     proved it was there, a few minutes of silence really does mean the
+--     game vanished.
+--   - A session that has NEVER heartbeated is judged by
+--     never_heartbeat_cutoff (a much longer window) against started_at
+--     instead. The dashboard - where every checkout session is actually
+--     created - never calls the heartbeat endpoint at all (confirmed: no
+--     occurrence of "heartbeat" anywhere in dashboard/src/), so a player who
+--     checks an item out from the dashboard before launching Minecraft would
+--     otherwise get their session judged abandoned by a clock meant for
+--     "the game stopped calling in", not "the game hasn't been launched
+--     yet". Collapsing both cases onto one short cutoff (the pre-fix
+--     behavior) permanently Locked a perfectly normal dashboard checkout's
+--     items after 5 minutes, with no admin-unlock tooling in Phase 1 to
+--     recover them.
 --
 -- This is only a candidate list. It is read outside any transaction, so a
 -- concurrent heartbeat or reconcile can change any of these rows before the
 -- sweep gets round to writing; MarkCheckoutSessionAbandoned below re-evaluates
 -- this exact predicate as a compare-and-swap before anything is written.
--- (started_at is compared before last_heartbeat_at so sqlc infers the cutoff
--- parameter from the NOT NULL column and types it time.Time; leading with the
--- nullable last_heartbeat_at gets it typed sql.NullTime, where an accidental
--- zero value would silently match nothing.)
 -- name: ListStaleActiveSessions :many
 SELECT * FROM checkout_sessions
 WHERE status = 'Active' AND ended_at IS NULL
-  AND started_at < sqlc.arg(cutoff)
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < sqlc.arg(cutoff));
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < sqlc.arg(heartbeat_cutoff))
+    OR (last_heartbeat_at IS NULL AND started_at < sqlc.arg(never_heartbeat_cutoff))
+  );
 
 -- MarkCheckoutSessionAbandoned is the sweep's decision point, and is a
 -- compare-and-swap in the same style as UpdateCanonicalItemCheckedOut /
@@ -247,19 +262,30 @@ WHERE status = 'Active' AND ended_at IS NULL
 -- matches into sql.ErrNoRows instead of a silent blind write.
 --
 -- The WHERE clause deliberately repeats ListStaleActiveSessions' *whole*
--- staleness predicate, not just `status = 'Active'`. Between the candidate
--- read and this write, the mod can legitimately either reconcile the session
--- (status stops being 'Active' - caught by the status/ended_at clauses) or
--- simply send a late heartbeat that proves it is alive (status stays 'Active'
--- - caught only by the heartbeat clause). Re-checking staleness here is what
--- makes "this session is dead" a single atomic decision rather than a stale
--- one carried over from the earlier read.
+-- staleness predicate (both branches - see that query's comment), not just
+-- `status = 'Active'`. Between the candidate read and this write, the mod can
+-- legitimately either reconcile the session (status stops being 'Active' -
+-- caught by the status/ended_at clauses) or simply send a late heartbeat that
+-- proves it is alive (status stays 'Active' - caught only by the heartbeat
+-- clause, and also flips last_heartbeat_at from NULL to non-NULL, moving the
+-- row from the never-heartbeat branch to the heartbeat branch out from under
+-- this re-check). Re-checking staleness here is what makes "this session is
+-- dead" a single atomic decision rather than a stale one carried over from
+-- the earlier read.
+--
+-- The caller tells the two branches apart on the row this returns: RETURNING
+-- includes last_heartbeat_at, so `session.LastHeartbeatAt.Valid` is exactly
+-- which branch matched - NULL means "never heartbeated", the only case where
+-- it is safe to return the session's items straight to Stored instead of
+-- Locked (see sweepSession).
 -- name: MarkCheckoutSessionAbandoned :one
 UPDATE checkout_sessions SET status = 'Abandoned'
 WHERE id = sqlc.arg(id)
   AND status = 'Active' AND ended_at IS NULL
-  AND started_at < sqlc.arg(cutoff)
-  AND (last_heartbeat_at IS NULL OR last_heartbeat_at < sqlc.arg(cutoff))
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < sqlc.arg(heartbeat_cutoff))
+    OR (last_heartbeat_at IS NULL AND started_at < sqlc.arg(never_heartbeat_cutoff))
+  )
 RETURNING *;
 
 -- MarkCanonicalItemLocked strands an item whose session was abandoned: it was
