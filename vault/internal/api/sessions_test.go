@@ -815,14 +815,49 @@ func TestHeartbeatRejectsAnotherPlayersSession(t *testing.T) {
 	}
 }
 
+// TestReconcileRejectsAnotherPlayersSession mirrors
+// TestHeartbeatRejectsAnotherPlayersSession above. Should-fix #4 moved
+// Reconcile off requireOwnedActiveSession (so it could add the
+// Reconciled/Abandoned status split that helper's plain Active-or-not check
+// can't express), so this exercises the rewritten ownership check directly
+// rather than relying on Heartbeat's coverage of a once-shared code path to
+// stand in for it.
+func TestReconcileRejectsAnotherPlayersSession(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	owner, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "owner"})
+	intruder, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-2", DiscordID: "d-2", Username: "intruder"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", owner.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	ownerCookie := seedSession(t, sessions, owner.ID)
+	sessionID := createSessionForItems(t, router, ownerCookie, "item-1")
+
+	intruderCookie := seedSession(t, sessions, intruder.ID)
+	rec := postSessionJSON(t, router, intruderCookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 0}},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 reconciling another player's session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	item := getItem(t, queries, "item-1")
+	if item.VaultState != "CheckedOut" || item.Quantity != 10 {
+		t.Errorf("expected the owner's item to be untouched, got state=%q qty=%d", item.VaultState, item.Quantity)
+	}
+	session := getCheckoutSession(t, queries, sessionID)
+	if session.Status != "Active" {
+		t.Errorf("expected the owner's session to remain Active, got %q", session.Status)
+	}
+}
+
 // TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup is item 5's
-// fix applied to requireOwnedActiveSession (shared by Heartbeat and
-// Reconcile), mirroring TestGetSessionReturns500ForGenuineDriverFailure:
-// before the fix, both callers folded *any* error out of
-// requireOwnedActiveSession -- including a real driver/DB failure on its own
-// GetCheckoutSessionByID call -- into a flat 404. Dropping the table out from
-// under an otherwise-valid, Active session simulates that genuine failure, so
-// it must now surface as 500.
+// fix applied to requireOwnedActiveSession, mirroring
+// TestGetSessionReturns500ForGenuineDriverFailure: before the fix, its caller
+// folded *any* error out of requireOwnedActiveSession -- including a real
+// driver/DB failure on its own GetCheckoutSessionByID call -- into a flat
+// 404. Dropping the table out from under an otherwise-valid, Active session
+// simulates that genuine failure, so it must now surface as 500.
+// TestReconcileReturns500ForGenuineDriverFailureOnSessionLookup below pins
+// the identical contract for Reconcile's own, separate session resolution.
 func TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
@@ -838,6 +873,33 @@ func TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup(t *testing.T)
 
 	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
 		"items": []map[string]any{{"itemId": "item-1", "durability": 0.5}},
+	})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a genuine driver failure resolving the session, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestReconcileReturns500ForGenuineDriverFailureOnSessionLookup is
+// TestHeartbeatReturns500ForGenuineDriverFailureOnSessionLookup's counterpart
+// for Reconcile's own GetCheckoutSessionByID call (Should-fix #4 moved this
+// off the shared requireOwnedActiveSession helper): a genuine driver failure
+// must still surface as 500, not get folded into the new 404/409/200 status
+// mapping.
+func TestReconcileReturns500ForGenuineDriverFailureOnSessionLookup(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	if _, err := sqlDB.Exec(`DROP TABLE checkout_sessions`); err != nil {
+		t.Fatalf("dropping checkout_sessions to simulate a driver failure: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 0}},
 	})
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 for a genuine driver failure resolving the session, got %d: %s", rec.Code, rec.Body.String())
@@ -878,16 +940,78 @@ func TestReconcileReturnsItemsToStored(t *testing.T) {
 		t.Errorf("expected ended_at to be set on a reconciled session")
 	}
 
-	// Reconcile must not be replayable: the session is no longer Active, so a
-	// second call can't re-run the item flips.
+	// Reconcile must not be re-*applied*: the session is no longer Active, so
+	// a second call can't re-run the item flips. But per Should-fix #4, a
+	// replay of an already-Reconciled session must look like the success it
+	// actually is (200), not an error -- a client whose earlier response was
+	// lost (e.g. to the write-timeout race Reconcile's own doc comment
+	// describes) must be able to retry forever and eventually see success,
+	// not a permanent-looking 404 for a reconcile that already worked.
 	replay := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
 		"items": []map[string]any{{"itemId": "item-1", "quantity": 99}},
 	})
-	if replay.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 reconciling an already-reconciled session, got %d: %s", replay.Code, replay.Body.String())
+	if replay.Code != http.StatusOK {
+		t.Fatalf("expected 200 (idempotent replay) reconciling an already-reconciled session, got %d: %s", replay.Code, replay.Body.String())
 	}
 	if again := getItem(t, queries, "item-1"); again.Quantity != 6 {
 		t.Errorf("expected a replayed reconcile to change nothing, got qty=%d", again.Quantity)
+	}
+}
+
+// TestReconcileOnAbandonedSessionReturns409 is Should-fix #4's other terminal
+// case: a session Task 10's sweep already flipped to Abandoned (and already
+// returned its items to the vault) is not coming back, unlike a Reconciled
+// session's idempotent-success case above. The caller needs a distinct,
+// unambiguous signal that retrying is pointless -- a 409, not a 404
+// indistinguishable from "this session id never existed", and not the 200
+// idempotent-success response an already-Reconciled session gets.
+func TestReconcileOnAbandonedSessionReturns409(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-1")
+
+	// Mirrors TestCreateSessionAllowedAfterPriorSessionAbandoned's fixture:
+	// simulate the abandon sweep directly rather than waiting out real
+	// heartbeat timeouts.
+	if _, err := sqlDB.Exec(`UPDATE checkout_sessions SET status = 'Abandoned' WHERE id = ?`, sessionID); err != nil {
+		t.Fatalf("marking session Abandoned: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 99}},
+	})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409 reconciling an Abandoned session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decoding response body %q: %v", rec.Body.String(), err)
+	}
+	if body["error"] == "" {
+		t.Errorf("expected a distinct, non-empty error body for the Abandoned case, got %q", rec.Body.String())
+	}
+	if item := getItem(t, queries, "item-1"); item.Quantity != 10 {
+		t.Errorf("expected an Abandoned-session reconcile attempt to change nothing, got qty=%d", item.Quantity)
+	}
+}
+
+// TestReconcileOnMissingSessionReturns404 pins the third leg of Should-fix
+// #4's mapping: a session id that never existed at all must still 404, the
+// same as before this fix -- only the Reconciled/Abandoned terminal states
+// changed.
+func TestReconcileOnMissingSessionReturns404(t *testing.T) {
+	router, sessions, _, _ := newTestRouter(t)
+	cookie := seedSession(t, sessions, "player-1")
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions/no-such-session/reconcile", map[string]any{
+		"items": []map[string]any{},
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 reconciling a nonexistent session, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

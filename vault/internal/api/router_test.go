@@ -23,21 +23,40 @@ import (
 func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries, *sql.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
-	sqlDB, err := sql.Open("sqlite", path)
+	// concurrencyDsnPragmas (sessions_concurrency_test.go) duplicates
+	// cmd/vault/main.go's dsnPragmas constant -- see that constant's own
+	// comment for why this can't just import main.go's copy. Using it here
+	// too (rather than a second, separately-drifting copy) is exactly
+	// Should-fix #3: this harness previously opened with no DSN pragmas at
+	// all, silently leaving foreign_keys at SQLite's default of OFF even
+	// though the comment below claimed to mirror main.go's connection setup.
+	// The load-bearing gap was foreign_keys: canonical_items.owner_id,
+	// adapter_tokens.player_id, and checkout_sessions.player_id are all
+	// `REFERENCES players(id)`, so a handler writing an unresolvable player
+	// id used to pass every test built on this harness and only 500 in
+	// production -- exactly the green-CI/broken-live gap issues #73 and #88
+	// slipped through (see TestNewTestRouterEnforcesForeignKeys below, which
+	// proves this harness now actually catches it).
+	sqlDB, err := sql.Open("sqlite", path+concurrencyDsnPragmas)
 	if err != nil {
 		t.Fatalf("opening db: %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
-	// Mirror cmd/vault/main.go's connection setup, including
-	// SetMaxOpenConns(1) -- see reconcile.newTestQueries for why this isn't
-	// incidental: without it, this DB pool can open more than one physical
+	// SetMaxOpenConns(1) below deliberately does NOT mirror current
+	// production, which now runs maxOpenConns=10 (cmd/vault/main.go) --
+	// it intentionally keeps the *old*, pre-issue-#86 single-connection
+	// config for the many tests in this file that don't care about real
+	// concurrency: without it, this DB pool can open more than one physical
 	// connection under concurrent load, and concurrent writers each holding
 	// their own connection produce genuine SQLITE_BUSY ("database is
-	// locked") errors that the single-connection production config
-	// (via serialized access, not real parallelism) never sees. Tests that
-	// drive the router concurrently need to run under the same concurrency
-	// envelope the server actually runs in, or they can "find" bugs that
-	// only exist because the test itself under-constrained the pool.
+	// locked") errors that a single-connection pool (via serialized access,
+	// not real parallelism) never sees. Tests that specifically need
+	// today's multi-connection behavior use newMultiConnTestRouter
+	// (sessions_concurrency_test.go) instead, which mirrors maxOpenConns=10
+	// exactly. Tests in this file that merely drive the router concurrently
+	// without meaning to exercise that difference still get it for free by
+	// running under the same tighter envelope, rather than "finding" bugs
+	// that only exist because the test itself under-constrained the pool.
 	sqlDB.SetMaxOpenConns(1)
 	if err := migrations.Run(sqlDB); err != nil {
 		t.Fatalf("running migrations: %v", err)
@@ -63,6 +82,28 @@ func newTestRouter(t *testing.T) (http.Handler, *scs.SessionManager, *db.Queries
 		StaticHandler: NewStaticHandler(testFS),
 	})
 	return router, sessions, queries, sqlDB
+}
+
+// TestNewTestRouterEnforcesForeignKeys is Should-fix #3: newTestRouter's own
+// comment used to claim it mirrors cmd/vault/main.go's connection setup while
+// actually opening with no DSN pragmas at all, silently leaving SQLite's
+// foreign_keys enforcement at its default of OFF. canonical_items.owner_id,
+// adapter_tokens.player_id, and checkout_sessions.player_id are all
+// `REFERENCES players(id)`, so a handler that writes an unresolvable player
+// id would pass every test built on this harness and only fail live -- this
+// is exactly the green-CI/broken-live gap issues #73 and #88 slipped through.
+// This test proves the harness now actually enforces it, the same way
+// main.go itself reads back journal_mode rather than trusting the DSN string
+// blindly (see that function's comment) instead of just asserting it from
+// the DSN string here.
+func TestNewTestRouterEnforcesForeignKeys(t *testing.T) {
+	_, _, _, sqlDB := newTestRouter(t)
+	_, err := sqlDB.Exec(`INSERT INTO canonical_items
+		(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES ('orphan-item', 'no-such-player', 'Weapon', 'Sword', 1, '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'Stored')`)
+	if err == nil {
+		t.Fatal("expected inserting a canonical_items row with a nonexistent owner_id to fail under foreign_keys=on, but it succeeded")
+	}
 }
 
 func TestHealthz(t *testing.T) {

@@ -91,6 +91,19 @@ func writeActiveSessionConflict(w http.ResponseWriter, existingSessionID string)
 	writeJSON(w, map[string]string{"error": "active session already exists", "id": existingSessionID})
 }
 
+// writeSessionAbandonedConflict is Reconcile's 409 for a session Task 10's
+// abandon sweep already flipped to Abandoned (Should-fix #4). Distinct from
+// writeActiveSessionConflict's 409 above (a different endpoint, a different
+// cause) and from a plain 404: the caller needs an unambiguous "this is
+// unrecoverable, stop retrying" signal, not something indistinguishable from
+// "no such session" or from the 200 an already-Reconciled session's replay
+// gets.
+func writeSessionAbandonedConflict(w http.ResponseWriter, sessionID string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	writeJSON(w, map[string]string{"error": "session was abandoned and can no longer be reconciled", "id": sessionID})
+}
+
 // Create checks items out of the vault and into a game. Everything from the
 // first re-validation read through the last item flip runs inside one
 // transaction on txQueries (never h.Queries), so no concurrent request can
@@ -195,6 +208,22 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		ID: uuid.NewString(), PlayerID: playerID, GameID: req.GameID, ItemIdsJson: string(itemIDsJSON),
 	})
 	if err != nil {
+		// Release the write lock this transaction holds (via
+		// _txlock=immediate) *now*, before the retry loop below, rather than
+		// waiting for `defer tx.Rollback()` to fire when this function
+		// eventually returns. The loop only ever reads via h.Queries (a
+		// fresh autocommit connection, never txQueries) while it sleeps for
+		// up to recheckBudget below, so it needs no open transaction of its
+		// own -- and this one is already doomed: the INSERT it was built
+		// around already failed, so there is nothing left in it worth
+		// keeping open for. Leaving it open across the sleep would instead
+		// hold SQLite's one write lock system-wide for up to 500ms on every
+		// losing Create, blocking every other writer for the duration --
+		// including TouchAdapterToken on every adapter-authenticated
+		// request (db_pool_test.go proves this consequence directly). A
+		// second, harmless no-op Rollback still fires from the deferred
+		// call above when this function returns.
+		_ = tx.Rollback()
 		// Under MaxOpenConns > 1, a concurrent Create for the same (player,
 		// game) can now reach this INSERT instead of being fully serialized
 		// behind it (issue #80's fix). An earlier version of this fallback
@@ -208,9 +237,9 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		//
 		// That's safe regardless of why the INSERT failed: the re-check runs
 		// on h.Queries (a fresh autocommit read against current committed
-		// state, not txQueries — this transaction is already doomed either
-		// way, per `defer tx.Rollback()` above) and only returns a 409 if a
-		// real, currently-Active session for this exact (player, game) is
+		// state, not txQueries — this transaction was already rolled back
+		// above, immediately on this INSERT failing) and only returns a 409
+		// if a real, currently-Active session for this exact (player, game) is
 		// actually found. An unrelated failure (disk error, a genuinely
 		// different bug) would find no such session here and correctly fall
 		// through to the generic 500 below, exactly as before.
@@ -537,14 +566,19 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 // already distinguish sql.ErrNoRows from everything else. Unlike Get, this
 // path folds "not owned" into the same 404 as "not found" rather than a 403:
 // no per-session token is issued (see the spec's deviation note), and
-// heartbeat/reconcile have no separate ownership-vs-existence distinction to
-// report here.
+// heartbeat has no separate ownership-vs-existence distinction to report
+// here. (Reconcile follows the identical not-owned-folds-to-404 convention,
+// but resolves its session itself rather than through this helper -- see
+// Should-fix #4 in its doc comment -- because it needs a three-way
+// Active/Reconciled/Abandoned split this helper's plain Active-or-not check
+// can't express.)
 var errSessionNotActiveOrNotOwned = errors.New("not an active session owned by this player")
 
 // requireOwnedActiveSession resolves the {id} URL param to a session the
 // authenticated caller owns and that is still Active. q lets the caller run
 // this inside its own transaction, so the status check and the writes it
-// gates can't be split by a concurrent abandon sweep.
+// gates can't be split by a concurrent abandon sweep. Heartbeat is its only
+// caller: it only ever needs to tell "Active" apart from "anything else".
 //
 // The GetCheckoutSessionByID error is returned unwrapped so a caller can
 // still distinguish sql.ErrNoRows (genuinely no such session -- 404) from
@@ -670,6 +704,22 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // simultaneously spendable from the vault and still live in the game, and
 // items left CheckedOut under a Reconciled session would be stranded (Task
 // 10's sweep only looks at Active sessions).
+//
+// Should-fix #4: unlike Heartbeat (which only ever needs to tell "Active"
+// apart from "anything else", via requireOwnedActiveSession), Reconcile does
+// not use that helper — it resolves the session itself below so it can map
+// Active/Reconciled/Abandoned to three different responses instead of
+// folding all three into one 404. That distinction matters because a lost
+// response makes a client retry: the mod's own request timeout and this
+// server's write timeout are both 10s (see cmd/vault/main.go's
+// httpWriteTimeout comment), so a reconcile that actually committed just
+// before either fires can have its response lost while the write still
+// landed. Folding "already reconciled" into the same 404 as "never existed"
+// left that retry permanently unable to observe the success it caused —
+// worse still since #88's tracker persists warnings across restarts. An
+// Abandoned session, by contrast, is genuinely irrecoverable (Task 10's sweep
+// already returned its items), so it gets its own distinct 409 rather than
+// either the 200 or the ambiguous 404.
 func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	states, err := decodeLiveItemStates(r)
@@ -686,13 +736,43 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
 
-	session, err := h.requireOwnedActiveSession(r, txQueries)
+	sessionID := chi.URLParam(r, "id")
+	playerID := auth.PlayerID(r, h.Sessions)
+	session, err := txQueries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned) {
-			http.Error(w, "session not found or not active", http.StatusNotFound)
+		if errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "session not found", http.StatusNotFound)
 			return
 		}
 		http.Error(w, "failed to load session", http.StatusInternalServerError)
+		return
+	}
+	if session.PlayerID != playerID {
+		// Folded into the same 404 as "no such session": no per-session
+		// token is issued (see the spec's deviation note), so this is the
+		// whole authorization story for this route, matching Get/Heartbeat's
+		// existing refusal to confirm another player's session id even
+		// exists.
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	// An explicit, total switch (not nested conditionals) mapping every
+	// status this column ever holds (see queries.sql: only 'Active',
+	// 'Reconciled', and 'Abandoned' are ever written) to its own response.
+	switch session.Status {
+	case "Active":
+		// Fall through to the normal write path below.
+	case "Reconciled":
+		w.WriteHeader(http.StatusOK)
+		return
+	case "Abandoned":
+		writeSessionAbandonedConflict(w, session.ID)
+		return
+	default:
+		// Unreachable given the write sites above, but a total switch still
+		// needs a default; folding it into the same 404 as "no such session"
+		// is the conservative choice if that ever stops being true.
+		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
 	if err := validateSessionItemStates(session, states); err != nil {

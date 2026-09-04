@@ -324,3 +324,98 @@ func TestConcurrentCreateForSameGameNeverReturns500(t *testing.T) {
 		}
 	}
 }
+
+// TestCreateReleasesWriteLockBeforeInsertFailureRetryLoop is Should-fix #2:
+// before the fix, Create's post-INSERT-failure retry loop (sessions.go, the
+// big comment above `const recheckBudget`) ran with its transaction still
+// open. Under dsnPragmas' _txlock=immediate, BeginTx acquires SQLite's one
+// write lock immediately, and that transaction's `defer tx.Rollback()` only
+// fires when Create itself returns -- so every unrelated writer anywhere in
+// the process (including TouchAdapterToken on every adapter-authenticated
+// request) had to queue behind up to ~500ms of the loop's own sleeping and
+// re-checking on every occurrence of this branch, not just the moment of the
+// original INSERT failure.
+//
+// Reaching this branch via a genuine (player, game) race is exactly what
+// TestConcurrentCreateRaceResolvesWithoutReachingInsertFallback (above) shows
+// is now rare-to-unreachable under _txlock=immediate -- so this test forces
+// it deterministically instead, with a trigger that fails every INSERT into
+// checkout_sessions on this test's own dedicated database, independent of any
+// race. That lets the assertion be about the one thing Should-fix #2
+// actually changed -- whether the write lock is held across the retry loop
+// -- rather than about whether the branch is reached at all.
+func TestCreateReleasesWriteLockBeforeInsertFailureRetryLoop(t *testing.T) {
+	router, sessions, queries, sqlDB := newMultiConnTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding item-1: %v", err)
+	}
+
+	// BEFORE INSERT (not INSTEAD OF) so the trigger's RAISE(ABORT, ...)
+	// undoes just this one attempted row -- exactly like a real UNIQUE
+	// constraint violation on the INSERT itself -- rather than skipping the
+	// statement silently. Unconditional (no WHEN) is safe here: this test
+	// gets its own fresh, isolated database from newMultiConnTestRouter, and
+	// never needs a checkout_sessions row to actually land.
+	if _, err := sqlDB.Exec(`
+		CREATE TRIGGER force_checkout_session_insert_failure
+		BEFORE INSERT ON checkout_sessions
+		BEGIN
+			SELECT RAISE(ABORT, 'forced failure for TestCreateReleasesWriteLockBeforeInsertFailureRetryLoop');
+		END;
+	`); err != nil {
+		t.Fatalf("installing failure trigger: %v", err)
+	}
+
+	cookie := seedSession(t, sessions, player.ID)
+
+	createDone := make(chan int, 1)
+	go func() {
+		// A real, currently-eligible game id (minecraft's import rules are
+		// seeded by migrations) -- Create must clear the eligibility
+		// re-check on its way to the INSERT the trigger above will fail, or
+		// this would 400 there instead of ever reaching the retry loop.
+		body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "itemIds": []string{"item-1"}})
+		req := httptest.NewRequest(http.MethodPost, "/api/sessions", bytes.NewReader(body))
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		createDone <- rec.Code
+	}()
+
+	// Give Create's goroutine time to clear BeginTx, its item/eligibility
+	// reads, and the active-session pre-check, and reach the
+	// always-failing INSERT -- landing it inside the retry loop. The retry
+	// loop's own re-check can never find a session (the trigger fails
+	// every attempt, so nothing is ever actually inserted), so pre-fix it
+	// holds the write lock for the loop's entire ~500ms recheckBudget
+	// before Create finally gives up and responds 500.
+	time.Sleep(20 * time.Millisecond)
+
+	unrelatedStart := time.Now()
+	if _, err := sqlDB.Exec(`UPDATE canonical_items SET quantity = quantity WHERE id = 'item-1'`); err != nil {
+		t.Fatalf("unrelated write failed: %v", err)
+	}
+	unrelatedElapsed := time.Since(unrelatedStart)
+
+	code := <-createDone
+	if code != http.StatusInternalServerError {
+		t.Fatalf("expected the forced INSERT failure to fall through to 500 once the retry budget is exhausted, got %d", code)
+	}
+
+	// The fix: Create must release its transaction's write lock (via an
+	// explicit Rollback) before entering the retry loop, not hold it until
+	// the deferred Rollback fires when the whole handler returns. A 200ms
+	// ceiling leaves generous room above ordinary scheduling noise while
+	// staying far below the ~500ms this write would have to wait if the
+	// lock were held for the retry loop's whole budget, so this cleanly
+	// distinguishes the two.
+	if unrelatedElapsed > 200*time.Millisecond {
+		t.Fatalf("unrelated write took %v while Create's retry loop was in flight -- expected it to complete quickly because "+
+			"Create must release its transaction's write lock before entering the retry loop's sleep/backoff, not hold it for "+
+			"the whole ~500ms recheckBudget", unrelatedElapsed)
+	}
+}

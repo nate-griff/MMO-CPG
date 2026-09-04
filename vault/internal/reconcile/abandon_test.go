@@ -16,14 +16,34 @@ import (
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
 )
 
-// newTestQueries mirrors main.go's connection setup, including
-// SetMaxOpenConns(1). That limit is not incidental: with a single connection,
-// any code path that used the non-transactional *db.Queries while a sweep
-// transaction was open would deadlock rather than quietly work, so these tests
-// exercise the same concurrency envelope the server actually runs in.
+// testDSNPragmas duplicates cmd/vault/main.go's dsnPragmas constant. It can't
+// be imported directly -- main.go lives in package main, which nothing else
+// can import -- so this is a deliberate, commented duplication, the same
+// pattern vault/internal/api/sessions_concurrency_test.go and
+// vault/cmd/vault/db_pool_test.go already use for the same reason. Keep it in
+// sync with main.go's dsnPragmas if that ever changes.
+//
+// Should-fix #3: newTestQueries used to open with no DSN pragmas at all while
+// its own comment claimed to mirror main.go's connection setup, silently
+// leaving foreign_keys at SQLite's default of OFF. The load-bearing gap:
+// checkout_sessions.player_id and canonical_items.owner_id are both
+// `REFERENCES players(id)`, so a write with an unresolvable player id used to
+// pass every test built on this harness and only fail live -- exactly the
+// green-CI/broken-live gap issues #73 and #88 slipped through (see
+// TestNewTestQueriesEnforcesForeignKeys below, which proves this harness now
+// actually catches it).
+const testDSNPragmas = "?_journal_mode=WAL&_busy_timeout=5000&_foreign_keys=on&_txlock=immediate"
+
+// newTestQueries mirrors main.go's DSN pragmas (including foreign_keys=on,
+// per Should-fix #3 above) and its SetMaxOpenConns(1) -- though for this
+// package that limit is deliberate for a second, independent reason beyond
+// mirroring production: with a single connection, any code path that used
+// the non-transactional *db.Queries while a sweep transaction was open would
+// deadlock rather than quietly work, so these tests exercise the same
+// concurrency envelope the server actually runs in.
 func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 	t.Helper()
-	sqlDB, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db"))
+	sqlDB, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "test.db")+testDSNPragmas)
 	if err != nil {
 		t.Fatalf("opening db: %v", err)
 	}
@@ -33,6 +53,20 @@ func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 		t.Fatalf("running migrations: %v", err)
 	}
 	return db.New(sqlDB), sqlDB
+}
+
+// TestNewTestQueriesEnforcesForeignKeys is Should-fix #3, proven the same way
+// main.go itself reads back journal_mode rather than trusting the DSN string
+// blindly (see main()'s comment): don't just assert the pragma took from the
+// DSN text, actually exercise it.
+func TestNewTestQueriesEnforcesForeignKeys(t *testing.T) {
+	_, sqlDB := newTestQueries(t)
+	_, err := sqlDB.Exec(`INSERT INTO canonical_items
+		(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES ('orphan-item', 'no-such-player', 'Weapon', 'Sword', 1, '{}', 'minecraft', 'minecraft:diamond_sword', '[]', 'Stored')`)
+	if err == nil {
+		t.Fatal("expected inserting a canonical_items row with a nonexistent owner_id to fail under foreign_keys=on, but it succeeded")
+	}
 }
 
 // seedStaleSession creates one player, one Active checkout session last seen
