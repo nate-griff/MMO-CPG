@@ -22,6 +22,13 @@ dashboard/dist/
 # there).
 *.db
 
+# Claude Code worktrees
+.claude/worktrees/
+
+# Per-contributor local permissions (unscoped Edit/Write auto-approval
+# doesn't belong committed -- see rc.1->rc.2 review should-fix #11)
+.claude/settings.local.json
+
 # Gradle / Fabric mod build artifacts
 adapters/minecraft/build/
 adapters/minecraft/.gradle/
