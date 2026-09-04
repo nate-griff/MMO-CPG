@@ -22,11 +22,10 @@ import (
 // DB access). It returns the number of sessions actually flipped.
 //
 // "Abandoned" is judged by two independent rules (rc.2 stabilization B2 and
-// Should-fix #1 - both live in this one function because they touch the same
-// predicate: B2 needs a second timeout, and Should-fix #1's grace period has
-// to apply to each of the two resulting cutoffs identically, so computing
-// them side by side here is easier to get right than duplicating the grace
-// logic in two separate call sites):
+// Should-fix #1 - both live in this one function because B2 needs a second
+// timeout and Should-fix #1's grace period is a clamp on one of the two
+// resulting cutoffs, so computing them side by side here is easier to get
+// right than duplicating the shared setup in two separate call sites):
 //
 //  1. A session that has heartbeated at least once is stale once
 //     last_heartbeat_at is older than heartbeatTimeout (a few minutes - once
@@ -44,10 +43,20 @@ import (
 //     this rule provably never handed anything to a live game, its items
 //     are returned straight to Stored instead of Locked - see sweepSession.
 //
-// Both cutoffs are also clamped to this process's own start time (Should-fix
-// #1): see graceAdjustedCutoff for why a sweep can't distinguish "the client
-// died" from "the vault was unreachable" using evidence gathered before this
-// process existed to observe anything.
+// Only heartbeatCutoff is clamped to this process's own start time
+// (Should-fix #1; see graceAdjustedCutoff). neverHeartbeatCutoff is not: the
+// restart-ambiguity Should-fix #1 protects against ("did the client die, or
+// was the vault just unreachable?") only exists because heartbeats stop
+// arriving at the vault during an outage regardless of whether the client is
+// fine - that is specifically evidence gathered *by this process* that a
+// restart can invalidate. started_at is not evidence gathered by this
+// process at all; it is a fact about the real world (when the dashboard
+// checkout happened) that a vault restart has no bearing on. A session that
+// was never going to heartbeat anyway isn't rendered ambiguous by the vault
+// restarting, so clamping neverHeartbeatCutoff to processStartedAt would only
+// ever stretch B2's window (differently on every restart, since it depends on
+// how much of the window had already elapsed) with no corresponding safety
+// benefit.
 func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, processStartedAt time.Time, heartbeatTimeout, neverHeartbeatTimeout time.Duration) (int, error) {
 	// UTC, not local time: the staleness comparison happens in SQLite, which
 	// stores these timestamps as text and writes heartbeats with
@@ -57,7 +66,7 @@ func SweepAbandonedSessions(ctx context.Context, sqlDB *sql.DB, q *db.Queries, p
 	// device_links.expires_at.)
 	now := time.Now().UTC()
 	heartbeatCutoff := graceAdjustedCutoff(now, processStartedAt, heartbeatTimeout)
-	neverHeartbeatCutoff := graceAdjustedCutoff(now, processStartedAt, neverHeartbeatTimeout)
+	neverHeartbeatCutoff := now.Add(-neverHeartbeatTimeout)
 	candidates, err := q.ListStaleActiveSessions(ctx, db.ListStaleActiveSessionsParams{
 		// last_heartbeat_at is a nullable column, so sqlc types this
 		// parameter sql.NullTime even though it's always supplied - wrap it

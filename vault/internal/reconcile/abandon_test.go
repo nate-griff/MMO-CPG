@@ -541,3 +541,40 @@ func TestSweepFlipsGenuinelyStaleSessionOnceGraceHasElapsed(t *testing.T) {
 	assertSessionStatus(t, q, "session-1", "Abandoned")
 	assertItemVaultState(t, q, "item-1", "Locked")
 }
+
+// TestSweepJudgesNeverHeartbeatedSessionByPlainClockNotProcessStart is a
+// regression test for a review finding on this same fix: graceAdjustedCutoff
+// (Should-fix #1) must NOT be applied to neverHeartbeatCutoff (B2). The
+// restart-ambiguity Should-fix #1 protects against only exists for the
+// heartbeat branch - heartbeats stop arriving at the vault during an outage
+// regardless of whether the client is fine, so that silence is evidence
+// gathered *by this process* that a restart can invalidate. started_at is not
+// evidence gathered by this process at all; it is a fact about the real world
+// (when the dashboard checkout happened) that a vault restart has no bearing
+// on. Clamping neverHeartbeatCutoff to processStartedAt the same way would
+// only ever stretch B2's window with no safety benefit.
+//
+// Concretely: processStartedAt is 30 minutes ago (so, under the mistaken
+// shared-clamp this test guards against, graceAdjustedCutoff would still be
+// inside its grace window for a 1-hour neverHeartbeatTimeout, pinning
+// neverHeartbeatCutoff at processStartedAt-1hr = 90 minutes ago instead of
+// the plain now-1hr = 60 minutes ago). The session's started_at is 75 minutes
+// ago: genuinely past the 1-hour never-heartbeat window (75 > 60), so it must
+// be swept under the correct plain-clock rule, but the buggy shared-clamp
+// would have computed a 90-minute cutoff and wrongly left it untouched
+// (75 < 90) for another 15 minutes beyond its specified B2 window.
+func TestSweepJudgesNeverHeartbeatedSessionByPlainClockNotProcessStart(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedNeverHeartbeatedSession(t, q, sqlDB, 75*time.Minute)
+
+	processStartedAt := time.Now().UTC().Add(-30 * time.Minute)
+	count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, processStartedAt, 5*time.Minute, time.Hour)
+	if err != nil {
+		t.Fatalf("SweepAbandonedSessions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("expected 1 session swept (started_at 75min ago is past the plain 1hr never-heartbeat window), got %d", count)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Stored")
+}
