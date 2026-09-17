@@ -118,9 +118,10 @@ func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
-	// No code path ever writes status = 'Expired' (no reaper job exists in
-	// this plan), so an unconfirmed code past its expires_at would stay
-	// "Pending" forever and poll as 202 indefinitely without this check.
+	// The device-link sweeper in internal/reconcile/devicelink.go eventually
+	// reaps expired codes, but this check closes the up-to-60s gap before it
+	// runs. Without it, an unconfirmed code past its expires_at would poll as
+	// 202 indefinitely until the sweeper reaps it.
 	case link.Status == "Pending" && time.Now().UTC().After(link.ExpiresAt):
 		http.Error(w, "code already used or expired", http.StatusGone)
 	case link.Status == "Pending":
@@ -130,8 +131,9 @@ func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		writeJSON(w, map[string]string{"status": "pending"})
-	// Same expiry re-check as the Pending case above, and load-bearing for
-	// the same reason: ConfirmDeviceLink only enforces expires_at at the
+	// Same expiry re-check as the Pending case above, to close the gap before
+	// the device-link sweeper reaps the expired code. Additionally,
+	// ConfirmDeviceLink only enforces expires_at at the
 	// moment of confirmation, not afterward, and this handler is the only
 	// other place that ever reads it. Without this, a Confirmed code stays
 	// a live, unauthenticated, indefinitely-claimable bearer credential for

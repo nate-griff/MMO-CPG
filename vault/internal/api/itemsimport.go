@@ -100,9 +100,10 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 // importOne performs the capacity-check-then-mint sequence for a single item
 // inside its own transaction, so that a concurrent request (or a later item
 // in the same request) can never read a stale "under capacity" count that
-// hasn't yet accounted for this item's insert. The DB connection pool is
-// SetMaxOpenConns(1), so holding this transaction open genuinely blocks other
-// goroutines' queries from interleaving between the check and the write.
+// hasn't yet accounted for this item's insert. Every BeginTx in this process
+// runs BEGIN IMMEDIATE (issue #86, dsnPragmas' _txlock=immediate in
+// cmd/vault/main.go), which acquires SQLite's write lock at BeginTx itself,
+// before any statement runs, so nothing can interleave inside this transaction.
 func (h *ItemsImportHandler) importOne(
 	ctx context.Context,
 	playerID, gameID string,
