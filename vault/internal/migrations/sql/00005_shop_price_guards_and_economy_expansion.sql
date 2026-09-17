@@ -5,13 +5,14 @@
 -- had already shipped in two real release tags (v0.1.2-beta, v0.1.2-rc.1)
 -- before those edits landed, and goose tracks applied migrations by
 -- version number in goose_db_version with no content hashing -- so any
--- database that had already run migrations against one of those tags
--- would record version 4 as applied and never re-run 00003 again, no
--- matter how its content changed. That silently stranded both changes on
--- every real upgrade path. 00003 has been reverted to its exact original
--- shipped content; this migration (version 5) carries both changes
--- forward under a version number no database has seen before, so they
--- actually apply on upgrade.
+-- database that had already migrated through 00003 (version 3) against
+-- one of those tags -- and, in every real deployment, through 00004
+-- (version 4) too, since that also shipped before this fix -- would never
+-- re-run 00003 again, no matter how its content changed. That silently
+-- stranded both changes on every real upgrade path. 00003 has been
+-- reverted to its exact original shipped content; this migration
+-- (version 5) carries both changes forward under a version number no
+-- database has seen before, so they actually apply on upgrade.
 
 -- Part 1 (originally Task 4, #103/#111): enforce sell_price >= 0 and
 -- buy_price >= 0 on shop_listings, in addition to the existing

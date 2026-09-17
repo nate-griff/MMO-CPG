@@ -2,12 +2,26 @@ package migrations
 
 import (
 	"database/sql"
+	"embed"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 )
+
+// rc1FixtureMigrations holds the ACTUAL migration files as they shipped in
+// the v0.1.2-rc.1 release tag (fetched via `git show
+// v0.1.2-rc.1:vault/internal/migrations/sql/0000N_*.sql` for N=1..4 and
+// checked in verbatim, byte-for-byte -- see
+// TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpansion's
+// doc comment for why this needs to be a real, independent fixture rather
+// than a view onto this package's own sql/ directory). This is used only by
+// that one regression test, never by Run().
+//
+//go:embed testdata/v0.1.2-rc.1/*.sql
+var rc1FixtureMigrations embed.FS
 
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -223,8 +237,18 @@ func TestShopListingsRejectsNegativePrices(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := db.Exec(insert, "listing-"+tc.name, tc.name, tc.sellPrice, tc.buyPrice); err == nil {
+			_, err := db.Exec(insert, "listing-"+tc.name, tc.name, tc.sellPrice, tc.buyPrice)
+			if err == nil {
 				t.Fatalf("expected inserting sell_price=%d, buy_price=%d to violate a CHECK constraint, but it succeeded", tc.sellPrice, tc.buyPrice)
+			}
+			// A bare err != nil check would also pass on an unrelated
+			// failure (a missing table, a UNIQUE collision, etc.) without
+			// ever exercising the CHECK constraint this test is named
+			// after -- so also require the error to actually name the
+			// constraint that should have fired.
+			msg := strings.ToUpper(err.Error())
+			if !strings.Contains(msg, "CHECK") || !strings.Contains(msg, "SELL_PRICE") {
+				t.Fatalf("expected a CHECK constraint failure mentioning sell_price, got: %v", err)
 			}
 		})
 	}
@@ -268,41 +292,75 @@ func assertPhase1EconomyFinalState(t *testing.T, db *sql.DB, label string) {
 
 // TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpansion
 // is the permanent regression test for the Critical finding fixed by Task
-// 13: 00003_phase1_minecraft.sql had already shipped, byte-for-byte, in two
-// real release tags (v0.1.2-beta and v0.1.2-rc.1) by the time Task 4's
-// shop_listings CHECK constraints and Task 7's 150-item economy expansion
-// were added -- but both were originally implemented by editing 00003 in
-// place. goose tracks applied migrations by version number in
-// goose_db_version with no content hashing, so any database that had
-// already run migrations through version 4 (00003) against one of those
-// tags would never re-run it, no matter how its content changed --
-// silently stranding both changes on every real upgrade path forever, with
-// goose.Up exiting 0 and no indication anything was wrong.
+// 13: 00003_phase1_minecraft.sql (version 3) had already shipped,
+// byte-for-byte, in two real release tags (v0.1.2-beta and v0.1.2-rc.1) by
+// the time Task 4's shop_listings CHECK constraints and Task 7's 150-item
+// economy expansion were added -- but both were originally implemented by
+// editing 00003 in place. goose tracks applied migrations by version number
+// in goose_db_version with no content hashing, so any database that had
+// already migrated through 00003 (version 3) against one of those tags --
+// and, in every real deployment, through 00004 (version 4) too, since that
+// also shipped before this fix -- would never re-run 00003 again no matter
+// how its content changed, silently stranding both changes on every real
+// upgrade path forever, with goose.Up exiting 0 and no indication anything
+// was wrong.
 //
-// This test reproduces exactly that scenario and proves it is fixed: it
-// brings a database through only the original version-4 state via
-// goose.UpTo(db, "sql", 4) -- matching what a real rc.1-migrated database
-// looks like now that 00003 has been reverted to its original shipped
-// content -- and then calls the normal Run(db) entry point, the same way a
-// real deployment's startup path would. The result must be identical to a
-// completely fresh database run through every migration from empty: same
-// row counts, same CHECK constraint enforcement, same everything. Before
-// the Task 13 fix (when the constraints and expansion rows lived in
-// version 4 itself), this exact test would have failed on the
-// simulated-upgrade database while passing on the fresh one -- which is
-// precisely how the final whole-branch reviewer caught the bug.
+// This test reproduces exactly that scenario using the ACTUAL migration
+// files that shipped in v0.1.2-rc.1 (checked in verbatim under
+// testdata/v0.1.2-rc.1/, see rc1FixtureMigrations above) rather than this
+// package's own sql/ directory. That distinction matters: an earlier
+// version of this test built the "simulated upgrade" database via
+// goose.UpTo(embedMigrations, "sql", 4) against THIS TREE's own migration
+// files. That only resembled a real rc.1 database for as long as this
+// tree's 00003 happened to be reverted to its original form -- i.e. after
+// the Task 13 fix already landed. Run against the pre-fix code (commit
+// c892a1d, where 00003 itself carried the CHECK constraints and economy
+// rows and 00005 did not exist), that same self-referential test would
+// still have passed, because "this tree's 00003" and "the migration
+// UpTo(4) applies" were one and the same file either way -- providing zero
+// protection against the exact bug class (editing an already-shipped
+// migration in place) it claimed to guard against. Anchoring the "database
+// that already migrated through rc.1" side of the comparison to an
+// independent, real, historical fixture -- instead of to whatever this
+// tree's own files currently say -- is what makes the test actually catch
+// a regression instead of just checking the tree against itself.
+//
+// The test builds the "simulated upgrade" database by running goose
+// against that rc.1 fixture (which tops out at version 4), then applies
+// this tree's CURRENT full migration set on top via the normal Run(db)
+// entry point, the same way a real deployment's startup path would. The
+// result must be identical to a completely fresh database run through
+// every migration from empty: same row counts, same CHECK constraint
+// enforcement, same everything. Against the pre-Task-13 code this fails
+// (the simulated-upgrade database is stuck without the CHECK constraints
+// or the 150-row expansion, since version 4 in that tree already claims to
+// be applied and carries no version 5 to pick up the difference); against
+// the fix it passes.
 func TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpansion(t *testing.T) {
-	// Simulated upgrade: a database that already ran migrations through
-	// only the original (now-reverted) version 4, i.e. a stand-in for any
-	// real deployment that migrated against v0.1.2-beta or v0.1.2-rc.1.
+	// Simulated upgrade: build the starting database from the REAL
+	// migration files as they shipped in v0.1.2-rc.1, not this tree's own
+	// sql/ directory -- see the doc comment above for why that distinction
+	// is the whole point of this test.
 	upgraded := openTestDB(t)
-	goose.SetBaseFS(embedMigrations)
+	goose.SetBaseFS(rc1FixtureMigrations)
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		t.Fatalf("SetDialect() failed: %v", err)
 	}
-	if err := goose.UpTo(upgraded, "sql", 4); err != nil {
-		t.Fatalf("UpTo(4) failed: %v", err)
+	if err := goose.Up(upgraded, "testdata/v0.1.2-rc.1"); err != nil {
+		t.Fatalf("applying real v0.1.2-rc.1 migration fixtures failed: %v", err)
 	}
+	if version, err := goose.GetDBVersion(upgraded); err != nil {
+		t.Fatalf("GetDBVersion() after applying rc.1 fixtures failed: %v", err)
+	} else if version != 4 {
+		t.Fatalf("rc.1 fixture left db at version %d, want 4 (sanity check that testdata/v0.1.2-rc.1 still holds exactly 00001-00004)", version)
+	}
+
+	// Now apply THIS TREE's current, full migration set on top of that same
+	// database -- goose_db_version already has 1-4 recorded, so this only
+	// runs whatever this tree considers newer than version 4. This is
+	// exactly what a real deployment's startup path does via Run(); it
+	// also resets goose's base FS back to this package's own embedded
+	// migrations.
 	if err := Run(upgraded); err != nil {
 		t.Fatalf("Run() on simulated-upgrade db failed: %v", err)
 	}
@@ -314,6 +372,6 @@ func TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpa
 		t.Fatalf("Run() on fresh db failed: %v", err)
 	}
 
-	assertPhase1EconomyFinalState(t, upgraded, "simulated upgrade from version 4")
+	assertPhase1EconomyFinalState(t, upgraded, "simulated upgrade from real v0.1.2-rc.1")
 	assertPhase1EconomyFinalState(t, fresh, "fresh install")
 }

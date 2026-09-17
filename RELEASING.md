@@ -62,3 +62,17 @@ The vault's `docker-compose.yml` / Docker image runs two independent HTTP listen
 3. **Point a reverse proxy at `ADMIN_PORT`** for the admin hostname, terminating TLS there the same way it does for the player-facing hostname (the vault itself never speaks TLS on either listener — see `main.go`'s h2c comment).
 
 Skip any one of these three and the admin surface simply stays unreachable outside `localhost` — that's the intended behavior for an operator who doesn't want an admin surface exposed at all, not a bug to work around. There's no partial/degraded state: either all three are done and the admin surface works end to end, or none of them are and it's fully private.
+
+## Upgrade notes
+
+### v0.1.2-rc.2: vault fails to start with a `CHECK constraint failed` error
+
+Migration `00005_shop_price_guards_and_economy_expansion.sql` (shipped in `v0.1.2-rc.2`) adds non-negativity constraints to `shop_listings` by rebuilding the table, and that rebuild aborts — rolling back cleanly, leaving the database at version 4 — if any existing row already violates them. If the vault won't start after upgrading and the log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a pre-existing `shop_listings` row has a negative price. This can only happen via the pre-`v0.1.2-rc.1`-fix version of the admin shop-replace endpoint, before it validated non-negativity itself, so it's a narrow window but possible for a deployment that was self-hosted during `v0.1.2-beta`/`v0.1.2-rc.1`.
+
+To fix it, find the offending row(s) directly in the SQLite database file (with the vault stopped):
+
+```sql
+SELECT * FROM shop_listings WHERE sell_price < 0 OR buy_price < 0;
+```
+
+Correct the row — via the admin panel's shop editor once the vault is back up on the old version, or with a direct `UPDATE shop_listings SET sell_price = <non-negative>, buy_price = <non-negative, greater than sell_price> WHERE id = '<id>'` against the database file — then start the vault again. The migration is fully transactional, so retrying after the fix picks up cleanly from version 4 with no partial state to clean up.
