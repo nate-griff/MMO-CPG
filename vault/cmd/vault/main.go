@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -133,6 +134,53 @@ func newHTTPServer(addr string, handler http.Handler, protocols *http.Protocols)
 		WriteTimeout: httpWriteTimeout,
 		IdleTimeout:  httpIdleTimeout,
 	}
+}
+
+// shutdowner is the subset of *http.Server's interface gracefulShutdown
+// needs, narrowed so server_test.go can exercise the deadline-independence
+// property below against lightweight fakes instead of real listeners.
+type shutdowner interface {
+	Shutdown(ctx context.Context) error
+}
+
+// gracefulShutdown shuts down playerServer and adminServer concurrently, each
+// against its own freshly-started context.WithTimeout(ctx, timeout) budget
+// (issue #103), instead of both sharing one sequential deadline.
+//
+// The old code called playerServer.Shutdown(shutdownCtx) followed by
+// adminServer.Shutdown(shutdownCtx), both against a single
+// context.WithTimeout(context.Background(), shutdownGracePeriod) created once
+// up front. If the player server's drain used up the whole budget (a slow or
+// stuck in-flight request), adminServer.Shutdown was only ever invoked once
+// that shared context had already expired. net/http.Server.Shutdown's poll
+// loop selects on ctx.Done() between checks for idle connections, so an
+// already-expired context makes it return immediately -- dropping any of the
+// admin server's still in-flight connections on the spot, without ever
+// getting a chance to drain them, rather than the admin server getting a fair
+// shutdownGracePeriod window of its own to do so.
+//
+// Running both shutdowns as concurrent goroutines, each starting its own
+// timer, means neither server's drain time can eat into the other's budget:
+// both get the full timeout, measured from when their own shutdown actually
+// begins.
+func gracefulShutdown(ctx context.Context, timeout time.Duration, playerServer, adminServer shutdowner) error {
+	shutdownOne := func(name string, srv shutdowner) error {
+		shutdownCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return fmt.Errorf("%s server shutdown: %w", name, err)
+		}
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	wg.Add(2)
+	go func() { defer wg.Done(); errs[0] = shutdownOne("player", playerServer) }()
+	go func() { defer wg.Done(); errs[1] = shutdownOne("admin", adminServer) }()
+	wg.Wait()
+
+	return errors.Join(errs...)
 }
 
 func main() {
@@ -370,29 +418,25 @@ func main() {
 		unexpectedServerErr = true
 	}
 
-	// Bounded, not context.Background(): see shutdownGracePeriod's own doc
-	// comment above for why an unbounded wait here would be the wrong
-	// default for this process.
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownGracePeriod)
-	defer cancelShutdown()
-
 	// http.Server.Shutdown already does the right thing for in-flight
 	// requests -- stop accepting new connections, wait for active ones to
-	// finish (or for shutdownCtx to expire, whichever comes first) -- for
-	// both HTTP/1.1 and the h2c-upgraded HTTP/2 connections this process
-	// also serves, so nothing here has to hand-roll that part. Both servers
-	// are shut down even if only one of them is what actually triggered the
-	// errCh branch above: Shutdown on a server whose ListenAndServe already
-	// returned (with or without ever successfully binding) is documented as
-	// safe and effectively a no-op, so this doesn't need to special-case
-	// which server (if either) is still actually serving.
-	var shutdownErrs []error
-	if err := playerServer.Shutdown(shutdownCtx); err != nil {
-		shutdownErrs = append(shutdownErrs, fmt.Errorf("player server shutdown: %w", err))
-	}
-	if err := adminServer.Shutdown(shutdownCtx); err != nil {
-		shutdownErrs = append(shutdownErrs, fmt.Errorf("admin server shutdown: %w", err))
-	}
+	// finish (or for its own shutdownGracePeriod budget to expire, whichever
+	// comes first) -- for both HTTP/1.1 and the h2c-upgraded HTTP/2
+	// connections this process also serves, so nothing here has to hand-roll
+	// that part. Both servers are shut down even if only one of them is what
+	// actually triggered the errCh branch above: Shutdown on a server whose
+	// ListenAndServe already returned (with or without ever successfully
+	// binding) is documented as safe and effectively a no-op, so this
+	// doesn't need to special-case which server (if either) is still
+	// actually serving.
+	//
+	// gracefulShutdown (issue #103) runs both Shutdown calls concurrently,
+	// each against its own context.WithTimeout(_, shutdownGracePeriod) --
+	// not context.Background() directly, and not one shared context handed
+	// to both sequentially -- see that function's doc comment for why a
+	// shared sequential budget let a slow player-server drain leave the
+	// admin server with an already-expired context.
+	shutdownErr := gracefulShutdown(context.Background(), shutdownGracePeriod, playerServer, adminServer)
 	// Stop the abandon/device-link sweepers only once both servers have
 	// finished draining, not before: there's no hard dependency between an
 	// in-flight request and either background loop, but shutting the
@@ -402,8 +446,8 @@ func main() {
 	// again), so there's no reason to race this against Shutdown() instead.
 	cancelSweep()
 
-	if err := errors.Join(shutdownErrs...); err != nil {
-		log.Printf("graceful shutdown encountered errors: %v", err)
+	if shutdownErr != nil {
+		log.Printf("graceful shutdown encountered errors: %v", shutdownErr)
 	}
 	log.Print("shutdown complete")
 

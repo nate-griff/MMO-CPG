@@ -823,8 +823,8 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID); err != nil {
-		http.Error(w, "failed to close session", http.StatusInternalServerError)
+	if _, err := txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID); err != nil {
+		writeSessionStateError(w, err, "failed to close session")
 		return
 	}
 	if err := tx.Commit(); err != nil {

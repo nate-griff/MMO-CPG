@@ -1503,13 +1503,35 @@ func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string)
 	return err
 }
 
-const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :exec
-UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?
+const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :one
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
+WHERE id = ?1 AND status = 'Active'
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
 `
 
-func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string) error {
-	_, err := q.db.ExecContext(ctx, updateCheckoutSessionReconciled, id)
-	return err
+// UpdateCheckoutSessionReconciled closes out a session at the end of
+// Reconcile. Same compare-and-swap pattern as UpdateCanonicalItemCheckedOut /
+// UpdateCanonicalItemReconciled above: WHERE status = 'Active' + RETURNING +
+// :one turns a session some other path already moved (e.g. Task 10's abandon
+// sweep marking it Abandoned) into sql.ErrNoRows instead of silently
+// overwriting it back to Reconciled. Previously a blind :exec write, correct
+// today only because _txlock=immediate serialises it against the sweeper --
+// i.e. resting on a DSN query-string parameter rather than the statement
+// itself; this makes the statement itself the guarantee.
+func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, updateCheckoutSessionReconciled, id)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+	)
+	return i, err
 }
 
 const updateEconomyConfig = `-- name: UpdateEconomyConfig :one

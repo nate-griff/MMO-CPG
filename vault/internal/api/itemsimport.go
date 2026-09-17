@@ -129,13 +129,23 @@ func (h *ItemsImportHandler) importOne(
 		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
-	var enchantLevels []int64
-	tags := []string{}
-	for _, e := range item.Enchantments {
-		enchantLevels = append(enchantLevels, e.Level)
-		tags = append(tags, fmt.Sprintf("enchant:%s:%d", e.ID, e.Level))
+	enchantLevels := make([]int64, len(item.Enchantments))
+	for i, e := range item.Enchantments {
+		enchantLevels[i] = e.Level
 	}
 	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
+
+	// Persist the clamped level -- the same value ComputeTier actually
+	// scored -- rather than the raw client-reported one (issue #109):
+	// without this, two imports of "the same" absurdly-over-enchanted item
+	// could produce different tags_json strings (breaking
+	// GetStoredItemByOwnerAndShape's stacking-equality check below) even
+	// though ComputeTier scores them identically.
+	clampedLevels := economy.ClampEnchantLevels(mapping.BaseTier, enchantLevels)
+	tags := make([]string, len(item.Enchantments))
+	for i, e := range item.Enchantments {
+		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, clampedLevels[i])
+	}
 
 	stats := models.Stats{}
 	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {

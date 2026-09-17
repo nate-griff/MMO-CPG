@@ -65,6 +65,25 @@ func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Validate all mappings before any write, mirroring adminshop.go's
+	// Replace: a validation failure must not corrupt the database partway
+	// through the delete-then-bulk-insert sequence below.
+	//
+	// baseTier is rejected outside [1, 10] rather than merely made safe for
+	// ComputeTier's arithmetic (issue #108): a baseTier outside that range is
+	// nonsensical for this game's tier system regardless of any overflow
+	// concern -- Phase 1's economy has exactly 10 tiers, and ComputeTier's
+	// capRemainder formula ((10 - baseTier) * 2) assumes a bounded baseTier
+	// to begin with. This is admin-only input (an operator-authored catalog
+	// upload), not hostile-player-reachable, but still worth rejecting at the
+	// API boundary rather than trusting it silently.
+	for _, m := range req {
+		if m.BaseTier < 1 || m.BaseTier > 10 {
+			http.Error(w, "baseTier must be between 1 and 10 for every mapping", http.StatusBadRequest)
+			return
+		}
+	}
+
 	ctx := r.Context()
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {

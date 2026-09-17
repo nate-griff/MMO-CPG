@@ -108,3 +108,74 @@ func TestComputeTierManySmallLevelsAtThresholdCapsExactly(t *testing.T) {
 		t.Errorf("ComputeTier(1, 17x[1]) = %d, want 9 (floor(17/2)=8, 1+8=9, just under the cap)", got)
 	}
 }
+
+// TestClampEnchantLevelsPreservesLengthAndOrder pins the contract callers
+// like itemsimport.go depend on: one clamped output per input, aligned
+// index-for-index, so a caller can zip the result back up against
+// per-enchantment metadata (an id) it's building tags from.
+func TestClampEnchantLevelsPreservesLengthAndOrder(t *testing.T) {
+	got := ClampEnchantLevels(4, []int64{2, 3, 1})
+	want := []int64{2, 3, 1}
+	if len(got) != len(want) {
+		t.Fatalf("ClampEnchantLevels(4, [2,3,1]) has length %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("ClampEnchantLevels(4, [2,3,1])[%d] = %d, want %d (well under headroom, no clamping expected)", i, got[i], want[i])
+		}
+	}
+}
+
+// TestClampEnchantLevelsFloorsNegativesToZero mirrors
+// TestComputeTierSingleNegativeLevelClampsToZero at the per-element level.
+func TestClampEnchantLevelsFloorsNegativesToZero(t *testing.T) {
+	got := ClampEnchantLevels(4, []int64{-100})
+	if len(got) != 1 || got[0] != 0 {
+		t.Errorf("ClampEnchantLevels(4, [-100]) = %v, want [0]", got)
+	}
+}
+
+// TestClampEnchantLevelsCapsLaterElementsToRemainingHeadroom is the direct
+// regression test for issue #109: it pins the exact scenario
+// TestImportMintsCanonicalItemWithComputedTier exercises at the HTTP layer
+// (baseTier 7, sharpness 5 + unbreaking 3 -- tier caps at 10) but asserts on
+// the per-element clamped values themselves. capRemainder = (10-7)*2 = 6:
+// sharpness's 5 fits entirely within that headroom and is returned
+// unchanged, but unbreaking's 3 only has 1 of headroom left (6-5) and must
+// clamp down to 1 -- exactly the value itemsimport.go must persist into
+// tags_json instead of the raw reported 3, so the stored tag matches what
+// ComputeTier actually scored.
+func TestClampEnchantLevelsCapsLaterElementsToRemainingHeadroom(t *testing.T) {
+	got := ClampEnchantLevels(7, []int64{5, 3})
+	want := []int64{5, 1}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("ClampEnchantLevels(7, [5,3]) = %v, want %v", got, want)
+	}
+}
+
+// TestClampEnchantLevelsZeroesElementsPastCapAndNeverOverflows is
+// ClampEnchantLevels' counterpart to
+// TestComputeTierLargeSumCapsAtTenWithoutOverflow: once the running sum
+// already reaches capRemainder, every further element must clamp to exactly
+// 0 (not merely "small"), and summing the result must reproduce ComputeTier's
+// own capped-at-10 result without ever overflowing int64.
+func TestClampEnchantLevelsZeroesElementsPastCapAndNeverOverflows(t *testing.T) {
+	big := int64(math.MaxInt64)
+	got := ClampEnchantLevels(1, []int64{big, big, big})
+	if len(got) != 3 {
+		t.Fatalf("expected 3 clamped values, got %d: %v", len(got), got)
+	}
+	if got[0] != 18 {
+		t.Errorf("ClampEnchantLevels(1, [MaxInt64,...])[0] = %d, want 18 (capRemainder for baseTier=1)", got[0])
+	}
+	if got[1] != 0 || got[2] != 0 {
+		t.Errorf("ClampEnchantLevels(1, [MaxInt64,...])[1:] = %v, want [0 0] (sum already at capRemainder)", got[1:])
+	}
+	var sum int64
+	for _, lvl := range got {
+		sum += lvl
+	}
+	if tier := int64(1) + sum/2; tier != 10 {
+		t.Errorf("re-deriving ComputeTier from the clamped values gave tier %d, want 10", tier)
+	}
+}

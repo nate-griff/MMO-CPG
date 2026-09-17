@@ -218,8 +218,19 @@ RETURNING *;
 -- name: UpdateCheckoutSessionHeartbeat :exec
 UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
 
--- name: UpdateCheckoutSessionReconciled :exec
-UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP WHERE id = ?;
+-- UpdateCheckoutSessionReconciled closes out a session at the end of
+-- Reconcile. Same compare-and-swap pattern as UpdateCanonicalItemCheckedOut /
+-- UpdateCanonicalItemReconciled above: WHERE status = 'Active' + RETURNING +
+-- :one turns a session some other path already moved (e.g. Task 10's abandon
+-- sweep marking it Abandoned) into sql.ErrNoRows instead of silently
+-- overwriting it back to Reconciled. Previously a blind :exec write, correct
+-- today only because _txlock=immediate serialises it against the sweeper --
+-- i.e. resting on a DSN query-string parameter rather than the statement
+-- itself; this makes the statement itself the guarantee.
+-- name: UpdateCheckoutSessionReconciled :one
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
+WHERE id = sqlc.arg(id) AND status = 'Active'
+RETURNING *;
 
 -- ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
 -- sessions still Active whose adapter stopped heartbeating.

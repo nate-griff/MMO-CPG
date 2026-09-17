@@ -551,3 +551,73 @@ func TestImportRejectsMalformedAndWrongTypedJSONBodies(t *testing.T) {
 		t.Fatalf("no rejected request should have minted anything, got %d item(s)", len(items))
 	}
 }
+
+// TestImportPersistsClampedEnchantLevelNotRawValue is the regression test for
+// issue #109. diamond_sword's baseTier is 7 (capRemainder = (10-7)*2 = 6):
+// sharpness 5 fits entirely within that headroom and scores unchanged, but
+// unbreaking's reported 3 only has 1 of headroom left (6-5) once sharpness is
+// counted, so ComputeTier only actually credits 1 of it toward the tier of
+// 10. Before the fix, tags_json stored the raw reported level (3) instead of
+// the 1 that was actually scored -- so two imports of "the same"
+// absurdly-over-enchanted sword (one reporting unbreaking 3, another
+// reporting unbreaking 300) would score an identical tier of 10 but produce
+// different tags_json strings, breaking GetStoredItemByOwnerAndShape's
+// stacking-equality check for what should be indistinguishable items.
+func TestImportPersistsClampedEnchantLevelNotRawValue(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{
+		"gameId": "minecraft",
+		"items": []map[string]any{
+			{
+				"nativeItemId":      "minecraft:diamond_sword",
+				"quantity":          1,
+				"currentDurability": 1561,
+				"maxDurability":     1561,
+				"enchantments":      []map[string]any{{"id": "sharpness", "level": 5}, {"id": "unbreaking", "level": 3}},
+			},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Imported []struct {
+			Tier int64    `json:"tier"`
+			Tags []string `json:"tags"`
+		} `json:"imported"`
+		Rejected []any `json:"rejected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if len(got.Imported) != 1 {
+		t.Fatalf("expected 1 imported item, got %d (rejected: %v)", len(got.Imported), got.Rejected)
+	}
+	if got.Imported[0].Tier != 10 {
+		t.Fatalf("expected tier 10, got %d", got.Imported[0].Tier)
+	}
+
+	wantTag := "enchant:unbreaking:1"
+	rejectedRawTag := "enchant:unbreaking:3"
+	hasClampedTag := false
+	for _, tag := range got.Imported[0].Tags {
+		if tag == rejectedRawTag {
+			t.Fatalf("expected the raw unbreaking level not to be persisted, but found %q in tags %v", rejectedRawTag, got.Imported[0].Tags)
+		}
+		if tag == wantTag {
+			hasClampedTag = true
+		}
+	}
+	if !hasClampedTag {
+		t.Fatalf("expected tags to include the clamped %q (what ComputeTier actually scored), got %v", wantTag, got.Imported[0].Tags)
+	}
+}
