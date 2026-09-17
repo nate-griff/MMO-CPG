@@ -125,6 +125,73 @@ func TestMigrationsCreatePhase1Tables(t *testing.T) {
 	}
 }
 
+// TestMigrationsSeedEconomyExpansion is Task 7 (#95/#96): the migration
+// seeds 150 additional Material items from docs/economy/initial-economy-
+// table.csv on top of the pre-existing 30 tool/weapon rows, 20 armor rows,
+// and 11 material rows. 14 of the CSV's 164 rows are intentionally not
+// inserted (11 collide with already-seeded native item IDs, 2 are not real
+// vanilla items, 1 is a duplicate legacy name for an item already in the
+// CSV) -- see the comment above the INSERT block in
+// 00003_phase1_minecraft.sql and task-7-report.md for the accounting.
+func TestMigrationsSeedEconomyExpansion(t *testing.T) {
+	db := openTestDB(t)
+	if err := Run(db); err != nil {
+		t.Fatalf("running migrations: %v", err)
+	}
+
+	const preExistingMappings = 30 /* tools+weapons */ + 20 /* armor */ + 11 /* material */
+	const wantNewRows = 150
+
+	var mappingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM game_item_mappings WHERE game_id = 'minecraft'`).Scan(&mappingCount); err != nil {
+		t.Fatalf("counting minecraft game_item_mappings: %v", err)
+	}
+	if want := preExistingMappings + wantNewRows; mappingCount != want {
+		t.Errorf("game_item_mappings count for minecraft = %d, want %d (%d pre-existing + %d new)", mappingCount, want, preExistingMappings, wantNewRows)
+	}
+
+	const preExistingListings = 11 /* material shop defaults */
+	var listingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM shop_listings WHERE game_id = 'minecraft'`).Scan(&listingCount); err != nil {
+		t.Fatalf("counting minecraft shop_listings: %v", err)
+	}
+	if want := preExistingListings + wantNewRows; listingCount != want {
+		t.Errorf("shop_listings count for minecraft = %d, want %d (%d pre-existing + %d new)", listingCount, want, preExistingListings, wantNewRows)
+	}
+
+	// Of the 11 pre-existing rows in the original "Materials / building
+	// blocks" seed block, only 10 are category='Material' -- the first
+	// (Cobblestone) is category='BuildingBlock'.
+	const preExistingMaterialCategory = 10
+	var newMaterialCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM game_item_mappings WHERE game_id = 'minecraft' AND category = 'Material'`).Scan(&newMaterialCount); err != nil {
+		t.Fatalf("counting minecraft Material game_item_mappings: %v", err)
+	}
+	if want := preExistingMaterialCategory + wantNewRows; newMaterialCount != want {
+		t.Errorf("Material game_item_mappings count for minecraft = %d, want %d", newMaterialCount, want)
+	}
+
+	// Spot-check a formula extreme: NetheriteBlock (sell_price=159229, the
+	// highest in the CSV) must clamp to base_tier 10.
+	var netheriteBlockTier int
+	if err := db.QueryRow(`SELECT base_tier FROM game_item_mappings WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:netherite_block'`).Scan(&netheriteBlockTier); err != nil {
+		t.Fatalf("querying NetheriteBlock base_tier: %v", err)
+	}
+	if netheriteBlockTier != 10 {
+		t.Errorf("NetheriteBlock base_tier = %d, want 10 (clamped ceiling)", netheriteBlockTier)
+	}
+
+	// Spot-check the formula floor: Basalt (sell_price=1, tied for lowest
+	// in the CSV) must land at base_tier 1.
+	var basaltTier int
+	if err := db.QueryRow(`SELECT base_tier FROM game_item_mappings WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:basalt'`).Scan(&basaltTier); err != nil {
+		t.Fatalf("querying Basalt base_tier: %v", err)
+	}
+	if basaltTier != 1 {
+		t.Errorf("Basalt base_tier = %d, want 1 (clamped floor)", basaltTier)
+	}
+}
+
 // TestShopListingsRejectsNegativePrices is Should-fix #6: shop_listings only
 // used to enforce CHECK (buy_price > sell_price), which a both-negative pair
 // satisfies (e.g. sell_price -1000000, buy_price -999999) -- that shape makes
