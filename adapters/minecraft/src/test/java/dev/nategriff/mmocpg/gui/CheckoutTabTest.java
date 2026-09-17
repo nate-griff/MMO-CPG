@@ -1566,6 +1566,92 @@ class CheckoutTabTest {
     }
 
     // ------------------------------------------------------------------
+    // Should-fix batch C, #106: retryReconcile must treat the vault's now-
+    // distinct 409 (Abandoned) and 404 (genuinely gone) Reconcile answers
+    // (Task 3 Should-fix #4) as permanently terminal, not as just another
+    // transient failure worth leaving the retry button active for. Both
+    // tests below prime a genuine pending entry the same way the 200-case
+    // test above does (an initial reconcile failure via reconcileResponseStatus),
+    // then answer the retry with the status code under test.
+    // ------------------------------------------------------------------
+
+    /**
+     * A 409 means the vault's abandon sweeper already swept this session to
+     * {@code Abandoned} and returned its items to {@code Stored} — there is
+     * nothing left for any retry to reconcile, ever. Before #106 this fell
+     * into the same generic failure branch as a genuinely transient error:
+     * the button stayed active and the raw {@code vault API error 409} sat
+     * on the status line, inviting the player to press "Retry" forever
+     * against a session that could never succeed.
+     */
+    @Test
+    void retryReconcileTreatsAnAbandoned409AsATerminalNothingToRetryState() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+        reconcileResponseStatus = 500;
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "the initial failed reconcile must have recorded a pending retry");
+
+        reconcileResponseStatus = 409;
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+
+        assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
+        assertFalse(retryButton.active, "a 409 (Abandoned) can never be retried into success -- the button must lock");
+        assertEquals("Nothing to retry — already closed", retryButton.getMessage().getString());
+        assertTrue(tab.statusMessage().toLowerCase().contains("abandoned"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("nothing left to retry"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("vault API error"),
+            "a terminal 409 must show a clear message, not the raw vault error text: " + tab.statusMessage());
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a terminal 409 has nothing left to retry, so the pending entry must be cleared just like a success");
+    }
+
+    /**
+     * A 404 now means the session record itself no longer exists at all —
+     * Task 3's remapping moved "already Reconciled" and "Abandoned" to their
+     * own 200/409 responses, so a plain 404 can no longer mean either of
+     * those. Retrying against a session the vault has no record of can never
+     * succeed either, so this is the other terminal case #106 asks for: one
+     * clear "this session no longer exists" state instead of an infinite
+     * retry loop.
+     */
+    @Test
+    void retryReconcileTreatsAGenuinely404GoneSessionAsATerminalState() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+        reconcileResponseStatus = 500;
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "the initial failed reconcile must have recorded a pending retry");
+
+        reconcileResponseStatus = 404;
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+
+        assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
+        assertFalse(retryButton.active, "a genuinely gone (404) session can never be retried into success -- the button must lock");
+        assertEquals("Session no longer exists", retryButton.getMessage().getString());
+        assertTrue(tab.statusMessage().contains("no longer exists"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("cannot be retried"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("vault API error"),
+            "a terminal 404 must show a clear message, not the raw vault error text: " + tab.statusMessage());
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a terminal 404 has nothing left to retry, so the pending entry must be cleared just like a success");
+    }
+
+    // ------------------------------------------------------------------
     // Issue #83's close/reopen follow-up: PendingReconcileTracker's new
     // claim-in-flight marker, which is what closes the gap claimRunInFlight
     // (a per-instance field) cannot: a full screen close/reopen hands the

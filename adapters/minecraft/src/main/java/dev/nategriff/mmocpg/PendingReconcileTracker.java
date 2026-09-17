@@ -736,9 +736,16 @@ public final class PendingReconcileTracker {
     /**
      * Removes any pending entry for {@code sessionId} — called once the
      * reconcile for it finally succeeds, whether on the original claim or a
-     * later retry. A no-op when there was nothing recorded (including a
-     * {@code null} id), so a caller never has to check {@link
-     * #pendingClaimedStates} first just to clear safely.
+     * later retry, <em>or</em> once the vault has told {@code CheckoutTab}
+     * that no future retry could ever succeed either (Should-fix batch C,
+     * #106): a reconcile answer of 409 (swept to {@code Abandoned}, items
+     * already back in {@code Stored}) or 404 (the session record itself no
+     * longer exists) is just as final as an outright success from this
+     * tracker's point of view — in both cases there is nothing left to keep
+     * pending, so {@code retryReconcile} clears the entry the same way a 200
+     * would. A no-op when there was nothing recorded (including a {@code
+     * null} id), so a caller never has to check {@link #pendingClaimedStates}
+     * first just to clear safely.
      *
      * <p>Flushes to disk synchronously before returning, under {@link
      * #diskLock} — see {@link #recordFailure}'s matching javadoc. Removing

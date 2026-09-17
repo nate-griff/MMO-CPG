@@ -2181,7 +2181,7 @@ public class CheckoutTab implements VaultTab {
         // no-op here — the vault's Reconcile handler treats "reported nothing" as
         // "return everything in the session to Stored, then close it," which is
         // exactly the right outcome when nothing was actually confirmed for the player.
-        boolean closed = closeSession(client, sessionId, claimedStates, status);
+        boolean closed = closeSession(client, sessionId, claimedStates, status).success();
         // Issue #60: a reconcile that fails here leaves the session Active with
         // the player already holding confirmed items — a rebuild (tab switch, or a
         // full screen close/reopen) must not offer a fresh, enabled Claim button
@@ -2455,10 +2455,26 @@ public class CheckoutTab implements VaultTab {
      * the run that recorded the pending entry, so all this does is retry the
      * {@code POST /api/sessions/{id}/reconcile} call with the exact {@code
      * claimedStates} that run built. On success the entry is cleared and the
-     * button locks, mirroring {@link #claim}'s own success path. On failure
-     * the button is deliberately left active so the player can retry again —
-     * there is no fallback to a plain enabled Claim button here, since that
-     * would resend the gives and duplicate the items.
+     * button locks, mirroring {@link #claim}'s own success path. On an
+     * ordinary (transient) failure the button is deliberately left active so
+     * the player can retry again — there is no fallback to a plain enabled
+     * Claim button here, since that would resend the gives and duplicate the
+     * items.
+     *
+     * <p>Should-fix batch C, #106: a plain transient-failure retry loop is no
+     * longer the only other outcome. Task 3's Should-fix #4 made the vault's
+     * Reconcile handler answer three cases distinctly instead of folding two
+     * of them into the same 404 as a genuine failure: 200 (already
+     * Reconciled — idempotent replay, handled by the existing success path
+     * above), 409 (swept to Abandoned by the vault's own abandon sweeper —
+     * its items are already back in Stored, so there is nothing left to
+     * reconcile, ever), and 404 (the session record itself no longer exists
+     * at all). Both of the latter are permanently terminal: no number of
+     * further presses can ever turn either into a success, so this method
+     * now clears the pending entry and locks the button on one clear,
+     * specific message for each — instead of the old behaviour, which left a
+     * raw {@code vault API error 404}/{@code 409} on the status line with an
+     * active button inviting the player to press "Retry" forever.
      */
     private void retryReconcile(Button button) {
         retryReconcile(screen.client(), button);
@@ -2488,12 +2504,44 @@ public class CheckoutTab implements VaultTab {
         }
 
         StringBuilder status = new StringBuilder("Retrying vault sync for previously claimed items.");
-        boolean closed = closeSession(client, sessionId, claimedStates, status);
-        if (closed) {
+        CloseSessionResult result = closeSession(client, sessionId, claimedStates, status);
+        Integer vaultStatusCode = result.vaultStatusCode();
+        if (result.success()) {
             PendingReconcileTracker.INSTANCE.clear(sessionId);
             button.active = false;
             button.setMessage(Component.literal("Claimed — vault session closed"));
+        } else if (vaultStatusCode != null && vaultStatusCode == 409) {
+            // #106: the vault's abandon sweeper has already reclaimed this
+            // session (Task 3 Should-fix #4's distinct 409) — its items are
+            // already back in Stored, so no further retry could ever
+            // reconcile it. Replace closeSession's generic "(warning: ...
+            // vault API error 409: ...)" text with one clear, honest sentence
+            // instead of leaving the raw error alongside it.
+            PendingReconcileTracker.INSTANCE.clear(sessionId);
+            button.active = false;
+            button.setMessage(Component.literal("Nothing to retry — already closed"));
+            status.setLength(0);
+            status.append("This session was already closed by the vault (abandoned) — there is nothing left to retry.");
+        } else if (vaultStatusCode != null && vaultStatusCode == 404) {
+            // #106: a 404 now means the session record itself is genuinely
+            // gone — Task 3's remapping moved "already Reconciled" and
+            // "Abandoned" to the 200/409 branches above, so this can no
+            // longer mean either of those. Retrying against a session that
+            // does not exist can never succeed, so this is the other
+            // terminal case: clear the pending entry and lock the button on
+            // one clear message instead of an infinite "Retry" loop.
+            PendingReconcileTracker.INSTANCE.clear(sessionId);
+            button.active = false;
+            button.setMessage(Component.literal("Session no longer exists"));
+            status.setLength(0);
+            status.append("This session no longer exists in the vault — it cannot be retried.");
         }
+        // Any other outcome (a non-404/409 HTTP error, or a transport-level
+        // failure with no status code at all) is left exactly as before:
+        // the pending entry stays, the button stays active, and status
+        // carries closeSession's generic warning — this is the genuinely
+        // transient case the player should be free to press "Retry" again
+        // for.
         statusMessage = status.toString();
     }
 
@@ -2665,26 +2713,60 @@ public class CheckoutTab implements VaultTab {
      * them; it only stops this method from silently substituting a
      * different, possibly-null value of its own.
      *
-     * @return whether the session was successfully closed out
+     * <p>Returns a {@link CloseSessionResult} rather than a plain {@code
+     * boolean} (Should-fix batch C, #106) so {@link #retryReconcile} can tell
+     * <em>why</em> the reconcile failed — specifically, the vault's HTTP
+     * status code when it answered with a {@link VaultApiClient.VaultApiException}
+     * — apart from merely that it did. {@link #finishClaim} only ever reads
+     * {@link CloseSessionResult#success()}, exactly as it read the old
+     * {@code boolean}, so this change is behaviourally invisible to it.
+     *
+     * @return whether the session was successfully closed out, plus the
+     *     vault's status code on a distinguishable HTTP failure
      */
-    private boolean closeSession(
+    private CloseSessionResult closeSession(
         VaultApiClient client, String sessionId, List<VaultApiClient.LiveItemState> claimedStates, StringBuilder status
     ) {
         if (sessionId == null) {
-            return false;
+            return CloseSessionResult.failure(null);
         }
         try {
             client.reconcile(sessionId, claimedStates);
-            return true;
+            return CloseSessionResult.SUCCESS;
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching build() — whatever owns this
             // thread's interruption policy still needs to see it.
             Thread.currentThread().interrupt();
             status.append(" (warning: failed to close vault session — interrupted)");
-            return false;
+            return CloseSessionResult.failure(null);
+        } catch (VaultApiClient.VaultApiException e) {
+            status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
+            return CloseSessionResult.failure(e.statusCode);
         } catch (Exception e) {
             status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
-            return false;
+            return CloseSessionResult.failure(null);
+        }
+    }
+
+    /**
+     * {@link #closeSession}'s outcome. {@code vaultStatusCode} is only ever
+     * non-null when the vault answered with a distinguishable HTTP error
+     * ({@link VaultApiClient.VaultApiException}) — {@code null} covers both
+     * success and a transport-level failure (interrupted, timeout,
+     * connection reset) that never got a response to distinguish at all.
+     *
+     * <p>Introduced for Should-fix batch C, #106: before this, {@link
+     * #retryReconcile} only ever saw a plain {@code boolean}, indistinguishable
+     * from any other failure — including the two the vault's Reconcile
+     * handler now answers distinctly (409 Abandoned, 404 genuinely gone; see
+     * Task 3 Should-fix #4) — from a genuinely transient one worth pressing
+     * "Retry" again for.
+     */
+    private record CloseSessionResult(boolean success, Integer vaultStatusCode) {
+        private static final CloseSessionResult SUCCESS = new CloseSessionResult(true, null);
+
+        private static CloseSessionResult failure(Integer vaultStatusCode) {
+            return new CloseSessionResult(false, vaultStatusCode);
         }
     }
 
