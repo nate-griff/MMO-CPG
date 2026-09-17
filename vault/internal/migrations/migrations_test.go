@@ -125,14 +125,17 @@ func TestMigrationsCreatePhase1Tables(t *testing.T) {
 	}
 }
 
-// TestMigrationsSeedEconomyExpansion is Task 7 (#95/#96): the migration
+// TestMigrationsSeedEconomyExpansion is Task 7 (#95/#96): migration 00005
+// (originally added in-place to 00003_phase1_minecraft.sql, then relocated
+// -- see 00005_shop_price_guards_and_economy_expansion.sql and Task 13)
 // seeds 150 additional Material items from docs/economy/initial-economy-
 // table.csv on top of the pre-existing 30 tool/weapon rows, 20 armor rows,
 // and 11 material rows. 14 of the CSV's 164 rows are intentionally not
 // inserted (11 collide with already-seeded native item IDs, 2 are not real
 // vanilla items, 1 is a duplicate legacy name for an item already in the
 // CSV) -- see the comment above the INSERT block in
-// 00003_phase1_minecraft.sql and task-7-report.md for the accounting.
+// 00005_shop_price_guards_and_economy_expansion.sql and task-7-report.md
+// for the accounting.
 func TestMigrationsSeedEconomyExpansion(t *testing.T) {
 	db := openTestDB(t)
 	if err := Run(db); err != nil {
@@ -196,11 +199,12 @@ func TestMigrationsSeedEconomyExpansion(t *testing.T) {
 // used to enforce CHECK (buy_price > sell_price), which a both-negative pair
 // satisfies (e.g. sell_price -1000000, buy_price -999999) -- that shape makes
 // api.ShopHandler.Sell debit the wallet on a "sale" and api.ShopHandler.Buy
-// credit it on a "purchase", neutering the balance pre-check. The migration
-// now also enforces CHECK (sell_price >= 0) and CHECK (buy_price >= 0), so
-// each of these insert attempts must fail at the DB layer even before
-// api.AdminShopHandler.Replace's own validation (adminshop_test.go) ever gets
-// a chance to reject them.
+// credit it on a "purchase", neutering the balance pre-check. Migration
+// 00005 (originally added in-place to 00003_phase1_minecraft.sql, then
+// relocated -- see Task 13) now also enforces CHECK (sell_price >= 0) and
+// CHECK (buy_price >= 0), so each of these insert attempts must fail at the
+// DB layer even before api.AdminShopHandler.Replace's own validation
+// (adminshop_test.go) ever gets a chance to reject them.
 func TestShopListingsRejectsNegativePrices(t *testing.T) {
 	db := openTestDB(t)
 	if err := Run(db); err != nil {
@@ -224,4 +228,92 @@ func TestShopListingsRejectsNegativePrices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// assertPhase1EconomyFinalState checks that db has landed at the same final
+// Phase 1 economy state a fresh database reaches by running every migration
+// from empty: the full item catalog (30 tool/weapon + 20 armor + 11
+// original material + 150 expansion = 211 game_item_mappings; 11 original +
+// 150 expansion = 161 shop_listings, both scoped to game_id='minecraft')
+// and the shop_listings non-negativity CHECK constraints from migration
+// 00005. label is used only to identify the database in failure messages.
+func assertPhase1EconomyFinalState(t *testing.T, db *sql.DB, label string) {
+	t.Helper()
+
+	const wantMappings = 30 /* tools+weapons */ + 20 /* armor */ + 11 /* original material */ + 150 /* expansion */
+	var mappingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM game_item_mappings WHERE game_id = 'minecraft'`).Scan(&mappingCount); err != nil {
+		t.Fatalf("[%s] counting minecraft game_item_mappings: %v", label, err)
+	}
+	if mappingCount != wantMappings {
+		t.Errorf("[%s] game_item_mappings count for minecraft = %d, want %d", label, mappingCount, wantMappings)
+	}
+
+	const wantListings = 11 /* original material shop defaults */ + 150 /* expansion */
+	var listingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM shop_listings WHERE game_id = 'minecraft'`).Scan(&listingCount); err != nil {
+		t.Fatalf("[%s] counting minecraft shop_listings: %v", label, err)
+	}
+	if listingCount != wantListings {
+		t.Errorf("[%s] shop_listings count for minecraft = %d, want %d", label, listingCount, wantListings)
+	}
+
+	// The non-negativity CHECK constraints (originally Task 4, relocated to
+	// migration 00005 by Task 13) must be present and enforced.
+	const insertNegative = `INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES (?, 'minecraft', 'Material', 'RegressionProbeDoNotPersist', -1, 5)`
+	if _, err := db.Exec(insertNegative, "regression-probe-"+label); err == nil {
+		t.Errorf("[%s] expected inserting a negative sell_price to violate a CHECK constraint, but it succeeded", label)
+	}
+}
+
+// TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpansion
+// is the permanent regression test for the Critical finding fixed by Task
+// 13: 00003_phase1_minecraft.sql had already shipped, byte-for-byte, in two
+// real release tags (v0.1.2-beta and v0.1.2-rc.1) by the time Task 4's
+// shop_listings CHECK constraints and Task 7's 150-item economy expansion
+// were added -- but both were originally implemented by editing 00003 in
+// place. goose tracks applied migrations by version number in
+// goose_db_version with no content hashing, so any database that had
+// already run migrations through version 4 (00003) against one of those
+// tags would never re-run it, no matter how its content changed --
+// silently stranding both changes on every real upgrade path forever, with
+// goose.Up exiting 0 and no indication anything was wrong.
+//
+// This test reproduces exactly that scenario and proves it is fixed: it
+// brings a database through only the original version-4 state via
+// goose.UpTo(db, "sql", 4) -- matching what a real rc.1-migrated database
+// looks like now that 00003 has been reverted to its original shipped
+// content -- and then calls the normal Run(db) entry point, the same way a
+// real deployment's startup path would. The result must be identical to a
+// completely fresh database run through every migration from empty: same
+// row counts, same CHECK constraint enforcement, same everything. Before
+// the Task 13 fix (when the constraints and expansion rows lived in
+// version 4 itself), this exact test would have failed on the
+// simulated-upgrade database while passing on the fresh one -- which is
+// precisely how the final whole-branch reviewer caught the bug.
+func TestMigrationsUpgradeFromPreExistingDatabaseAppliesShopGuardsAndEconomyExpansion(t *testing.T) {
+	// Simulated upgrade: a database that already ran migrations through
+	// only the original (now-reverted) version 4, i.e. a stand-in for any
+	// real deployment that migrated against v0.1.2-beta or v0.1.2-rc.1.
+	upgraded := openTestDB(t)
+	goose.SetBaseFS(embedMigrations)
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatalf("SetDialect() failed: %v", err)
+	}
+	if err := goose.UpTo(upgraded, "sql", 4); err != nil {
+		t.Fatalf("UpTo(4) failed: %v", err)
+	}
+	if err := Run(upgraded); err != nil {
+		t.Fatalf("Run() on simulated-upgrade db failed: %v", err)
+	}
+
+	// Fresh install: a brand new database run through every migration from
+	// empty, for comparison.
+	fresh := openTestDB(t)
+	if err := Run(fresh); err != nil {
+		t.Fatalf("Run() on fresh db failed: %v", err)
+	}
+
+	assertPhase1EconomyFinalState(t, upgraded, "simulated upgrade from version 4")
+	assertPhase1EconomyFinalState(t, fresh, "fresh install")
 }
