@@ -24,7 +24,12 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
 
+  // Removing a row here only edits local state -- putAdminShopListings (the
+  // Save button) is a full-replace PUT with no per-item undo, so a misclick
+  // here followed by an unrelated Save silently drops the listing
+  // server-side with no way back. Confirm before it takes effect.
   function removeRow(index: number) {
+    if (!window.confirm("Remove this shop listing? This won't take effect until you save.")) return;
     setRows((prev) => prev.filter((_, i) => i !== index));
   }
 

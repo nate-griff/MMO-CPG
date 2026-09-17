@@ -10,6 +10,7 @@ WORKDIR /vault
 COPY vault/go.mod vault/go.sum ./
 RUN go mod download
 COPY vault/ ./
+COPY scripts/split-dashboard-dist.sh ./scripts/split-dashboard-dist.sh
 # `npm run build` (above) is one Vite build with two HTML entries
 # (index.html for the player SPA, admin.html for the admin-only SPA -- see
 # dashboard/vite.config.ts's build.rollupOptions.input), so both outputs
@@ -17,18 +18,19 @@ COPY vault/ ./
 # chunk. web/ and webadmin/ are two separate go:embed trees (see
 # vault/web/embed.go and vault/webadmin/embed.go) that must never cross-
 # serve each other's SPA, so each copy below starts from the full dist/
-# output and then removes the *other* entry's HTML + entry-specific JS
-# chunk (Vite names each entry's own chunk after its rollupOptions.input
-# key by default, e.g. "main-<hash>.js" / "admin-<hash>.js" -- this rule
-# would need revisiting if either entry gains its own additional
-# entry-named output file). The genuinely shared chunks (React runtime,
-# index.css, favicon.svg) are harmless to duplicate in both trees -- they're
-# framework/generic assets, not business logic specific to either surface.
+# output and then runs scripts/split-dashboard-dist.sh (also called from
+# ci-vault.yml, so the filter logic lives in one place) to remove the
+# *other* entry's HTML + entry-specific JS chunk (Vite names each entry's
+# own chunk after its rollupOptions.input key by default, e.g.
+# "main-<hash>.js" / "admin-<hash>.js" -- this rule would need revisiting
+# if either entry gains its own additional entry-named output file). The
+# genuinely shared chunks (React runtime, index.css, favicon.svg) are
+# harmless to duplicate in both trees -- they're framework/generic assets,
+# not business logic specific to either surface.
 COPY --from=dashboard-build /dashboard/dist/. ./web/
-RUN rm -f ./web/admin.html ./web/assets/admin-*.js
+RUN sh ./scripts/split-dashboard-dist.sh web ./web
 COPY --from=dashboard-build /dashboard/dist/. ./webadmin/
-RUN rm -f ./webadmin/index.html ./webadmin/assets/main-*.js && \
-    mv ./webadmin/admin.html ./webadmin/index.html
+RUN sh ./scripts/split-dashboard-dist.sh webadmin ./webadmin
 # The HTML-level checks above only prove the *entry points* are separated.
 # They say nothing about the JS: the split relies on Vite naming each
 # entry's own chunk after its rollupOptions.input key ("admin-<hash>.js"),

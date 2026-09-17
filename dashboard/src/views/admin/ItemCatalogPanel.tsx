@@ -37,7 +37,12 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
 
+  // Removing a row here only edits local state -- putGameItemMappings (the
+  // Save button) is a full-replace PUT with no per-item undo, so a misclick
+  // here followed by an unrelated Save silently drops the mapping
+  // server-side with no way back. Confirm before it takes effect.
   function removeRow(index: number) {
+    if (!window.confirm("Remove this item mapping? This won't take effect until you save.")) return;
     setRows((prev) => prev.filter((_, i) => i !== index));
   }
 

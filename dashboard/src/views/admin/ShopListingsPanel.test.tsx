@@ -48,7 +48,7 @@ describe("ShopListingsPanel", () => {
     expect(await screen.findByText("buyPrice must exceed sellPrice for every listing")).toBeInTheDocument();
   });
 
-  it("removes a row before saving", async () => {
+  it("removes a row before saving once the confirmation is accepted", async () => {
     const user = userEvent.setup();
     const fetchMock = vi
       .fn()
@@ -57,15 +57,34 @@ describe("ShopListingsPanel", () => {
       )
       .mockImplementationOnce(() => jsonResponse({}));
     globalThis.fetch = fetchMock;
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
 
     render(<ShopListingsPanel gameId="minecraft" />);
 
     await screen.findByDisplayValue("Coal");
     await user.click(screen.getByRole("button", { name: /remove/i }));
+    expect(confirmSpy).toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: /save shop listings/i }));
 
     expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
     const [, putInit] = fetchMock.mock.calls[1];
     expect(JSON.parse(putInit.body)).toEqual([]);
+  });
+
+  it("keeps the row when the removal confirmation is declined", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
+      );
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    await screen.findByDisplayValue("Coal");
+    await user.click(screen.getByRole("button", { name: /remove/i }));
+
+    expect(screen.getByDisplayValue("Coal")).toBeInTheDocument();
   });
 });

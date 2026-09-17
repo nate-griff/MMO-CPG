@@ -46,16 +46,17 @@ jobs:
       # produces both index.html (player) and admin.html (admin) into a
       # single dashboard/dist/, sharing a common runtime chunk; each of
       # vault/web/ and vault/webadmin/ (two separate go:embed trees) gets
-      # a full copy of dist/ with the *other* entry's HTML + entry-named
-      # JS chunk stripped, so neither router's static handler can ever
-      # serve the other's SPA. See the Dockerfile's own comment for the
-      # entry-naming assumption this relies on.
+      # a full copy of dist/, then scripts/split-dashboard-dist.sh (also
+      # called from the Dockerfile, so the filter logic lives in one place)
+      # strips the *other* entry's HTML + entry-named JS chunk, so neither
+      # router's static handler can ever serve the other's SPA. See the
+      # Dockerfile's own comment for the entry-naming assumption this
+      # relies on.
       - run: |
           cp -r dashboard/dist/. vault/web/
-          rm -f vault/web/admin.html vault/web/assets/admin-*.js
+          sh scripts/split-dashboard-dist.sh web vault/web
           cp -r dashboard/dist/. vault/webadmin/
-          rm -f vault/webadmin/index.html vault/webadmin/assets/main-*.js
-          mv vault/webadmin/admin.html vault/webadmin/index.html
+          sh scripts/split-dashboard-dist.sh webadmin vault/webadmin
       # The HTML checks above only prove the entry points are separated --
       # they say nothing about the JS. The split relies on Vite naming each
       # entry's own chunk after its rollupOptions.input key, which a future

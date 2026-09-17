@@ -61,6 +61,48 @@ describe("ItemCatalogPanel", () => {
     expect(options).toEqual(["Material", "Weapon"]);
   });
 
+  it("removes a row before saving once the confirmation is accepted", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        jsonResponse([
+          { nativeItemId: "minecraft:coal", category: "Material", subcategory: "Coal", baseTier: 1 },
+        ]),
+      )
+      .mockImplementationOnce(() => jsonResponse({}));
+    globalThis.fetch = fetchMock;
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<ItemCatalogPanel gameId="minecraft" />);
+
+    expect(await screen.findByDisplayValue("minecraft:coal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /remove/i }));
+    expect(confirmSpy).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /save item catalog/i }));
+
+    expect(await screen.findByText("Item catalog saved.")).toBeInTheDocument();
+    const [, putInit] = fetchMock.mock.calls[1];
+    expect(JSON.parse(putInit.body)).toEqual([]);
+  });
+
+  it("keeps the row when the removal confirmation is declined", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([
+        { nativeItemId: "minecraft:coal", category: "Material", subcategory: "Coal", baseTier: 1 },
+      ]),
+    );
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    render(<ItemCatalogPanel gameId="minecraft" />);
+
+    expect(await screen.findByDisplayValue("minecraft:coal")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /remove/i }));
+
+    expect(screen.getByDisplayValue("minecraft:coal")).toBeInTheDocument();
+  });
+
   it("does not crash and still allows typing a new category when there are no rows", async () => {
     const user = userEvent.setup();
     globalThis.fetch = vi.fn().mockImplementationOnce(() => jsonResponse([]));

@@ -16,6 +16,17 @@ export default defineConfig({
       // genuinely never ships it, rather than shipping it inert behind a
       // client-side view check the way the single-bundle design this
       // replaces did.
+      //
+      // That's module-graph isolation only, though -- it is NOT artifact
+      // isolation. `vite build` still emits both entries' HTML + JS into
+      // this same dist/ directory, sharing a common runtime chunk; nothing
+      // here keeps admin.html out of a player-facing deploy. The actual
+      // artifact-level separation is a post-build filter step
+      // (scripts/split-dashboard-dist.sh) that the Dockerfile and
+      // ci-vault.yml each run against their own copy of dist/ to strip the
+      // entry that doesn't belong -- see that script and the Dockerfile's
+      // vault-build stage for how the split and its guarantees actually
+      // work.
       input: {
         main: resolve(__dirname, 'index.html'),
         admin: resolve(__dirname, 'admin.html'),
