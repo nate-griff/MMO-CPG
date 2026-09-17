@@ -124,3 +124,37 @@ func TestMigrationsCreatePhase1Tables(t *testing.T) {
 		t.Errorf("expected 5 seeded minecraft import_rules, got %d", ruleCount)
 	}
 }
+
+// TestShopListingsRejectsNegativePrices is Should-fix #6: shop_listings only
+// used to enforce CHECK (buy_price > sell_price), which a both-negative pair
+// satisfies (e.g. sell_price -1000000, buy_price -999999) -- that shape makes
+// api.ShopHandler.Sell debit the wallet on a "sale" and api.ShopHandler.Buy
+// credit it on a "purchase", neutering the balance pre-check. The migration
+// now also enforces CHECK (sell_price >= 0) and CHECK (buy_price >= 0), so
+// each of these insert attempts must fail at the DB layer even before
+// api.AdminShopHandler.Replace's own validation (adminshop_test.go) ever gets
+// a chance to reject them.
+func TestShopListingsRejectsNegativePrices(t *testing.T) {
+	db := openTestDB(t)
+	if err := Run(db); err != nil {
+		t.Fatalf("running migrations: %v", err)
+	}
+
+	const insert = `INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES (?, 'minecraft', 'Material', ?, ?, ?)`
+	cases := []struct {
+		name      string
+		sellPrice int64
+		buyPrice  int64
+	}{
+		{"both negative", -1000000, -999999},
+		{"negative sell price only", -1, 5},
+		{"negative buy price only", 1, -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := db.Exec(insert, "listing-"+tc.name, tc.name, tc.sellPrice, tc.buyPrice); err == nil {
+				t.Fatalf("expected inserting sell_price=%d, buy_price=%d to violate a CHECK constraint, but it succeeded", tc.sellPrice, tc.buyPrice)
+			}
+		})
+	}
+}

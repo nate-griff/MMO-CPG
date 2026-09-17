@@ -1113,3 +1113,71 @@ func TestBuySellSellDirectRejectMalformedAndWrongTypedJSONBodies(t *testing.T) {
 		t.Errorf("no rejected request should have touched the stored item, got quantity %d", item.Quantity)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Should-fix #7: Buy and Sell folded any error out of
+// GetShopListingBySubcategory -- including a genuine driver/DB failure, not
+// just "no such listing" -- into a blanket 400. SellDirect already split this
+// correctly with errors.Is(err, sql.ErrNoRows) (see
+// TestSellDirectRejectsMappedItemWithNoShopListing's 400 half); these tests
+// pin the same split now applied to Buy and Sell, driving both branches:
+// an actually-unlisted subcategory still 400s, and dropping shop_listings out
+// from under an in-flight lookup -- the same technique
+// TestGetSessionReturns500ForGenuineDriverFailure (sessions_test.go) uses for
+// checkout_sessions -- now surfaces as 500 rather than a misleading 400.
+// ---------------------------------------------------------------------------
+
+func TestBuyRejects400ForUnlistedSubcategoryButReturns500ForGenuineDriverFailure(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+
+	body, _ := json.Marshal(map[string]any{"subcategory": "NoSuchListing", "quantity": 1})
+	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an unlisted subcategory, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := sqlDB.Exec(`DROP TABLE shop_listings`); err != nil {
+		t.Fatalf("dropping shop_listings to simulate a driver failure: %v", err)
+	}
+
+	body, _ = json.Marshal(map[string]any{"subcategory": "Coal", "quantity": 1})
+	req = httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a genuine driver failure loading the listing, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSellRejects400ForUnlistedSubcategoryButReturns500ForGenuineDriverFailure(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding stored coal: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	rec := postSell(t, router, cookie, "NoSuchListing", 1)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for an unlisted subcategory, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if _, err := sqlDB.Exec(`DROP TABLE shop_listings`); err != nil {
+		t.Fatalf("dropping shop_listings to simulate a driver failure: %v", err)
+	}
+
+	rec = postSell(t, router, cookie, "Coal", 1)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for a genuine driver failure loading the listing, got %d: %s", rec.Code, rec.Body.String())
+	}
+}

@@ -114,8 +114,11 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	txQueries := h.Queries.WithTx(tx)
 
 	listing, err := txQueries.GetShopListingBySubcategory(r.Context(), db.GetShopListingBySubcategoryParams{GameID: gameID, Subcategory: req.Subcategory})
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "item not sellable", http.StatusBadRequest)
+		return
+	} else if err != nil {
+		http.Error(w, "failed to load shop listing", http.StatusInternalServerError)
 		return
 	}
 	items, err := txQueries.ListStoredItemsByOwnerAndSubcategory(r.Context(), db.ListStoredItemsByOwnerAndSubcategoryParams{OwnerID: playerID, Subcategory: req.Subcategory})
@@ -129,6 +132,25 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 	if total < req.Quantity {
 		http.Error(w, "insufficient quantity in vault", http.StatusBadRequest)
+		return
+	}
+
+	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace
+	// lets SellPrice be set arbitrarily high with no upper bound of its own, so
+	// this handler must not trust that a bounded quantity times an unbounded
+	// price stays within int64 (issue #87 -- Buy and SellDirect already guarded
+	// this the same way for issues #61/#62; Sell was missed).
+	//
+	// This check runs before any row is mutated below, matching Buy's and
+	// SellDirect's check-then-mutate structure (Should-fix #8): today the
+	// mutation loop and this check both run inside the same BEGIN IMMEDIATE
+	// transaction with a deferred rollback, so a rejection here already
+	// discards any mutation that happened first -- but ordering it this way
+	// keeps that true by construction rather than by relying on the
+	// transaction never being split.
+	payout, ok := economy.SafeMultiply(listing.SellPrice, req.Quantity)
+	if !ok {
+		http.Error(w, "sale payout is too large", http.StatusBadRequest)
 		return
 	}
 
@@ -156,16 +178,6 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		needed -= take
 	}
 
-	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace
-	// lets SellPrice be set arbitrarily high with no upper bound of its own, so
-	// this handler must not trust that a bounded quantity times an unbounded
-	// price stays within int64 (issue #87 -- Buy and SellDirect already guarded
-	// this the same way for issues #61/#62; Sell was missed).
-	payout, ok := economy.SafeMultiply(listing.SellPrice, req.Quantity)
-	if !ok {
-		http.Error(w, "sale payout is too large", http.StatusBadRequest)
-		return
-	}
 	newWallet, err := txQueries.CreditWallet(r.Context(), db.CreditWalletParams{Amount: payout, PlayerID: playerID})
 	if err != nil {
 		http.Error(w, "failed to credit wallet", http.StatusInternalServerError)
@@ -343,8 +355,11 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	txQueries := h.Queries.WithTx(tx)
 
 	listing, err := txQueries.GetShopListingBySubcategory(r.Context(), db.GetShopListingBySubcategoryParams{GameID: gameID, Subcategory: req.Subcategory})
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "item not buyable", http.StatusBadRequest)
+		return
+	} else if err != nil {
+		http.Error(w, "failed to load shop listing", http.StatusInternalServerError)
 		return
 	}
 	// Independent of the MaxTradeQuantity ceiling above: AdminShopHandler.Replace

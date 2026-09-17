@@ -37,8 +37,8 @@ CREATE TABLE shop_listings (
     game_id TEXT NOT NULL,
     category TEXT NOT NULL,
     subcategory TEXT NOT NULL,
-    sell_price INTEGER NOT NULL,
-    buy_price INTEGER NOT NULL CHECK (buy_price > sell_price),
+    sell_price INTEGER NOT NULL CHECK (sell_price >= 0),
+    buy_price INTEGER NOT NULL CHECK (buy_price > sell_price AND buy_price >= 0),
     UNIQUE(game_id, subcategory)
 );
 

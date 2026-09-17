@@ -37,8 +37,9 @@ func (h *AdminShopHandler) List(w http.ResponseWriter, r *http.Request) {
 // (mirroring wallet.go's PurchaseSlots and admincatalog.go's Replace) —
 // without it, a failure partway through the insert loop would leave the shop
 // half-deleted. Additionally, all listings are validated before any write:
-// the buyPrice > sellPrice check runs against the entire request body before
-// the delete, so a validation failure can't corrupt the database.
+// the non-negativity and buyPrice > sellPrice checks run against the entire
+// request body before the delete, so a validation failure can't corrupt the
+// database.
 func (h *AdminShopHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	var req []shopListingResponse
@@ -47,8 +48,18 @@ func (h *AdminShopHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate all listings before any write
+	// Validate all listings before any write. The non-negativity checks mirror
+	// the migration's CHECK (sell_price >= 0) / CHECK (buy_price >= 0) so a bad
+	// PUT fails here with a clear message instead of relying solely on the DB
+	// constraint -- a listing with both prices negative (e.g. sell_price
+	// -1000000, buy_price -999999) would otherwise pass the relative
+	// buyPrice > sellPrice check while making Sell debit the wallet and Buy
+	// credit it.
 	for _, listing := range req {
+		if listing.SellPrice < 0 || listing.BuyPrice < 0 {
+			http.Error(w, "sellPrice and buyPrice must be non-negative for every listing", http.StatusBadRequest)
+			return
+		}
 		if listing.BuyPrice <= listing.SellPrice {
 			http.Error(w, "buyPrice must exceed sellPrice for every listing", http.StatusBadRequest)
 			return
