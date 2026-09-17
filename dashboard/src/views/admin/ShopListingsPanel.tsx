@@ -2,8 +2,32 @@ import { useEffect, useState } from "react";
 import { getAdminShopListings, putAdminShopListings } from "../../adminApi";
 import type { ShopListing } from "../../api";
 
-function emptyRow(): ShopListing {
-  return { category: "", subcategory: "", sellPrice: 0, buyPrice: 0 };
+// RawRow tracks sellPrice/buyPrice as the raw text of their <input>s rather
+// than parsed numbers. This mirrors EconomyConfigPanel.tsx's RawValues fix
+// for the same bug class: `Number("")` is `0` in JavaScript, so storing a
+// parsed number directly can't tell "the admin cleared this field" apart
+// from "the admin typed 0" -- a cleared field would silently pass the
+// existing `>= 0` range check and submit a real 0 to the server. Parsing
+// only happens in validateRow, at Save time, once an empty trimmed string
+// has already been rejected as "required".
+type RawRow = {
+  category: string;
+  subcategory: string;
+  sellPrice: string;
+  buyPrice: string;
+};
+
+function emptyRow(): RawRow {
+  return { category: "", subcategory: "", sellPrice: "0", buyPrice: "0" };
+}
+
+function toRawRow(row: ShopListing): RawRow {
+  return {
+    category: row.category,
+    subcategory: row.subcategory,
+    sellPrice: String(row.sellPrice),
+    buyPrice: String(row.buyPrice),
+  };
 }
 
 type RowErrors = {
@@ -22,17 +46,46 @@ type RowErrors = {
 // rather than duplicated here, since it's a business invariant rather than a
 // single-field range and the vault's error message for it is already
 // surfaced verbatim by every panel's existing error handling.
-function validateRow(row: ShopListing): RowErrors {
+//
+// sellPrice/buyPrice are parsed from raw text here rather than upfront (see
+// RawRow above), so a cleared field is caught as "required" instead of
+// silently coercing to a submitted 0.
+function validateRow(row: RawRow): { values: ShopListing | null; errors: RowErrors } {
   const errors: RowErrors = {};
   if (!row.category.trim()) errors.category = "Category is required.";
   if (!row.subcategory.trim()) errors.subcategory = "Subcategory is required.";
-  if (!Number.isFinite(row.sellPrice) || row.sellPrice < 0) errors.sellPrice = "Sell price must be zero or greater.";
-  if (!Number.isFinite(row.buyPrice) || row.buyPrice < 0) errors.buyPrice = "Buy price must be zero or greater.";
-  return errors;
+
+  let sellPrice: number | undefined;
+  const sellText = row.sellPrice.trim();
+  if (sellText === "") {
+    errors.sellPrice = "Sell price is required.";
+  } else {
+    const n = Number(sellText);
+    if (!Number.isFinite(n)) errors.sellPrice = "Sell price must be a number.";
+    else if (n < 0) errors.sellPrice = "Sell price must be zero or greater.";
+    else sellPrice = n;
+  }
+
+  let buyPrice: number | undefined;
+  const buyText = row.buyPrice.trim();
+  if (buyText === "") {
+    errors.buyPrice = "Buy price is required.";
+  } else {
+    const n = Number(buyText);
+    if (!Number.isFinite(n)) errors.buyPrice = "Buy price must be a number.";
+    else if (n < 0) errors.buyPrice = "Buy price must be zero or greater.";
+    else buyPrice = n;
+  }
+
+  if (Object.keys(errors).length > 0) return { values: null, errors };
+  return {
+    values: { category: row.category, subcategory: row.subcategory, sellPrice: sellPrice!, buyPrice: buyPrice! },
+    errors,
+  };
 }
 
 export default function ShopListingsPanel({ gameId }: { gameId: string }) {
-  const [rows, setRows] = useState<ShopListing[]>([]);
+  const [rows, setRows] = useState<RawRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -41,12 +94,12 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
 
   useEffect(() => {
     getAdminShopListings(gameId)
-      .then(setRows)
+      .then((data) => setRows(data.map(toRawRow)))
       .catch((err) => setLoadError(err instanceof Error ? err.message : "Failed to load shop listings"))
       .finally(() => setLoading(false));
   }, [gameId]);
 
-  function updateRow(index: number, patch: Partial<ShopListing>) {
+  function updateRow(index: number, patch: Partial<RawRow>) {
     setRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
 
@@ -65,9 +118,14 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
 
   async function handleSave() {
     const nextRowErrors: Record<number, RowErrors> = {};
+    const parsedRows: ShopListing[] = [];
     rows.forEach((row, i) => {
-      const errs = validateRow(row);
-      if (Object.keys(errs).length > 0) nextRowErrors[i] = errs;
+      const { values, errors } = validateRow(row);
+      if (Object.keys(errors).length > 0) {
+        nextRowErrors[i] = errors;
+      } else if (values) {
+        parsedRows.push(values);
+      }
     });
     setRowErrors(nextRowErrors);
     if (Object.keys(nextRowErrors).length > 0) {
@@ -78,7 +136,7 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
     setSaving(true);
     setStatus(null);
     try {
-      await putAdminShopListings(gameId, rows);
+      await putAdminShopListings(gameId, parsedRows);
       setStatus("Shop listings saved.");
     } catch (err) {
       // The vault 400s with a plain-text message (e.g. "buyPrice must
@@ -130,7 +188,7 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
                   aria-label={`shop-sellPrice-${i}`}
                   type="number"
                   value={row.sellPrice}
-                  onChange={(e) => updateRow(i, { sellPrice: Number(e.target.value) })}
+                  onChange={(e) => updateRow(i, { sellPrice: e.target.value })}
                 />
                 {rowErrors[i]?.sellPrice && <div role="alert">{rowErrors[i]?.sellPrice}</div>}
               </td>
@@ -139,7 +197,7 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
                   aria-label={`shop-buyPrice-${i}`}
                   type="number"
                   value={row.buyPrice}
-                  onChange={(e) => updateRow(i, { buyPrice: Number(e.target.value) })}
+                  onChange={(e) => updateRow(i, { buyPrice: e.target.value })}
                 />
                 {rowErrors[i]?.buyPrice && <div role="alert">{rowErrors[i]?.buyPrice}</div>}
               </td>

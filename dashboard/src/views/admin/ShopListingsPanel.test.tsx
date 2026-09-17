@@ -132,6 +132,47 @@ describe("ShopListingsPanel", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  // Issue #113 follow-up (review finding on #111): Number("") coerces to 0 in
+  // JavaScript, so clearing sellPrice/buyPrice must not silently submit a 0
+  // -- the same bug class fixed in EconomyConfigPanel.tsx for
+  // bandGrowthPercent. Fixed by tracking each row's sellPrice/buyPrice as raw
+  // text (see ShopListingsPanel.tsx's RawRow) and only parsing at Save time,
+  // so a cleared field is rejected as "required" instead.
+  it("treats a cleared sellPrice as invalid instead of silently submitting 0", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    const sellPriceInput = await screen.findByLabelText("shop-sellPrice-0");
+    await user.clear(sellPriceInput);
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+
+    expect(await screen.findByText("Sell price is required.")).toBeInTheDocument();
+    // Only the initial GET happened -- the blocked Save must never issue the PUT.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a cleared buyPrice as invalid instead of silently submitting 0", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    const buyPriceInput = await screen.findByLabelText("shop-buyPrice-0");
+    await user.clear(buyPriceInput);
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+
+    expect(await screen.findByText("Buy price is required.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   // Issue #113's in-flight save guard test, matching the pattern
   // CheckoutView/ShopView already use for this: the Save button must already
   // be disabled while its PUT is pending, and a second click while disabled
