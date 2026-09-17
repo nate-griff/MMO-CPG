@@ -85,6 +85,13 @@ func (h *AdminHandler) PutEconomyConfig(w http.ResponseWriter, r *http.Request) 
 // site, so it must complete its own OAuth round trip here.
 func NewAdminRouter(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
+	// See router.go's limitRequestBody/maxRequestBodyBytes: the same
+	// uniform body-size cap NewRouter applies to the player-facing surface,
+	// applied here too rather than left as a second, unbounded surface --
+	// the catalog and shop-listing Replace handlers below decode a
+	// caller-supplied JSON array of arbitrary length the same shape
+	// itemsimport.go's Import does.
+	r.Use(limitRequestBody(maxRequestBodyBytes))
 	adminHandler := &AdminHandler{Queries: deps.Queries}
 	adminCatalogHandler := &AdminCatalogHandler{Queries: deps.Queries, DB: deps.DB}
 	adminShopHandler := &AdminShopHandler{Queries: deps.Queries, DB: deps.DB}

@@ -9,23 +9,81 @@ const FIELDS: { key: keyof EconomyConfig; label: string }[] = [
   { key: "maxSlots", label: "Max slots" },
 ];
 
+type RawValues = Record<keyof EconomyConfig, string>;
+type FieldErrors = Partial<Record<keyof EconomyConfig, string>>;
+
+function toRawValues(config: EconomyConfig): RawValues {
+  return {
+    startingSlots: String(config.startingSlots),
+    slotsPerBand: String(config.slotsPerBand),
+    bandBaseCost: String(config.bandBaseCost),
+    bandGrowthPercent: String(config.bandGrowthPercent),
+    maxSlots: String(config.maxSlots),
+  };
+}
+
+// validateEconomyConfig mirrors admin.go's PutEconomyConfig checks
+// (StartingSlots/SlotsPerBand/BandBaseCost >= 1, BandGrowthPercent >= 0,
+// MaxSlots >= StartingSlots) client-side, so a bad value gets a clear inline
+// error before a PUT is even sent rather than only after a round trip.
+//
+// It also closes issue #113's EconomyConfigPanel gap: `Number("")` coerces to
+// `0` in JavaScript, so the previous version of this component (which parsed
+// every keystroke immediately via `Number(raw)`) silently turned a cleared
+// field into a submitted `0` instead of surfacing an error. Tracking each
+// field's raw text in state (see the component below) and only parsing it
+// here, at validate/submit time, lets an empty field be told apart from an
+// intentionally-typed `0` and rejected as "required" instead.
+function validateEconomyConfig(raw: RawValues): { values: EconomyConfig; errors: FieldErrors } | { values: null; errors: FieldErrors } {
+  const errors: FieldErrors = {};
+  const parsed = {} as EconomyConfig;
+
+  for (const { key, label } of FIELDS) {
+    const text = raw[key].trim();
+    if (text === "") {
+      errors[key] = `${label} is required.`;
+      continue;
+    }
+    const n = Number(text);
+    if (!Number.isFinite(n)) {
+      errors[key] = `${label} must be a number.`;
+      continue;
+    }
+    parsed[key] = n;
+  }
+  if (Object.keys(errors).length > 0) return { values: null, errors };
+
+  if (parsed.startingSlots < 1) errors.startingSlots = "Starting slots must be at least 1.";
+  if (parsed.slotsPerBand < 1) errors.slotsPerBand = "Slots per band must be at least 1.";
+  if (parsed.bandBaseCost < 1) errors.bandBaseCost = "Band base cost must be at least 1.";
+  if (parsed.bandGrowthPercent < 0) errors.bandGrowthPercent = "Band growth percent cannot be negative.";
+  if (parsed.maxSlots < parsed.startingSlots) errors.maxSlots = "Max slots must be at least starting slots.";
+  if (Object.keys(errors).length > 0) return { values: null, errors };
+
+  return { values: parsed, errors: {} };
+}
+
 export default function EconomyConfigPanel({ initialConfig }: { initialConfig: EconomyConfig }) {
-  const [values, setValues] = useState<EconomyConfig>(initialConfig);
+  const [raw, setRaw] = useState<RawValues>(() => toRawValues(initialConfig));
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  function handleChange(key: keyof EconomyConfig, raw: string) {
-    const n = Number(raw);
-    setValues((prev) => ({ ...prev, [key]: Number.isNaN(n) ? prev[key] : n }));
+  function handleChange(key: keyof EconomyConfig, text: string) {
+    setRaw((prev) => ({ ...prev, [key]: text }));
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const { values, errors: validationErrors } = validateEconomyConfig(raw);
+    setErrors(validationErrors);
+    if (!values) return;
+
     setSaving(true);
     setStatus(null);
     try {
       const saved = await putEconomyConfig(values);
-      setValues(saved);
+      setRaw(toRawValues(saved));
       setStatus("Economy config saved.");
     } catch (err) {
       // The vault 400s with a plain-text validation message (e.g.
@@ -48,9 +106,10 @@ export default function EconomyConfigPanel({ initialConfig }: { initialConfig: E
             <input
               id={`economy-${key}`}
               type="number"
-              value={values[key]}
+              value={raw[key]}
               onChange={(e) => handleChange(key, e.target.value)}
             />
+            {errors[key] && <p role="alert">{errors[key]}</p>}
           </div>
         ))}
         <button type="submit" disabled={saving}>

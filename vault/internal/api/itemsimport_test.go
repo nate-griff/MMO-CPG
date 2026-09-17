@@ -621,3 +621,87 @@ func TestImportPersistsClampedEnchantLevelNotRawValue(t *testing.T) {
 		t.Fatalf("expected tags to include the clamped %q (what ComputeTier actually scored), got %v", wantTag, got.Imported[0].Tags)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Issue #110: maxImportItems, the item-count cap on a single import request.
+// ---------------------------------------------------------------------------
+
+// TestImportRejectsRequestOverItemCountCap is the regression test for
+// maxImportItems: a request whose items array is longer than the cap must be
+// rejected outright, with a clear message, before any item in it is
+// processed -- unlike a single bad item (unsupported item, over-ceiling
+// quantity, ...), which this handler degrades into the per-item rejected
+// list, an over-cap batch is a request-level problem, so it gets a
+// request-level 400 and mints nothing at all, not even the items that would
+// otherwise have been fine on their own.
+func TestImportRejectsRequestOverItemCountCap(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 100})
+	cookie := seedSession(t, sessions, player.ID)
+
+	items := make([]map[string]any, maxImportItems+1)
+	for i := range items {
+		items[i] = map[string]any{"nativeItemId": "minecraft:cobblestone", "quantity": 1}
+	}
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "items": items})
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a request over maxImportItems, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
+		t.Fatalf("a rejected over-cap request must not mint anything, found %d row(s)", got)
+	}
+}
+
+// TestImportAtItemCountCapSucceeds is the boundary half of the fix: a
+// request with exactly maxImportItems items must still be processed
+// normally, not swept up by the new cap.
+func TestImportAtItemCountCapSucceeds(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 100})
+	cookie := seedSession(t, sessions, player.ID)
+
+	items := make([]map[string]any, maxImportItems)
+	for i := range items {
+		items[i] = map[string]any{"nativeItemId": "minecraft:cobblestone", "quantity": 1}
+	}
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "items": items})
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 at the item-count cap, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Imported []struct {
+			Quantity int64 `json:"quantity"`
+		} `json:"imported"`
+		Rejected []any `json:"rejected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+	}
+	if len(got.Imported) != maxImportItems || len(got.Rejected) != 0 {
+		t.Fatalf("expected %d imported entries and no rejections, got imported=%d rejected=%v", maxImportItems, len(got.Imported), got.Rejected)
+	}
+	// All maxImportItems requests are the same stackable cobblestone, so they
+	// merge into a single growing row (see TestImportStackableResourceMergesIntoOneRow)
+	// -- the last entry's cumulative quantity should reflect the full total.
+	if last := got.Imported[len(got.Imported)-1].Quantity; last != maxImportItems {
+		t.Errorf("expected final cumulative quantity %d, got %d", maxImportItems, last)
+	}
+}

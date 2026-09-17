@@ -32,6 +32,42 @@ var startLinkRateLimit = rate.Every(10 * time.Second) // 1 request per 10s, sust
 
 const startLinkRateBurst = 5
 
+// maxRequestBodyBytes caps the size of every request body this router will
+// read, on every route -- issue #110's fix for the fact that nothing in this
+// package previously bounded body size at all, so a hostile or buggy client
+// could make any handler's json.NewDecoder(r.Body).Decode buffer an
+// arbitrarily large body into memory before ever getting to per-field
+// validation. 1 MiB is sized against the single largest legitimate body this
+// API accepts, ItemsImportHandler.Import's batch payload (see
+// itemsimport.go's own maxImportItems for the companion per-request
+// item-count cap): even a full maxImportItems-item batch, each item carrying
+// a native id, quantity, durability pair, and a handful of enchantments,
+// comes to a few tens of KB of JSON, so 1 MiB leaves roughly two orders of
+// magnitude of headroom above that real worst case while still keeping the
+// absolute worst case (an attacker just streaming bytes at this endpoint)
+// cheap to detect and reject rather than unbounded.
+const maxRequestBodyBytes int64 = 1 << 20 // 1 MiB
+
+// limitRequestBody wraps r.Body in http.MaxBytesReader so any attempt to read
+// past limit fails with a clear error instead of silently buffering an
+// arbitrarily large body. It's applied once, globally, in NewRouter (and
+// NewAdminRouter) rather than ad hoc inside individual handlers, so it's
+// enforced before any handler's own json.NewDecoder ever starts reading, and
+// every current and future POST handler in this package gets it for free
+// without remembering to opt in. Every decode-error branch in this package
+// already treats a failed Decode as a plain 400 "invalid request body" (see
+// e.g. itemsimport.go's Import), which is exactly the error json.Decode
+// surfaces once the underlying MaxBytesReader trips -- no handler needs to
+// change to benefit from this.
+func limitRequestBody(limit int64) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 type Dependencies struct {
 	Auth           *auth.Handlers
 	Sessions       *scs.SessionManager
@@ -61,6 +97,7 @@ type Dependencies struct {
 
 func NewRouter(deps Dependencies) http.Handler {
 	r := chi.NewRouter()
+	r.Use(limitRequestBody(maxRequestBodyBytes))
 
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)

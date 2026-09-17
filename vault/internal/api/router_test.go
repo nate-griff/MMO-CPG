@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -312,6 +313,72 @@ func TestMyItemsExcludesConsumedItems(t *testing.T) {
 	}
 	if gotSubcategories["Bow"] {
 		t.Fatalf("Consumed item leaked into response: %s", rec.Body.String())
+	}
+}
+
+// TestOversizedRequestBodyIsRejected is issue #110's regression test for
+// limitRequestBody/maxRequestBodyBytes: before this fix, no handler in this
+// package bounded how much of a request body it would read, so a body larger
+// than maxRequestBodyBytes must now fail the read itself (surfacing as
+// Import's own "invalid request body" 400, the same as any other malformed
+// body -- see TestImportRejectsMalformedAndWrongTypedJSONBodies) instead of
+// being buffered into memory in full. The import endpoint is used here
+// because it's the endpoint issue #110 named directly, but the limit itself
+// is global router middleware (see limitRequestBody's own comment in
+// router.go), not anything specific to Import.
+func TestOversizedRequestBodyIsRejected(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	// One byte over the limit and not valid JSON at all -- deliberately: the
+	// point is that the *read* must fail before json.Decode ever gets far
+	// enough to care what the bytes contain.
+	oversized := strings.Repeat("a", int(maxRequestBodyBytes)+1)
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", strings.NewReader(oversized))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a body over maxRequestBodyBytes, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
+		t.Fatalf("a rejected oversized body must not mint anything, found %d row(s)", got)
+	}
+}
+
+// TestRequestBodyUnderLimitStillSucceeds is the other half of #110's fix: a
+// large-but-within-cap body must be processed normally, proving
+// maxRequestBodyBytes isn't so tight that it clips a legitimate request --
+// only a body that actually exceeds it (TestOversizedRequestBodyIsRejected)
+// should ever fail because of this limit.
+func TestRequestBodyUnderLimitStillSucceeds(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	// A real, valid import request padded out with an unrelated large field
+	// (which json.Decode simply ignores, since the target struct has no
+	// "padding" field) to land comfortably under maxRequestBodyBytes but
+	// still far larger than any real payload this endpoint would ever see.
+	padding := strings.Repeat("a", int(maxRequestBodyBytes)-512)
+	body := fmt.Sprintf(`{"gameId":"minecraft","items":[{"nativeItemId":"minecraft:cobblestone","quantity":1}],"padding":%q}`, padding)
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", strings.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for a body under maxRequestBodyBytes, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

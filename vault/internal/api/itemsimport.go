@@ -43,6 +43,22 @@ type importRejection struct {
 	Reason       string `json:"reason"`
 }
 
+// maxImportItems caps how many items a single import request's "items" array
+// may contain (issue #110). InventoryScanner.scanForImport, on the mod side
+// (adapters/minecraft/.../InventoryScanner.java), walks a vanilla Minecraft
+// player's Inventory container -- 36 main-inventory slots plus 4 armor slots
+// plus 1 offhand slot, 41 total, no ender chest per the Phase 1 design spec's
+// stated scope -- so 41 is the real ceiling on how many distinct stacks one
+// player could ever report importing at once. The mod today only ever calls
+// this endpoint with a single-item batch (see ImportTab.java's own "why one
+// HTTP call per stack" note), but the endpoint's contract is a general batch
+// import, not "whatever the current mod happens to send," so this cap is
+// sized to a genuine full-inventory request with a little headroom for a
+// future batching client, rounding 41 up to 64: comfortably above any real
+// import, and still cheap even at the cap since every item opens its own
+// short-lived DB transaction (see importOne).
+const maxImportItems = 64
+
 func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	playerID := auth.PlayerID(r, h.Sessions)
@@ -52,6 +68,10 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(req.Items) > maxImportItems {
+		http.Error(w, fmt.Sprintf("too many items in one import request (max %d)", maxImportItems), http.StatusBadRequest)
 		return
 	}
 
