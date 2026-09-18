@@ -257,9 +257,22 @@ public class VaultApiClient {
 
     public static class VaultApiException extends IOException {
         public final int statusCode;
+        /**
+         * The raw response body the vault sent alongside {@link #statusCode},
+         * exposed as its own field (rather than forcing callers to
+         * string-parse {@link #getMessage()}) so a caller that needs to tell
+         * two same-status-code failures apart — e.g. {@code
+         * CheckoutTab.closeSession} distinguishing the vault's two distinct
+         * 409 causes on {@code Reconcile} — can inspect the body directly.
+         * {@link #getMessage()}'s format is unchanged by this addition; this
+         * is purely an additional, more structured way to reach the same
+         * value already folded into that string.
+         */
+        public final String body;
         public VaultApiException(int statusCode, String body) {
             super("vault API error " + statusCode + ": " + body);
             this.statusCode = statusCode;
+            this.body = body;
         }
     }
 

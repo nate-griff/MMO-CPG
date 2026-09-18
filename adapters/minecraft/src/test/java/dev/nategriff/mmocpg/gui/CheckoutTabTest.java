@@ -1231,16 +1231,29 @@ class CheckoutTabTest {
      * records every reconcile body seen, in order; {@code
      * reconcileResponseStatus} (default 200) lets a test simulate a failed
      * reconcile for the {@link PendingReconcileTracker} retry tests.
+     *
+     * <p>{@code reconcileResponseBody} (Task 14) lets a test control the
+     * exact response body a failing reconcile answers with instead of the
+     * generic {@code "boom"} placeholder — {@code null} (the default) keeps
+     * that placeholder, which is fine for every test that only cares about
+     * the status code. The two 409-distinguishing tests set it explicitly,
+     * since {@link CheckoutTab}'s retry logic now inspects a 409's body
+     * content, not just its status code, to tell the vault's two distinct
+     * 409 causes apart.
      */
     private final List<String> reconcileRequests = new CopyOnWriteArrayList<>();
     private volatile int reconcileResponseStatus = 200;
+    private volatile String reconcileResponseBody = null;
 
     private void claimSessionServer(String... sessionItemsJson) {
         server.createContext(SESSIONS_PATH, exchange -> {
             String path = exchange.getRequestURI().getPath();
             if (path.endsWith("/reconcile")) {
                 reconcileRequests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-                respond(exchange, reconcileResponseStatus, reconcileResponseStatus >= 400 ? "boom" : "");
+                String body = reconcileResponseBody != null
+                    ? reconcileResponseBody
+                    : (reconcileResponseStatus >= 400 ? "boom" : "");
+                respond(exchange, reconcileResponseStatus, body);
                 return;
             }
             if (path.equals(SESSIONS_PATH)) {
@@ -1583,6 +1596,16 @@ class CheckoutTabTest {
      * the button stayed active and the raw {@code vault API error 409} sat
      * on the status line, inviting the player to press "Retry" forever
      * against a session that could never succeed.
+     *
+     * <p>Task 14: the vault's 409 turned out to be overloaded across two
+     * unrelated handlers ({@code writeSessionAbandonedConflict} vs. {@code
+     * writeSessionStateError}, both 409), so this test now sets {@code
+     * reconcileResponseBody} to the exact JSON {@code
+     * writeSessionAbandonedConflict} sends — the real signal {@link
+     * CheckoutTab} now checks — rather than relying on the fixture's generic
+     * {@code "boom"} placeholder body. See {@code
+     * retryReconcileTreatsANonAbandoned409ItemStateConflictAsATransientRetryableState}
+     * below for the sibling case this distinction exists to catch.
      */
     @Test
     void retryReconcileTreatsAnAbandoned409AsATerminalNothingToRetryState() {
@@ -1598,6 +1621,7 @@ class CheckoutTabTest {
             "the initial failed reconcile must have recorded a pending retry");
 
         reconcileResponseStatus = 409;
+        reconcileResponseBody = "{\"error\":\"session was abandoned and can no longer be reconciled\",\"id\":\"" + SESSION_ID + "\"}";
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
@@ -1611,6 +1635,66 @@ class CheckoutTabTest {
             "a terminal 409 must show a clear message, not the raw vault error text: " + tab.statusMessage());
         assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
             "a terminal 409 has nothing left to retry, so the pending entry must be cleared just like a success");
+    }
+
+    /**
+     * Task 14: the vault's Reconcile 409 is overloaded. {@code
+     * writeSessionAbandonedConflict} (the case the test above covers) is
+     * genuinely terminal, but {@code writeSessionStateError} answers with
+     * the very same HTTP status code for a completely different, non-
+     * terminal reason — {@code sql.ErrNoRows} on an item-state update,
+     * meaning one or more items are no longer checked out while the session
+     * itself is left {@code Active} (see {@code
+     * TestReconcileRollsBackWhenAnItemIsNoLongerCheckedOut} on the vault
+     * side, which asserts both {@code 409} and {@code Status == "Active"}
+     * for exactly this response). Before this fix, {@link CheckoutTab}
+     * could not tell this apart from the genuine Abandoned 409 and would
+     * incorrectly clear the pending entry and lock the button with "Nothing
+     * to retry", even though the session is still alive and a later retry
+     * might succeed once the item-state mismatch resolves.
+     *
+     * <p>{@code writeSessionStateError}'s conflict branch answers via plain
+     * {@code http.Error(w, "one or more items are no longer checked out",
+     * http.StatusConflict)} — plain text, not JSON, so it carries no quoted
+     * {@code "error"} key and can never match {@link
+     * CheckoutTab}'s Abandoned-body check. This test sets {@code
+     * reconcileResponseBody} to exactly that plain-text form and asserts the
+     * 409 is treated as an ordinary transient failure: the button stays
+     * active, the pending entry is not cleared, and the raw warning text
+     * (not "Nothing to retry") is shown — the same bucket a plain 500 falls
+     * into.
+     */
+    @Test
+    void retryReconcileTreatsANonAbandoned409ItemStateConflictAsATransientRetryableState() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+        reconcileResponseStatus = 500;
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "the initial failed reconcile must have recorded a pending retry");
+
+        reconcileResponseStatus = 409;
+        reconcileResponseBody = "one or more items are no longer checked out\n";
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+
+        assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
+        assertTrue(retryButton.active,
+            "a non-Abandoned 409 (item-state conflict) is not terminal -- the session is still Active, so the button must stay active");
+        assertNotEquals("Nothing to retry — already closed", retryButton.getMessage().getString(),
+            "this 409 must not be mistaken for the genuine Abandoned case");
+        assertFalse(tab.statusMessage().contains("Nothing to retry"),
+            "a non-terminal 409 must not show the terminal Abandoned message: " + tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("vault API error 409"),
+            "a non-terminal 409 falls into the generic transient bucket, which shows closeSession's raw warning text: "
+                + tab.statusMessage());
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "a non-terminal 409 must leave the pending entry in place so a later retry can still be attempted");
     }
 
     /**
