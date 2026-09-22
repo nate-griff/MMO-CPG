@@ -299,6 +299,7 @@ class LinkManagerTest {
             // Poll is POST-with-body now (issue #72 item 3c); read the code
             // under test from the request body rather than the query string.
             String requestBody = new String(exchange.getRequestBody().readAllBytes());
+            byte[] body;
             if (requestBody.contains("RACE0001")) {
                 firstPollReceived.countDown();
                 // Hold the response open so the test thread has a window to
@@ -308,8 +309,19 @@ class LinkManagerTest {
                     Thread.sleep(4000);
                 } catch (InterruptedException ignored) {
                 }
+                body = "{\"token\":\"first-flow-stale-token\",\"playerId\":\"p1\"}".getBytes();
+            } else {
+                // Any other code -- i.e. the second flow's own real poll
+                // (RACE0002) -- must stay "pending" for the whole test.
+                // This used to fall through to the same real-token response
+                // above, which raced the test's own assertion window against
+                // the second flow's genuine 3s poll cycle: that poll would
+                // legitimately resolve to LINKED around the same instant the
+                // test checks for staleness, failing intermittently for a
+                // reason that has nothing to do with the generation guard
+                // this test exists to verify.
+                body = "{\"status\":\"pending\"}".getBytes();
             }
-            byte[] body = "{\"token\":\"first-flow-stale-token\",\"playerId\":\"p1\"}".getBytes();
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
