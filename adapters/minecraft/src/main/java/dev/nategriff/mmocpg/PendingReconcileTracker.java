@@ -17,10 +17,11 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Process-wide record of which checkout sessions have a claim in progress or
- * a failed close, so that no tab rebuild, screen close/reopen, or game
- * relaunch can offer the player a fresh, enabled Claim button for a session
- * whose items were already handed out. Resending those {@code /give}s would
- * duplicate items, which is the failure this class exists to prevent.
+ * a failed close, so that a tab rebuild, a screen close/reopen, or a game
+ * relaunch does not offer the player a fresh, enabled Claim button for a
+ * session whose items were already handed out. Resending those {@code /give}s
+ * would duplicate items, which is the failure this class exists to prevent.
+ * It closes that gap within the limits described below, not absolutely.
  *
  * <h2>What it tracks</h2>
  *
@@ -32,11 +33,14 @@ import java.util.concurrent.locks.ReentrantLock;
  *       #isClaimInFlight}, {@link #clearClaimInFlight}; issues #83 and #88):
  *       {@code CheckoutTab.dispatchClaim} has started sending the session's
  *       {@code /give}s and the closing {@code reconcile} has not finished.
- *       While it is set, {@code CheckoutTab.addClaimButton} renders a
- *       disabled "Claim in progress..." button, and {@code
+ *       While it is set (and no failed reconcile is recorded for the same
+ *       session, which takes precedence), {@code CheckoutTab.addClaimButton}
+ *       renders a disabled "Claim in progress..." button, and {@code
  *       CheckoutSessionKeeper.heartbeatTick} stops heartbeating that
  *       session, so the vault's abandon sweeper can reclaim it if this
- *       process never finishes the claim.</li>
+ *       process never finishes the claim. What the sweeper then does with
+ *       the items depends on whether the session ever heartbeated (issue
+ *       #119).</li>
  *   <li><b>Failed reconcile</b> ({@link #recordFailure}, {@link
  *       #pendingClaimedStates}, {@link #clear}; issue #60): the {@code
  *       /give}s were sent but the closing reconcile call failed. The entry
@@ -47,6 +51,13 @@ import java.util.concurrent.locks.ReentrantLock;
  *       "Retry closing session".</li>
  * </ul>
  *
+ * <p>The two facts are normally mutually exclusive: {@code
+ * CheckoutTab.finishClaim} records a failure (or clears one) before it clears
+ * the in-flight marker. Only a crash between those two synchronous writes can
+ * leave both persisted, and then the failed-reconcile state wins in {@code
+ * addClaimButton}, so the tab offers "Retry closing session" rather than a
+ * claim.
+ *
  * <h2>One process-wide instance</h2>
  *
  * <p>A {@code CheckoutTab} is rebuilt on every tab switch and constructed
@@ -56,8 +67,11 @@ import java.util.concurrent.locks.ReentrantLock;
  * not injected because threading it through {@code MmoCpgMod}, {@code
  * VaultScreen} and {@code CheckoutTab} would touch far more code than a small
  * map warrants, and a static field is how the mod already reaches {@code
- * MmoCpgMod.LOGGER}. Tests construct their own instances through the
- * package-private constructors so that state never leaks between tests.
+ * MmoCpgMod.LOGGER}. Tests of this class construct their own instances
+ * through the package-private constructors so that state never leaks between
+ * them; tests of its consumers ({@code CheckoutTab}, {@code
+ * CheckoutSessionKeeper}) have no injection seam, so they use {@link
+ * #INSTANCE} and clear it in teardown.
  *
  * <h2>Persistence across a relaunch (issue #88)</h2>
  *
@@ -72,25 +86,34 @@ import java.util.concurrent.locks.ReentrantLock;
  * <ul>
  *   <li><b>Write-through.</b> Every mutating method writes the full current
  *       snapshot synchronously, before it returns (see {@link
- *       #persistToDisk}), so a kill at any instant after a call returns
- *       cannot lose that write: there is no buffering or background flush to
- *       race against. The write goes to a temporary file and is moved into
- *       place with {@link StandardCopyOption#ATOMIC_MOVE} (retried a bounded
- *       number of times for a transient lock, see {@link #moveIntoPlace}), so
- *       a crash mid-write leaves the previous durable snapshot intact rather
- *       than a torn file.</li>
+ *       #persistToDisk}), so the process dying (Alt+F4, a crash) at any
+ *       instant after a call returns cannot lose that write: there is no
+ *       buffering or background flush to race against. The write goes to a
+ *       temporary file and is moved into place with {@link
+ *       StandardCopyOption#ATOMIC_MOVE} (retried a bounded number of times
+ *       for a transient lock, see {@link #moveIntoPlace}), so a crash
+ *       mid-write leaves the previous snapshot intact rather than a torn
+ *       file. It is not fsynced, so it does not claim to survive an OS crash
+ *       or power loss.</li>
  *   <li><b>Load and prune.</b> On construction, {@link #loadFromDisk}
  *       restores every entry younger than {@link #MAX_ENTRY_AGE} and drops
  *       older ones, so a session the vault has long since abandoned does not
  *       sit in the file forever. See that constant for what the prune
- *       assumes, and for the known gap that assumption leaves for
- *       failed-reconcile entries (issue #116).</li>
- *   <li><b>Failure handling.</b> A missing file is the ordinary case. A file
- *       that exists but cannot be read or parsed, a failed write, and an
- *       unresolvable config directory all degrade to "nothing recorded" for
- *       this process rather than stopping the mod from starting, and each is
- *       logged at {@code warn}: that degradation is the unsafe direction, so
- *       it must never be silent.</li>
+ *       assumes, and for the known gaps that assumption leaves: a
+ *       failed-reconcile entry can be pruned while its session is still
+ *       {@code Active} (issue #116), and a session that never heartbeated is
+ *       only reclaimed by the vault after an hour, longer than the prune
+ *       (issue #119).</li>
+ *   <li><b>Failure handling.</b> A missing file (the ordinary case) or an
+ *       empty one loads as nothing, silently. Every other failure degrades
+ *       rather than stopping the mod from working, and is logged at {@code
+ *       warn}: a file that exists but cannot be read or parsed loads as
+ *       "nothing recorded", so this process forgets what a previous one left;
+ *       a config directory that cannot be resolved makes {@link #INSTANCE}
+ *       in-memory only, so nothing survives a relaunch; a failed write leaves
+ *       this process's in-memory state correct and loses only what a future
+ *       relaunch would have restored. Each of those is the unsafe direction,
+ *       which is why none of them is silent.</li>
  *   <li><b>Limits.</b> It does not survive a wiped config directory, a
  *       different machine, or a fresh install, and because it is a plain
  *       file on the player's own disk it is not tamper-proof (issue #89). A
@@ -107,10 +130,13 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <h2>Threading</h2>
  *
- * <p>The render thread writes both collections, while {@code
- * CheckoutSessionKeeper}'s heartbeat and disconnect-handling thread reads
- * them and clears entries (issue #73), with no ordering between the two, so
- * both are concurrent collections. The file is a second shared resource that
+ * <p>The render thread writes both collections ({@code CheckoutTab}'s claim,
+ * finish and retry paths). Two background threads in {@code
+ * CheckoutSessionKeeper} also touch them, with no ordering against it: the
+ * heartbeat thread only reads {@link #isClaimInFlight}, to skip a session in
+ * flight, and the disconnect-handling thread reads both collections and
+ * clears entries (issue #73). So every collection here is a concurrent one.
+ * The file is a second shared resource that
  * those collections do nothing to protect, so every mutating method holds
  * {@link #diskLock} across its whole mutate-then-persist sequence. Writes
  * therefore never interleave and never race on the temporary file's name.
@@ -147,8 +173,10 @@ public final class PendingReconcileTracker {
      * CheckoutSessionKeeper.heartbeatTick} stops heartbeating a session
      * while {@link #isClaimInFlight} reports it in flight (see that
      * method's own javadoc) rather than pinning it {@code Active}
-     * indefinitely. Not tied precisely to that 5-minute figure on purpose: a
-     * wide margin costs nothing (a stale file entry is harmless clutter, not
+     * indefinitely. (That holds only for a session that has heartbeated at
+     * least once: the vault waits an hour before reclaiming one that never
+     * has, and returns its items to {@code Stored} — issue #119.) Not tied
+     * precisely to that 5-minute figure on purpose: a wide margin costs nothing (a stale file entry is harmless clutter, not
      * a correctness problem) and avoids ever pruning something a slow but
      * still-legitimate retry needs.
      *
@@ -412,17 +440,16 @@ public final class PendingReconcileTracker {
      * previous process (or, for a test, a previously-constructed instance
      * pointed at the same directory) left behind.
      *
-     * <p>A no-op — not an exception — when {@link #storageFile} is {@code
-     * null}, the file does not exist yet (the ordinary case: nothing has
-     * ever failed or been left in flight), or the file is unreadable or
-     * malformed, matching {@link VaultConfig#load}'s same best-effort
-     * degrade-to-empty handling for exactly the same reason: a corrupt or
-     * unreadable persistence file must not prevent the mod from starting,
-     * and "nothing pending, nothing in flight" is always a safe state to
-     * start from — a real dupe risk needs a *false* "not in flight" to bite,
-     * and this only ever degrades in that direction if the file itself is
-     * already unreadable, which means whatever was in it is unrecoverable
-     * either way.
+     * <p>Never throws. It does nothing when {@link #storageFile} is {@code
+     * null} or the file does not exist yet (the ordinary case: nothing has
+     * ever failed or been left in flight). A file that exists but is
+     * unreadable or malformed degrades to "nothing recorded", matching {@link
+     * VaultConfig#load}'s best-effort handling, because a corrupt
+     * persistence file must not prevent the mod from starting. That is the
+     * least-bad state, not a safe one: a false "not in flight" is exactly
+     * what lets a duplicate claim through, and whatever the file held is
+     * unrecoverable either way. So the catch block logs it at {@code warn}
+     * instead of swallowing it.
      */
     private void loadFromDisk() {
         if (storageFile == null || !Files.exists(storageFile)) {
@@ -587,8 +614,8 @@ public final class PendingReconcileTracker {
      *
      * <p><b>Always retries the same {@link StandardCopyOption#ATOMIC_MOVE}
      * move, never a non-atomic fallback (e.g. copy-then-delete).</b> The
-     * whole point of the atomic move (see this class's own "Lifetime"
-     * javadoc) is that a process death mid-write can never leave {@link
+     * whole point of the atomic move (see this class's own "Persistence
+     * across a relaunch" javadoc) is that a process death mid-write can never leave {@link
      * #storageFile} half-written — only ever the previous, fully-valid
      * write or the new one, nothing in between. A non-atomic fallback would
      * trade a rare, already-mitigated transient-lock failure for a

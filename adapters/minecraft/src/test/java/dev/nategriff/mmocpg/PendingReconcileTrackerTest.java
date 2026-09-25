@@ -36,9 +36,9 @@ import static org.junit.jupiter.api.Assertions.fail;
  * Covers {@link PendingReconcileTracker}'s record/lookup/clear behaviour —
  * issue #60's fix — and its {@code markClaimInFlight}/{@code
  * isClaimInFlight}/{@code clearClaimInFlight} trio — the issue #83
- * close/reopen follow-up. A plain in-memory map plus set, no thread, no
- * executor and no network call, so every case here is drivable with no live
- * game at all.
+ * close/reopen follow-up. The tracker holds plain concurrent collections and
+ * (optionally) a JSON file, with no thread of its own, no executor and no
+ * network call, so every case here is drivable with no live game at all.
  *
  * <p>Each test above this point builds its own instance with the plain
  * no-arg constructor rather than going through {@link

@@ -470,9 +470,9 @@ public class CheckoutSessionKeeper {
                 // CheckoutTab.claim's confirm-then-reconcile chain (issue #83)
                 // has already sent this session's /give commands and is still
                 // waiting on its own read-back confirmation and closing
-                // reconcile call — see PendingReconcileTracker's "Also tracks a
-                // claim genuinely in flight" section for why that is exactly
-                // what this flag means. Unlike the failedCloseStates case above,
+                // reconcile call — see PendingReconcileTracker's "What it
+                // tracks" section for why that is exactly what this flag
+                // means. Unlike the failedCloseStates case above,
                 // there is no confirmed item list to resend yet — closeSession
                 // has not even been attempted for this run — so the only safe
                 // move is the same one that case falls back to on its own
