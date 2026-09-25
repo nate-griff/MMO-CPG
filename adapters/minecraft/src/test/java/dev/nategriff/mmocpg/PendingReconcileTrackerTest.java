@@ -150,8 +150,8 @@ class PendingReconcileTrackerTest {
     // coverage above one for one, since the two tries share the same shape
     // (a session-id-keyed fact, null-tolerant in every direction) even
     // though they are backed by a separate Set rather than the existing
-    // Map — see the class javadoc's "Also tracks a claim genuinely in
-    // flight" section for why they are kept separate.
+    // Map — see the class javadoc's "What it tracks" section for why they
+    // are kept separate.
     // ------------------------------------------------------------------
 
     /** The common case: a session with no claim dispatched against it is not in flight. */

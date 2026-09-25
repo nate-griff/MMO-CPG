@@ -219,7 +219,7 @@ public final class PendingReconcileTracker {
      * <p>Built through {@link #resolveRealStorageDir()} rather than the
      * plain no-arg constructor, so this one instance — and only this one —
      * is backed by the real, on-disk file (see the class javadoc's
-     * "Lifetime" section). Every test-constructed instance stays exactly as
+     * "Persistence across a relaunch" section). Every test-constructed instance stays exactly as
      * decoupled from disk as it always was.
      *
      * <p>Declared, and initialised, after {@link #STORAGE_FILE_NAME} and
@@ -252,9 +252,8 @@ public final class PendingReconcileTracker {
 
     /**
      * Session ids with a claim genuinely in flight right now — see the class
-     * javadoc's "Also tracks a claim genuinely in flight" section. A
-     * separate {@link Set}, not folded into {@link #pending}: see that same
-     * section for why.
+     * javadoc's "What it tracks" section. A separate {@link Set}, not folded
+     * into {@link #pending}: see that same section for why.
      *
      * <p>Backed by {@link ConcurrentHashMap#newKeySet()} for the same
      * cross-thread reason {@link #pending} above now is — see that field's
@@ -491,8 +490,8 @@ public final class PendingReconcileTracker {
      * #storageFile}, synchronously, or does nothing at all if {@link
      * #storageFile} is {@code null}. Called by every mutating method, under
      * {@link #diskLock}, as the very last thing it does before returning —
-     * see the class javadoc's "Lifetime" section for why this must be
-     * synchronous rather than buffered.
+     * see the class javadoc's "Persistence across a relaunch" section for
+     * why this must be synchronous rather than buffered.
      *
      * <p>Writes to a sibling {@code .tmp} file first, then {@link
      * Files#move} with {@link StandardCopyOption#ATOMIC_MOVE} into place:
