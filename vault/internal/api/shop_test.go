@@ -616,24 +616,24 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 
 // TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem is issue #79's core
 // regression test: Buy used to hardcode Tier: 1 for every purchase regardless
-// of what the catalog actually says about that item type. NetheriteScrap's
-// seed row (minecraft:netherite_scrap, category Material, subcategory
-// NetheriteScrap) has base_tier 10 since migration 00006 (it was 8 in the
-// original Task 1 seed) -- a value nowhere near the old placeholder
-// -- so a purchase minting Tier 1 here would be unambiguously wrong, unlike
-// Cobblestone (base_tier 2) where a lingering off-by-one could slip through
-// unnoticed.
+// of what the catalog actually says about that item type. Redstone's seed row
+// (minecraft:redstone, category Material, subcategory Redstone) has base_tier
+// 5 since migration 00006 (it was 3 in the original Task 1 seed) -- a value
+// well away from the old placeholder of 1, and deliberately a mid-scale one:
+// unlike the tier-10 items (which sit at ComputeTier's cap and the
+// import_rules max_tier), a tier of 5 would also expose a purchase that
+// wrongly added a bonus or minted at the rule ceiling.
 func TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
-	// NetheriteScrap buy_price is 24200 (migration 00006's tuned value), so two
-	// units cost 48,400.
-	sqlDB.Exec(`UPDATE wallets SET balance = 100000 WHERE player_id = ?`, player.ID)
+	// Redstone buy_price is 28 (migration 00006's tuned value), so two units
+	// cost 56.
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
-	body, _ := json.Marshal(map[string]any{"subcategory": "NetheriteScrap", "quantity": 2})
+	body, _ := json.Marshal(map[string]any{"subcategory": "Redstone", "quantity": 2})
 	req := httptest.NewRequest(http.MethodPost, "/api/shop/minecraft/buy", bytes.NewReader(body))
 	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
@@ -650,11 +650,11 @@ func TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem(t *testing.T) {
 		t.Fatalf("expected 1 minted item, got %d", len(items))
 	}
 	bought := items[0]
-	if bought.Category != "Material" || bought.Subcategory != "NetheriteScrap" {
-		t.Fatalf("expected Material/NetheriteScrap, got %s/%s", bought.Category, bought.Subcategory)
+	if bought.Category != "Material" || bought.Subcategory != "Redstone" {
+		t.Fatalf("expected Material/Redstone, got %s/%s", bought.Category, bought.Subcategory)
 	}
-	if bought.Tier != 10 { // NetheriteScrap base_tier 10 (migration 00006), resolved via catalog.ReverseLookup
-		t.Fatalf("expected shop-bought NetheriteScrap tier 10, got %d", bought.Tier)
+	if bought.Tier != 5 { // Redstone base_tier 5 (migration 00006), resolved via catalog.ReverseLookup
+		t.Fatalf("expected shop-bought Redstone tier 5, got %d", bought.Tier)
 	}
 }
 

@@ -750,6 +750,11 @@ func TestMigrationsRepriceLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 	// Coal: the admin changed only the sell price, so the listing no longer
 	// matches the shipped (3, 7) pair even though buy_price still does.
 	mustExec(`UPDATE shop_listings SET sell_price = 4 WHERE game_id = 'minecraft' AND subcategory = 'Coal'`)
+	// Cobblestone: the mirror image of Coal -- the admin changed only the buy
+	// price, so the listing no longer matches the shipped (1, 3) pair even
+	// though sell_price still does. Without this row a guard that dropped the
+	// buy_price condition would pass every test.
+	mustExec(`UPDATE shop_listings SET buy_price = 5 WHERE game_id = 'minecraft' AND subcategory = 'Cobblestone'`)
 	// Emerald: the admin retuned only the catalog tier.
 	mustExec(`UPDATE game_item_mappings SET base_tier = 4 WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:emerald'`)
 
@@ -765,6 +770,8 @@ func TestMigrationsRepriceLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 			want.sell, want.buy = 999, 1999 // customized listing preserved; tier (untouched) still updated
 		case "Coal":
 			want.sell, want.buy = 4, it.oldBuy // customized listing preserved; tier (untouched) still updated
+		case "Cobblestone":
+			want.sell, want.buy = it.oldSell, 5 // customized (buy-only) listing preserved; tier (untouched) still updated
 		case "Emerald":
 			want.tier = 4 // customized tier preserved; listing (untouched) still updated
 		}
@@ -833,6 +840,9 @@ func TestMigrationsRepriceDownLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 		}
 	}
 	mustExec(`UPDATE shop_listings SET sell_price = 999, buy_price = 1999 WHERE game_id = 'minecraft' AND subcategory = 'Diamond'`)
+	// Cobblestone: buy price only, so Down's buy_price guard is exercised on
+	// its own (the tuned pair is (4, 10); this leaves sell at 4, buy at 11).
+	mustExec(`UPDATE shop_listings SET buy_price = 11 WHERE game_id = 'minecraft' AND subcategory = 'Cobblestone'`)
 	mustExec(`UPDATE game_item_mappings SET base_tier = 4 WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:emerald'`)
 
 	goose.SetBaseFS(embedMigrations)
@@ -858,6 +868,8 @@ func TestMigrationsRepriceDownLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 		switch it.subcategory {
 		case "Diamond":
 			want.sell, want.buy = 999, 1999 // customized listing preserved; tier (untouched) still reverted
+		case "Cobblestone":
+			want.sell, want.buy = it.newSell, 11 // customized (buy-only) listing preserved; tier (untouched) still reverted
 		case "Emerald":
 			want.tier = 4 // customized tier preserved; listing (untouched) still reverted
 		}
