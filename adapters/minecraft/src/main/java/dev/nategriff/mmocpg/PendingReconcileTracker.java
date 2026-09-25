@@ -16,152 +16,104 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Remembers which checkout sessions had their items successfully claimed
- * (at least one {@code /give} sent) but whose closing {@code reconcile} call
- * then failed, so a rebuilt {@code CheckoutTab} — the same {@code
- * VaultScreen} instance on a tab switch, or a brand new one on a full
- * screen close/reopen — can offer a retry of the reconcile instead of a
- * fresh, enabled Claim button that would resend every {@code /give} against
- * a session whose items the player already has. See issue #60.
+ * Process-wide record of which checkout sessions have a claim in progress or
+ * a failed close, so that no tab rebuild, screen close/reopen, or game
+ * relaunch can offer the player a fresh, enabled Claim button for a session
+ * whose items were already handed out. Resending those {@code /give}s would
+ * duplicate items, which is the failure this class exists to prevent.
  *
- * <h2>Also tracks a claim genuinely in flight (issue #83 close/reopen follow-up)</h2>
+ * <h2>What it tracks</h2>
  *
- * <p>The failure-tracking above only starts to help once a reconcile has
- * actually <em>failed</em>. It says nothing about the window <em>before</em>
- * that — while a claim's {@code give}s have been sent and its confirmation
- * read-back is still pending, the session is still {@code Active} and this
- * tracker has no entry for it at all. {@code CheckoutTab.claimRunInFlight}
- * closes that window for a rebuild of the <em>same</em> {@code CheckoutTab}
- * instance (a tab switch away and back), but a full screen close/reopen
- * constructs a genuinely new instance with its own fresh, {@code false}
- * {@code claimRunInFlight} — unaware that a <em>different</em> instance's
- * claim is still being confirmed against the same session id. Left
- * unclosed, that fresh instance's Claim button would render enabled, and
- * pressing it would dispatch a second, independent round of {@code /give}
- * commands for the same session — real item duplication, not a bookkeeping
- * artifact.
+ * <p>Two independent facts per checkout session id, kept in two separate
+ * collections so that neither one's contract has to widen to carry the other:
  *
- * <p>{@link #markClaimInFlight}/{@link #isClaimInFlight}/{@link
- * #clearClaimInFlight} close this the same way the failure-tracking above
- * already closes the analogous "reconcile failed" case: a small, static,
- * session-id-keyed set that survives instance boundaries because it is
- * reached through {@link #INSTANCE} rather than held as instance state.
- * Kept in this class rather than a new one for the same reason the class
- * javadoc above already gives — this is exactly the kind of small,
- * in-memory, process-lifetime tracking this class already exists for, just
- * one more fact about a session id instead of a second class with the same
- * shape.
+ * <ul>
+ *   <li><b>Claim in flight</b> ({@link #markClaimInFlight}, {@link
+ *       #isClaimInFlight}, {@link #clearClaimInFlight}; issues #83 and #88):
+ *       {@code CheckoutTab.dispatchClaim} has started sending the session's
+ *       {@code /give}s and the closing {@code reconcile} has not finished.
+ *       While it is set, {@code CheckoutTab.addClaimButton} renders a
+ *       disabled "Claim in progress..." button, and {@code
+ *       CheckoutSessionKeeper.heartbeatTick} stops heartbeating that
+ *       session, so the vault's abandon sweeper can reclaim it if this
+ *       process never finishes the claim.</li>
+ *   <li><b>Failed reconcile</b> ({@link #recordFailure}, {@link
+ *       #pendingClaimedStates}, {@link #clear}; issue #60): the {@code
+ *       /give}s were sent but the closing reconcile call failed. The entry
+ *       keeps the item states that were claimed, so {@code
+ *       CheckoutTab.retryReconcile} can resend only the reconcile, never the
+ *       {@code /give}s. The heartbeat keeps running for such a session, so it
+ *       stays {@code Active} for as long as the player might still press
+ *       "Retry closing session".</li>
+ * </ul>
  *
- * <p>Deliberately a <em>separate</em> {@link Set} rather than folding "in
- * flight" into the existing {@code pending} map's value (e.g. a richer
- * per-session state object unifying both facts): {@link #recordFailure},
- * {@link #pendingClaimedStates} and {@link #clear} are called from
- * call sites (issue #60's original ones) that this follow-up must not
- * disturb, and their existing signatures and return types already commit to
- * "a {@code null} list means nothing failed" as the whole contract. Adding a
- * new, independent map avoids touching any of that — {@code
- * CheckoutTab.dispatchClaim}/{@code finishClaim}/{@code addClaimButton} gain
- * three new, narrowly-scoped calls instead of the existing three methods
- * gaining new meanings or a wider return type every existing caller would
- * have to be re-checked against.
+ * <h2>One process-wide instance</h2>
  *
- * <h2>Why a new class instead of extending {@code CheckoutSessionKeeper}</h2>
+ * <p>A {@code CheckoutTab} is rebuilt on every tab switch and constructed
+ * fresh on every screen open, so neither can hold this state. Production code
+ * reaches the single shared instance through {@link #INSTANCE}; the
+ * collections are ordinary instance fields on it, not static fields. It is
+ * not injected because threading it through {@code MmoCpgMod}, {@code
+ * VaultScreen} and {@code CheckoutTab} would touch far more code than a small
+ * map warrants, and a static field is how the mod already reaches {@code
+ * MmoCpgMod.LOGGER}. Tests construct their own instances through the
+ * package-private constructors so that state never leaks between tests.
  *
- * <p>{@code CheckoutSessionKeeper} is constructed and started fire-and-forget
- * from {@code MmoCpgMod.onInitializeClient} ({@code new
- * CheckoutSessionKeeper(linkManager).start();}), with no reference kept
- * anywhere {@code CheckoutTab} could reach it. Threading one through would
- * mean touching {@code MmoCpgMod}'s initialization and {@code VaultScreen}'s
- * construction just to carry a new dependency down to the one tab that
- * needs it — a lot of blast radius for what this is: a small, in-memory
- * map with no thread, no executor and no network call of its own. A
- * dedicated class reached through a static field — the same way {@code
- * MmoCpgMod.LOGGER} is reached from anywhere in this mod — is simpler to
- * review and trivially unit-testable in isolation, which a map keyed off
- * {@code CheckoutSessionKeeper}'s constructor-injected state would not be.
+ * <h2>Persistence across a relaunch (issue #88)</h2>
  *
- * <h2>Lifetime (issue #88: disk-backed across a process restart)</h2>
+ * <p>Both collections, plus the time each entry was recorded, are mirrored to
+ * a small Gson-serialised JSON file, {@value #STORAGE_FILE_NAME}, under the
+ * same {@code <configDir>/mmocpg} directory that {@link VaultConfig} and
+ * {@link LinkManager} use. Without it, any Alt+F4 or crash between a claim's
+ * {@code /give}s landing and its reconcile finishing would leave the next
+ * process with empty collections and a live, enabled Claim button for a
+ * session whose items were already handed out.
  *
- * <p>Originally deliberately process-lifetime only — held in memory, never
- * written to disk — on the reasoning that a full game relaunch getting a
- * fresh view was an accepted edge case, simpler than building cross-restart
- * persistence. Issue #88 found that reasoning did not hold up: <b>any</b>
- * Alt+F4 (or crash) between a claim's {@code /give}s landing and its closing
- * reconcile finishing kills the JVM before either {@link #markClaimInFlight}
- * or a later {@link #recordFailure} can protect the *next* process — the
- * fresh instance's in-memory maps start empty, so {@code
- * CheckoutTab.addClaimButton} sees no in-flight marker and no failure
- * record, and renders a live, enabled Claim button for a session whose items
- * were already handed out. That is not a bookkeeping artifact, it is real
- * item duplication.
+ * <ul>
+ *   <li><b>Write-through.</b> Every mutating method writes the full current
+ *       snapshot synchronously, before it returns (see {@link
+ *       #persistToDisk}), so a kill at any instant after a call returns
+ *       cannot lose that write: there is no buffering or background flush to
+ *       race against. The write goes to a temporary file and is moved into
+ *       place with {@link StandardCopyOption#ATOMIC_MOVE} (retried a bounded
+ *       number of times for a transient lock, see {@link #moveIntoPlace}), so
+ *       a crash mid-write leaves the previous durable snapshot intact rather
+ *       than a torn file.</li>
+ *   <li><b>Load and prune.</b> On construction, {@link #loadFromDisk}
+ *       restores every entry younger than {@link #MAX_ENTRY_AGE} and drops
+ *       older ones, so a session the vault has long since abandoned does not
+ *       sit in the file forever. See that constant for what the prune
+ *       assumes, and for the known gap that assumption leaves for
+ *       failed-reconcile entries (issue #116).</li>
+ *   <li><b>Failure handling.</b> A missing file is the ordinary case. A file
+ *       that exists but cannot be read or parsed, a failed write, and an
+ *       unresolvable config directory all degrade to "nothing recorded" for
+ *       this process rather than stopping the mod from starting, and each is
+ *       logged at {@code warn}: that degradation is the unsafe direction, so
+ *       it must never be silent.</li>
+ *   <li><b>Limits.</b> It does not survive a wiped config directory, a
+ *       different machine, or a fresh install, and because it is a plain
+ *       file on the player's own disk it is not tamper-proof (issue #89). A
+ *       durable vault-side "claim started" state would close both; it was
+ *       considered and deferred as the heavier option.</li>
+ * </ul>
  *
- * <p>Both {@link #pending} and {@link #claimInFlight} are now mirrored to a
- * small Gson-serialized JSON file — {@value #STORAGE_FILE_NAME} — under the
- * same {@code <configDir>/mmocpg} directory {@link VaultConfig} and {@link
- * LinkManager} already use, one JSON object per session id per map, each
- * carrying the timestamp it was recorded at. {@link #INSTANCE} points this
- * at the real Fabric config directory; a test-constructed instance (see the
- * package-private constructors below) either stays purely in-memory (the
- * no-arg constructor, matching the historical behaviour every existing test
- * in {@code PendingReconcileTrackerTest} already relies on) or points at an
- * explicit directory of its own (typically a JUnit {@code @TempDir}) so the
- * restart-survival behaviour itself is testable without ever touching the
- * real mod's file or another test's state.
+ * <h2>Initialisation order</h2>
  *
- * <p>Every mutating method ({@link #markClaimInFlight}, {@link
- * #clearClaimInFlight}, {@link #recordFailure}, {@link #clear}) writes the
- * full current snapshot to disk synchronously, before returning — see
- * {@link #persistToDisk} — specifically so an Alt+F4 landing at literally
- * any instant after one of those calls returns can never lose the write:
- * there is no buffering, debouncing, or background flush to race against.
- * The write itself is temp-file-then-{@link StandardCopyOption#ATOMIC_MOVE
- * atomic move}, so a crash mid-write leaves whatever was durably persisted
- * by the *previous* successful call intact rather than a half-written,
- * corrupt file.
- *
- * <p>On construction, {@link #loadFromDisk} prunes any entry older than
- * {@link #MAX_ENTRY_AGE} rather than loading it — see that constant's own
- * javadoc for why that threshold was chosen. Without this, a session the
- * vault's own abandon sweeper already flipped to {@code Abandoned}/{@code
- * Locked} out from under this mod (which this class never learns about,
- * since nothing here talks to the vault) would otherwise sit in this file
- * forever, never looked at again by anything.
- *
- * <p>Does not protect against a wiped config directory, a different
- * machine, or a fresh mod install — those are unrelated to the reported
- * Alt+F4-then-relaunch-on-the-same-install scenario this closes. A durable,
- * vault-side "claim started" state was considered as a more bulletproof
- * alternative and explicitly deferred as a heavier future option; see the
- * issue for the tradeoff.
+ * <p>{@link #INSTANCE}'s initialiser loads the file, which reads {@link
+ * #MAX_ENTRY_AGE}, so that constant must be initialised first. Static
+ * initialisers run in textual order, and getting this wrong once made every
+ * load fail silently; see {@link #MAX_ENTRY_AGE}.
  *
  * <h2>Threading</h2>
  *
- * <p>Every call site for {@link #pending} and {@link #claimInFlight} used to
- * be {@code CheckoutTab.claim}/{@code dispatchClaim}/{@code finishClaim}, the
- * tab's own button-build path, and the retry button's handler — all render
- * thread, the same "no second thread, no edge to establish" reasoning the
- * rest of the checkout flow's render-thread-only state already relies on.
- * That stopped being true for both fields as of issue #73: {@code
- * CheckoutSessionKeeper.reconcileActiveSession} reads {@link
- * #isClaimInFlight} and (as of that issue's own follow-up) {@link
- * #pendingClaimedStates}/{@link #clear} from its own disconnect-handling
- * background thread, a genuine second thread with no ordering relationship to
- * the render thread that every write to either field comes from. Both are
- * backed by a concurrent collection rather than a plain one for exactly the
- * same reason — see {@link #pending} and {@link #claimInFlight}'s own javadoc
- * for the field-specific detail.
- *
- * <p>Issue #88's disk persistence adds a second shared resource — the file
- * itself — that the in-memory maps' own concurrency does nothing to protect:
- * two threads each reading the maps, building a snapshot and writing it out
- * without coordination could interleave their writes (corrupting or losing
- * one write under the other) or race two temp-file-then-move sequences
- * against the same temp filename. {@link #diskLock} closes that gap: every
- * mutating method holds it across its entire read-modify-write-to-disk
- * sequence (mutate the in-memory maps, then {@link #persistToDisk}), so the
- * two background-thread call sites named above (both of which can reach a
- * mutating method — {@link #clear} and {@link #clearClaimInFlight}) and any
- * render-thread call are never interleaved against the file.
+ * <p>The render thread writes both collections, while {@code
+ * CheckoutSessionKeeper}'s heartbeat and disconnect-handling thread reads
+ * them and clears entries (issue #73), with no ordering between the two, so
+ * both are concurrent collections. The file is a second shared resource that
+ * those collections do nothing to protect, so every mutating method holds
+ * {@link #diskLock} across its whole mutate-then-persist sequence. Writes
+ * therefore never interleave and never race on the temporary file's name.
  */
 public final class PendingReconcileTracker {
     /**
