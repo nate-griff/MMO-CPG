@@ -76,3 +76,9 @@ SELECT * FROM shop_listings WHERE sell_price < 0 OR buy_price < 0;
 ```
 
 Correct the row — via the admin panel's shop editor once the vault is back up on the old version, or with a direct `UPDATE shop_listings SET sell_price = <non-negative>, buy_price = <non-negative, greater than sell_price> WHERE id = '<id>'` against the database file — then start the vault again. The migration is fully transactional, so retrying after the fix picks up cleanly from version 4 with no partial state to clean up.
+
+### v0.1.2: the 11 original shop items are repriced to the tuned economy values
+
+Migration `00006_reprice_original_seed_items.sql` (shipping in `v0.1.2`) reprices the 11 items seeded by the original Phase 1 catalog (Cobblestone, OakLog, Coal, CopperIngot, Redstone, LapisLazuli, IronIngot, GoldIngot, Emerald, Diamond, NetheriteScrap) to their rows in `docs/economy/initial-economy-table.csv` (#117), so they sit on the same price scale as the 150 items `v0.1.2-rc.2` added — e.g. Diamond goes from 25 / 50 to 2200 / 11000 (sell / buy). It also re-derives their catalog `base_tier` with the same `clamp(floor(2 * ln(sell_price)), 1, 10)` formula the 150 new items use (e.g. Diamond from 6 to 10).
+
+The migration only touches rows that are still at their original shipped defaults. A shop listing an admin has already retuned in the shop editor, or a tier already changed in the catalog editor, is left exactly as it was set; the other rows are still updated. Only future imports and purchases pick up the new tiers: items already in a player's vault keep the tier they were minted with, and importing stacks onto an existing vault row only when the tiers match, so newly imported Coal (for example) lands in its own stack next to a player's pre-upgrade Coal.

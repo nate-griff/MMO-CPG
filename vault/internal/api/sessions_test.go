@@ -34,12 +34,17 @@ const insertStoredDiamondSwordWithStats = `INSERT INTO canonical_items
 
 // insertStoredCoalStack seeds a stackable Material with an explicit quantity —
 // the reconcile paths are about quantity, not durability. Material is an
-// allowed minecraft import category at tier 2, so it clears Create's
-// eligibility re-check. No material column: Coal's catalog row has none
-// either, so this matches what a real import mints.
+// allowed minecraft import category at tier 7 (Coal's catalog base_tier since
+// migration 00006, #117), so it clears Create's eligibility re-check. No
+// material column: Coal's catalog row has none either, so this matches what a
+// real import mints. The tier must track Coal's catalog base_tier: importing
+// coal stacks onto an existing Stored row only when category, subcategory,
+// material AND tier all match, so a stale tier here would silently turn the
+// stacking tests that use this fixture (e.g. the over-ceiling and overflow
+// import tests) into tests that never stack at all.
 const insertStoredCoalStack = `INSERT INTO canonical_items
 	(id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
-	VALUES (?, ?, 'Material', 'Coal', 2, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored')`
+	VALUES (?, ?, 'Material', 'Coal', 7, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored')`
 
 // createSessionForItems drives the real POST /api/sessions so the
 // heartbeat/reconcile tests start from a genuine checkout — items actually

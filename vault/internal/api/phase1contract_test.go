@@ -147,7 +147,7 @@ func TestPhase1FullContract(t *testing.T) {
 	}
 	var sellResult struct{ Balance int64 `json:"balance"` }
 	json.Unmarshal(sellRec.Body.Bytes(), &sellResult)
-	if sellResult.Balance != 60 { // Coal sell_price 3 * 20 (Task 1 seed data)
-		t.Errorf("expected balance 60 after selling 20 coal, got %d", sellResult.Balance)
+	if sellResult.Balance != 700 { // Coal sell_price 35 (migration 00006's tuned value) * 20
+		t.Errorf("expected balance 700 after selling 20 coal, got %d", sellResult.Balance)
 	}
 }

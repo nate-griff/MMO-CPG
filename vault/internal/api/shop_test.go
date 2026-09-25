@@ -118,7 +118,7 @@ func TestSellRequiresStoredItemAndCreditsWallet(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	const insertItem = `INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
-		VALUES ('item-1', ?, 'Material', 'Coal', 2, '{}', 10, 'minecraft', 'minecraft:coal', '[]', 'Stored')`
+		VALUES ('item-1', ?, 'Material', 'Coal', 7, '{}', 10, 'minecraft', 'minecraft:coal', '[]', 'Stored')`
 	sqlDB.Exec(insertItem, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
@@ -135,8 +135,8 @@ func TestSellRequiresStoredItemAndCreditsWallet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWalletByPlayerID: %v", err)
 	}
-	if wallet.Balance != 12 { // Coal sell_price 3 (Task 1 seed) * 4
-		t.Errorf("expected balance 12, got %d", wallet.Balance)
+	if wallet.Balance != 140 { // Coal sell_price 35 (migration 00006's tuned value) * 4
+		t.Errorf("expected balance 140, got %d", wallet.Balance)
 	}
 	item, err := queries.GetCanonicalItemByID(t.Context(), "item-1")
 	if err != nil {
@@ -175,7 +175,7 @@ func insertStoredCoalStackAt(t *testing.T, sqlDB *sql.DB, id, ownerID string, qu
 	t.Helper()
 	if _, err := sqlDB.Exec(
 		`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, created_at)
-		VALUES (?, ?, 'Material', 'Coal', 2, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored', ?)`,
+		VALUES (?, ?, 'Material', 'Coal', 7, '{}', ?, 'minecraft', 'minecraft:coal', '[]', 'Stored', ?)`,
 		id, ownerID, quantity, createdAt,
 	); err != nil {
 		t.Fatalf("seeding coal stack %s: %v", id, err)
@@ -233,8 +233,8 @@ func TestSellDrawsAcrossMultipleStoredRowsOldestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWalletByPlayerID: %v", err)
 	}
-	if wallet.Balance != 60 { // Coal sell_price 3 (Task 1 seed) * 20
-		t.Errorf("expected balance 60, got %d", wallet.Balance)
+	if wallet.Balance != 700 { // Coal sell_price 35 (migration 00006's tuned value) * 20
+		t.Errorf("expected balance 700, got %d", wallet.Balance)
 	}
 }
 
@@ -269,8 +269,8 @@ func TestSellExactlyExhaustsMultipleStoredRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWalletByPlayerID: %v", err)
 	}
-	if wallet.Balance != 75 { // Coal sell_price 3 (Task 1 seed) * 25
-		t.Errorf("expected balance 75, got %d", wallet.Balance)
+	if wallet.Balance != 875 { // Coal sell_price 35 (migration 00006's tuned value) * 25
+		t.Errorf("expected balance 875, got %d", wallet.Balance)
 	}
 }
 
@@ -317,7 +317,7 @@ func TestBuyDebitsWalletAndMintsItem(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
-	sqlDB.Exec(`UPDATE wallets SET balance = 100 WHERE player_id = ?`, player.ID)
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
 	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": 5})
@@ -333,8 +333,8 @@ func TestBuyDebitsWalletAndMintsItem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWalletByPlayerID: %v", err)
 	}
-	if wallet.Balance != 65 { // 100 - (Coal buy_price 7 * 5)
-		t.Errorf("expected balance 65, got %d", wallet.Balance)
+	if wallet.Balance != 640 { // 1000 - (Coal buy_price 72 (migration 00006's tuned value) * 5)
+		t.Errorf("expected balance 640, got %d", wallet.Balance)
 	}
 
 	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
@@ -477,8 +477,9 @@ func TestBuyAtMaxTradeQuantitySucceeds(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
-	// Coal buy_price is 7 (Task 1 seed); at the ceiling that's a cost of
-	// 70,000, nowhere near int64 overflow, so a wallet this size covers it.
+	// Coal buy_price is 72 (migration 00006's tuned value); at the ceiling
+	// that's a cost of 720,000, nowhere near int64 overflow, so a wallet this
+	// size covers it.
 	sqlDB.Exec(`UPDATE wallets SET balance = 1000000 WHERE player_id = ?`, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
@@ -495,8 +496,8 @@ func TestBuyAtMaxTradeQuantitySucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWalletByPlayerID: %v", err)
 	}
-	if wallet.Balance != 1000000-7*economy.MaxTradeQuantity {
-		t.Errorf("expected balance %d, got %d", 1000000-7*economy.MaxTradeQuantity, wallet.Balance)
+	if wallet.Balance != 1000000-72*economy.MaxTradeQuantity {
+		t.Errorf("expected balance %d, got %d", 1000000-72*economy.MaxTradeQuantity, wallet.Balance)
 	}
 	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
 	if err != nil {
@@ -551,9 +552,10 @@ func TestSellRejectsOverflowingPayoutAndLeavesWalletUnchanged(t *testing.T) {
 // TestBuyThenClaimBackResolvesNativeItemID is the brief's explicitly-required
 // claim-back check: a shop-bought item is minted with its base tier resolved
 // from the catalog (issue #79 -- Coal's seeded game_item_mappings row has
-// base_tier 2, not the old hardcoded placeholder of 1), an unset (NULL)
-// Material, and OriginItemID "shop:"+subcategory — the latter two are not a
-// real import's provenance data. Task 8's checkout/claim flow does not read
+// base_tier 7 since migration 00006, not the old hardcoded placeholder of
+// 1), an unset (NULL) Material, and OriginItemID "shop:"+subcategory — the
+// latter two are not a real import's provenance data. Task 8's
+// checkout/claim flow does not read
 // either of those fields to find the native item to spawn; it resolves purely
 // via catalog.ReverseLookup(gameID, category, subcategory, material), the
 // same call loadSessionItems (sessions.go) makes for every checked-out item.
@@ -566,7 +568,7 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
-	sqlDB.Exec(`UPDATE wallets SET balance = 100 WHERE player_id = ?`, player.ID)
+	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
 	body, _ := json.Marshal(map[string]any{"subcategory": "Coal", "quantity": 3})
@@ -592,8 +594,8 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 	if bought.Material.Valid {
 		t.Fatalf("expected shop-bought item to have a NULL material, got %q", bought.Material.String)
 	}
-	if bought.Tier != 2 { // Coal base_tier 2 (Task 1 seed), resolved via catalog.ReverseLookup
-		t.Fatalf("expected shop-bought item tier 2, got %d", bought.Tier)
+	if bought.Tier != 7 { // Coal base_tier 7 (migration 00006), resolved via catalog.ReverseLookup
+		t.Fatalf("expected shop-bought item tier 7, got %d", bought.Tier)
 	}
 	if bought.OriginItemID != "shop:Coal" {
 		t.Fatalf("expected origin item id 'shop:Coal', got %q", bought.OriginItemID)
@@ -615,17 +617,20 @@ func TestBuyThenClaimBackResolvesNativeItemID(t *testing.T) {
 // TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem is issue #79's core
 // regression test: Buy used to hardcode Tier: 1 for every purchase regardless
 // of what the catalog actually says about that item type. NetheriteScrap's
-// Task 1 seed row (minecraft:netherite_scrap, category Material, subcategory
-// NetheriteScrap) has base_tier 8 -- a value nowhere near the old placeholder
+// seed row (minecraft:netherite_scrap, category Material, subcategory
+// NetheriteScrap) has base_tier 10 since migration 00006 (it was 8 in the
+// original Task 1 seed) -- a value nowhere near the old placeholder
 // -- so a purchase minting Tier 1 here would be unambiguously wrong, unlike
-// Coal (base_tier 2) where a lingering off-by-one could slip through
+// Cobblestone (base_tier 2) where a lingering off-by-one could slip through
 // unnoticed.
 func TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem(t *testing.T) {
 	router, sessions, queries, sqlDB := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateWallet(t.Context(), player.ID)
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
-	sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID)
+	// NetheriteScrap buy_price is 24200 (migration 00006's tuned value), so two
+	// units cost 48,400.
+	sqlDB.Exec(`UPDATE wallets SET balance = 100000 WHERE player_id = ?`, player.ID)
 	cookie := seedSession(t, sessions, player.ID)
 
 	body, _ := json.Marshal(map[string]any{"subcategory": "NetheriteScrap", "quantity": 2})
@@ -648,8 +653,8 @@ func TestBuyMintsCatalogResolvedTierForANonOneBaseTierItem(t *testing.T) {
 	if bought.Category != "Material" || bought.Subcategory != "NetheriteScrap" {
 		t.Fatalf("expected Material/NetheriteScrap, got %s/%s", bought.Category, bought.Subcategory)
 	}
-	if bought.Tier != 8 { // NetheriteScrap base_tier 8 (Task 1 seed), resolved via catalog.ReverseLookup
-		t.Fatalf("expected shop-bought NetheriteScrap tier 8, got %d", bought.Tier)
+	if bought.Tier != 10 { // NetheriteScrap base_tier 10 (migration 00006), resolved via catalog.ReverseLookup
+		t.Fatalf("expected shop-bought NetheriteScrap tier 10, got %d", bought.Tier)
 	}
 }
 
@@ -779,11 +784,11 @@ func TestSellDirectCreditsWalletWithoutMintingAnItem(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
 	}
-	if result.Balance != 24 { // Coal sell_price 3 (Task 1 seed) * 8
-		t.Errorf("expected the response to report balance 24, got %d", result.Balance)
+	if result.Balance != 280 { // Coal sell_price 35 (migration 00006's tuned value) * 8
+		t.Errorf("expected the response to report balance 280, got %d", result.Balance)
 	}
-	if got := walletBalance(t, queries, player.ID); got != 24 {
-		t.Errorf("expected wallet balance 24, got %d", got)
+	if got := walletBalance(t, queries, player.ID); got != 280 {
+		t.Errorf("expected wallet balance 280, got %d", got)
 	}
 	if got := countOwnedItems(t, sqlDB, player.ID); got != 0 {
 		t.Errorf("selling from inventory must not mint a canonical item, found %d row(s)", got)
@@ -891,7 +896,7 @@ func TestSellDirectAtMaxTradeQuantitySucceeds(t *testing.T) {
 		t.Fatalf("expected a quantity at the ceiling to succeed, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	want := 3 * economy.MaxTradeQuantity // Coal sell_price 3 (Task 1 seed)
+	want := 35 * economy.MaxTradeQuantity // Coal sell_price 35 (migration 00006's tuned value)
 	if got := walletBalance(t, queries, player.ID); got != want {
 		t.Errorf("expected balance %d, got %d", want, got)
 	}
