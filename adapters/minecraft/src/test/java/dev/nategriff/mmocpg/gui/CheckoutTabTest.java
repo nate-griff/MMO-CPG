@@ -2190,6 +2190,7 @@ class CheckoutTabTest {
             "the initial failed reconcile must have recorded a pending retry");
 
         reconcileResponseStatus = 404;
+        reconcileResponseBody = "session not found\n";
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
@@ -2204,6 +2205,49 @@ class CheckoutTabTest {
             "a terminal 404 must show a clear message, not the raw vault error text: " + tab.statusMessage());
         assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
             "a terminal 404 has nothing left to retry, so the pending entry must be cleared just like a success");
+    }
+
+    /** A proxy can answer 404 for a vault that is only restarting. */
+    @Test
+    void a404ThatIsNotTheVaultsOwnKeepsTheRetry() {
+        primeActiveSessionDetail();
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("row-1", null, 0L)));
+        reconcileResponseStatus = 404;
+        reconcileResponseBody = "404 page not found\n";
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+        drainQueued();
+
+        assertEquals(1, reconcileRequests.size());
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        assertTrue(retryButton.active, "the player must be able to try again");
+        assertFalse(tab.statusMessage().contains("no longer exists"), tab.statusMessage());
+    }
+
+    @Test
+    void aSessionWhoseItemsWereAlreadyGivenIsNotClaimedAgain() {
+        primeActiveSessionDetail();
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("row-1", null, 0L)));
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, button);
+
+        assertEquals(0, holding.callCount);
+        assertFalse(button.active);
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        assertTrue(tab.statusMessage().contains("already given"), tab.statusMessage());
+    }
+
+    private void drainQueued() {
+        while (background.pendingCount() > 0 || renderThread.pendingCount() > 0) {
+            (background.pendingCount() > 0 ? background : renderThread).runNext();
+        }
     }
 
     // ------------------------------------------------------------------
