@@ -162,6 +162,8 @@ RETURNING *;
 -- name: ListShopListings :many
 SELECT * FROM shop_listings WHERE game_id = ? ORDER BY subcategory;
 
+-- name: ListOtherGamesShopListings :many
+SELECT * FROM shop_listings WHERE game_id != ? ORDER BY subcategory, game_id;
 -- name: GetShopListingBySubcategory :one
 SELECT * FROM shop_listings WHERE game_id = ? AND subcategory = ?;
 
