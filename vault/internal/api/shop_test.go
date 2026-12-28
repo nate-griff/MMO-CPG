@@ -398,6 +398,7 @@ func TestBuyStackingOverflowIsRejectedNotSilentlyWrapped(t *testing.T) {
 	if _, err := queries.CreateCanonicalItem(t.Context(), db.CreateCanonicalItemParams{
 		ID: "item-1", OwnerID: player.ID, Category: "Material", Subcategory: "Coal", Tier: 7,
 		StatsJson: "{}", Quantity: math.MaxInt64, OriginGame: "minecraft", OriginItemID: "shop:Coal", TagsJson: "[]",
+		VouchedBy: "vault",
 	}); err != nil {
 		t.Fatalf("CreateCanonicalItem: %v", err)
 	}
@@ -1286,10 +1287,6 @@ func TestSellTakesOnlyThisGamesItems(t *testing.T) {
 		(id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
 		VALUES ('item-1', ?, 'Material', 'Potato', 1, '{}', 5, 'minecraft', 'minecraft:potato', '[]', 'Stored')`, player.ID); err != nil {
 		t.Fatalf("seeding item: %v", err)
-	}
-	if _, err := sqlDB.Exec(`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
-		VALUES ('listing-stardew', 'stardew', 'Material', 'Potato', 2, 6)`); err != nil {
-		t.Fatalf("seeding listing: %v", err)
 	}
 
 	rec := postSessionJSON(t, router, cookie, "/api/shop/stardew/sell", map[string]any{"subcategory": "Potato", "quantity": 1})

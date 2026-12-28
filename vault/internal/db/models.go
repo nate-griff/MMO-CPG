@@ -16,6 +16,7 @@ type AdapterToken struct {
 	CreatedAt  time.Time    `json:"created_at"`
 	LastUsedAt sql.NullTime `json:"last_used_at"`
 	RevokedAt  sql.NullTime `json:"revoked_at"`
+	GameID     string       `json:"game_id"`
 }
 
 type CanonicalItem struct {
@@ -35,6 +36,7 @@ type CanonicalItem struct {
 	CheckedOutToGameID    sql.NullString `json:"checked_out_to_game_id"`
 	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
 	CreatedAt             time.Time      `json:"created_at"`
+	VouchedBy             string         `json:"vouched_by"`
 }
 
 type CheckoutSession struct {
@@ -55,6 +57,7 @@ type DeviceLink struct {
 	Status    string         `json:"status"`
 	CreatedAt time.Time      `json:"created_at"`
 	ExpiresAt time.Time      `json:"expires_at"`
+	GameID    string         `json:"game_id"`
 }
 
 type EconomyConfig struct {
@@ -77,6 +80,16 @@ type GameItemMapping struct {
 	Material      sql.NullString `json:"material"`
 	Element       sql.NullString `json:"element"`
 	MaxDurability sql.NullInt64  `json:"max_durability"`
+}
+
+type GameServer struct {
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	GameID     string       `json:"game_id"`
+	SecretHash string       `json:"secret_hash"`
+	CreatedAt  time.Time    `json:"created_at"`
+	LastUsedAt sql.NullTime `json:"last_used_at"`
+	RevokedAt  sql.NullTime `json:"revoked_at"`
 }
 
 type ImportRule struct {
@@ -104,6 +117,27 @@ type RequestKey struct {
 	RequestHash  string    `json:"request_hash"`
 	ResponseJson string    `json:"response_json"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+type ServerGrant struct {
+	ServerID    string       `json:"server_id"`
+	PlayerID    string       `json:"player_id"`
+	SubjectID   string       `json:"subject_id"`
+	SubjectName string       `json:"subject_name"`
+	CreatedAt   time.Time    `json:"created_at"`
+	LastUsedAt  sql.NullTime `json:"last_used_at"`
+	RevokedAt   sql.NullTime `json:"revoked_at"`
+}
+
+type ServerLinkCode struct {
+	Code        string         `json:"code"`
+	ServerID    string         `json:"server_id"`
+	SubjectID   string         `json:"subject_id"`
+	SubjectName string         `json:"subject_name"`
+	PlayerID    sql.NullString `json:"player_id"`
+	Status      string         `json:"status"`
+	CreatedAt   time.Time      `json:"created_at"`
+	ExpiresAt   time.Time      `json:"expires_at"`
 }
 
 type Session struct {
@@ -140,4 +174,5 @@ type WalletTransaction struct {
 	BalanceAfter int64     `json:"balance_after"`
 	Reason       string    `json:"reason"`
 	CreatedAt    time.Time `json:"created_at"`
+	VouchedBy    string    `json:"vouched_by"`
 }

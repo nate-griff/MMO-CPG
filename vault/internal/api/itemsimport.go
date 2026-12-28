@@ -85,13 +85,17 @@ type importVerdict struct {
 // adapter talking to an older vault gets a 404 instead of a real import.
 func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	var req struct {
 		GameID string              `json:"gameId"`
 		Items  []importItemRequest `json:"items"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !allowGame(w, caller, req.GameID) {
 		return
 	}
 	if len(req.Items) > maxImportItems {
@@ -122,7 +126,7 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		case item.Quantity > economy.MaxTradeQuantity:
 			verdict.Reason = "quantity too large"
 		default:
-			_, rejection, err := importOneTx(ctx, txQueries, playerID, req.GameID, item, mapping, itemsStillInGame)
+			_, rejection, err := importOneTx(ctx, txQueries, caller, req.GameID, item, mapping, itemsStillInGame)
 			if err != nil {
 				log.Printf("preview import for player %s: %v", playerID, err)
 				http.Error(w, "failed to preview import", http.StatusInternalServerError)
@@ -142,13 +146,17 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 
 func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	var req struct {
 		GameID string              `json:"gameId"`
 		Items  []importItemRequest `json:"items"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !allowGame(w, caller, req.GameID) {
 		return
 	}
 	if len(req.Items) > maxImportItems {
@@ -161,7 +169,7 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key != nil {
-		h.importKeyed(w, r, key, playerID, req.GameID, req.Items)
+		h.importKeyed(w, r, key, caller, req.GameID, req.Items)
 		return
 	}
 
@@ -193,7 +201,7 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		canonicalItem, rejection, err := h.importOne(ctx, playerID, req.GameID, item, mapping)
+		canonicalItem, rejection, err := h.importOne(ctx, caller, req.GameID, item, mapping)
 		if err != nil {
 			// Global Constraint #4: fixed client-facing message, real error
 			// logged server-side only -- importOne's errors wrap internal
@@ -219,8 +227,9 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 // of it done or none of it. A batch that imported nothing is not recorded.
 func (h *ItemsImportHandler) importKeyed(
 	w http.ResponseWriter, r *http.Request, key *requestKey,
-	playerID, gameID string, items []importItemRequest,
+	caller auth.Caller, gameID string, items []importItemRequest,
 ) {
+	playerID := caller.PlayerID
 	ctx := r.Context()
 	fail := func(err error) {
 		log.Printf("import items for player %s: %v", playerID, err)
@@ -255,7 +264,7 @@ func (h *ItemsImportHandler) importKeyed(
 			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "quantity too large"})
 			continue
 		}
-		canonicalItem, rejection, err := importOneTx(ctx, txQueries, playerID, gameID, item, mapping)
+		canonicalItem, rejection, err := importOneTx(ctx, txQueries, caller, gameID, item, mapping)
 		if err != nil {
 			fail(err)
 			return
@@ -290,7 +299,8 @@ func (h *ItemsImportHandler) importKeyed(
 // inside this transaction. A rejected item is rolled back, not committed.
 func (h *ItemsImportHandler) importOne(
 	ctx context.Context,
-	playerID, gameID string,
+	caller auth.Caller,
+	gameID string,
 	item importItemRequest,
 	mapping db.GameItemMapping,
 ) (models.CanonicalItem, *importRejection, error) {
@@ -300,7 +310,7 @@ func (h *ItemsImportHandler) importOne(
 	}
 	defer tx.Rollback()
 
-	canonicalItem, rejection, err := importOneTx(ctx, h.Queries.WithTx(tx), playerID, gameID, item, mapping)
+	canonicalItem, rejection, err := importOneTx(ctx, h.Queries.WithTx(tx), caller, gameID, item, mapping)
 	if err != nil || rejection != nil {
 		return models.CanonicalItem{}, rejection, err
 	}
@@ -324,11 +334,13 @@ const itemsStillInGame importOption = 1
 func importOneTx(
 	ctx context.Context,
 	txQueries *db.Queries,
-	playerID, gameID string,
+	caller auth.Caller,
+	gameID string,
 	item importItemRequest,
 	mapping db.GameItemMapping,
 	opts ...importOption,
 ) (models.CanonicalItem, *importRejection, error) {
+	playerID, vouchedBy := caller.PlayerID, caller.VouchedBy()
 	params, err := importedItemParams(playerID, gameID, item, mapping)
 	if err != nil {
 		return models.CanonicalItem{}, nil, err
@@ -344,6 +356,7 @@ func importOneTx(
 			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 			Tier: params.Tier, Material: mapping.Material, StatsJson: params.StatsJson, TagsJson: params.TagsJson,
 			OriginGame: gameID,
+			VouchedBy:  vouchedBy,
 		})
 		switch {
 		case err == nil:
@@ -403,13 +416,14 @@ func importOneTx(
 			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
 				row.Tier == params.Tier && row.Material.String == mapping.Material.String &&
 				row.StatsJson == params.StatsJson && row.TagsJson == params.TagsJson &&
-				row.OriginGame == gameID
+				row.OriginGame == gameID && row.VouchedBy == vouchedBy
 		})
 	}
 	if full {
 		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
+	params.VouchedBy = vouchedBy
 	row, err := txQueries.CreateCanonicalItem(ctx, params)
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)

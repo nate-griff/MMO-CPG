@@ -142,6 +142,19 @@ func NewRouter(deps Dependencies) http.Handler {
 		Post("/api/adapter/link/start", adapterLinkHandler.Start)
 	r.Post("/api/adapter/link/poll", adapterLinkHandler.Poll)
 
+	// A game server calls these as itself, with its secret, before or instead of
+	// naming a player. They stay outside the group below, so that neither a
+	// dashboard session nor a mod token opens them.
+	serverLinkHandler := &ServerLinkHandler{
+		Queries:      deps.Queries,
+		StartLimiter: newIPRateLimiter(startLinkRateLimit, startLinkRateBurst, ""),
+	}
+	server := r.With(auth.RequireServer(deps.Queries))
+	server.Post("/api/server/link/start", serverLinkHandler.Start)
+	server.Post("/api/server/link/poll", serverLinkHandler.Poll)
+	server.Get("/api/server/players/{subjectId}", serverLinkHandler.Player)
+	server.Post("/api/server/players/{subjectId}/unlink", serverLinkHandler.Unlink)
+
 	// Shop listing is public price data, not tied to any player, so it sits
 	// outside the guarded group too — unlike Buy/Sell, which debit/credit a
 	// specific player's wallet and so need the identity RequireAdapterTokenOrSession
@@ -150,11 +163,14 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
-		// Managing the account takes a dashboard sign-in. A mod token is
-		// for moving items, so it cannot link further games, unlink them
-		// or spend coins on vault slots.
+		// Managing the account takes a dashboard sign-in. A mod token or a
+		// game server is for moving items, so it cannot link further
+		// games, unlink them or spend coins on vault slots.
 		signedIn := r.With(auth.RequireSession(deps.Sessions))
 		signedIn.Post("/players/me/link-device", adapterLinkHandler.Confirm)
+		signedIn.Post("/players/me/link-device/preview", adapterLinkHandler.Preview)
+		signedIn.Get("/players/me/links", adapterLinkHandler.Links)
+		signedIn.Delete("/players/me/links/{serverId}", adapterLinkHandler.RemoveLink)
 		signedIn.Post("/players/me/adapter-tokens/revoke", adapterLinkHandler.Revoke)
 		signedIn.Post("/players/me/vault-capacity/purchase", walletHandler.PurchaseSlots)
 		r.Get("/players/me", playersHandler.Me)

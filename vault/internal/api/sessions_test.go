@@ -654,7 +654,11 @@ func TestHeartbeatClampsOutOfRangeDurability(t *testing.T) {
 		t.Fatalf("seeding item: %v", err)
 	}
 	cookie := seedSession(t, sessions, player.ID)
-	sessionID := createSessionForItems(t, router, cookie, "item-1")
+	// No recorded durability, so nothing but the clamp limits what is stored.
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-2", player.ID); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	sessionID := createSessionForItems(t, router, cookie, "item-1", "item-2")
 
 	belowRange := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
 		"items": []map[string]any{{"itemId": "item-1", "durability": -5.0}},
@@ -668,12 +672,12 @@ func TestHeartbeatClampsOutOfRangeDurability(t *testing.T) {
 	}
 
 	aboveRange := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/heartbeat", map[string]any{
-		"items": []map[string]any{{"itemId": "item-1", "durability": 5.0}},
+		"items": []map[string]any{{"itemId": "item-2", "durability": 5.0}},
 	})
 	if aboveRange.Code != http.StatusOK {
 		t.Fatalf("expected 200 (clamped, not rejected) for durability 5.0, got %d: %s", aboveRange.Code, aboveRange.Body.String())
 	}
-	clampedHigh := getItem(t, queries, "item-1")
+	clampedHigh := getItem(t, queries, "item-2")
 	if clampedHigh.StatsJson != `{"durability":1}` {
 		t.Errorf("expected durability clamped to 1, got %q", clampedHigh.StatsJson)
 	}
@@ -1467,11 +1471,9 @@ func TestCheckoutToAnotherGameIsRefused(t *testing.T) {
 	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 5); err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO import_rules (id, game_id, category, allowed) VALUES ('rule-stardew', 'stardew', 'Material', 1)`); err != nil {
-		t.Fatalf("seeding rule: %v", err)
-	}
 	cookie := seedSession(t, sessions, player.ID)
 
+	// The migrations give stardew a rule that accepts Material.
 	rec := postSessionJSON(t, router, cookie, "/api/sessions", map[string]any{"gameId": "stardew", "itemIds": []string{"item-1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())

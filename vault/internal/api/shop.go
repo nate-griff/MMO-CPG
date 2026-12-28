@@ -95,7 +95,11 @@ func (h *ShopHandler) List(w http.ResponseWriter, r *http.Request) {
 // branches.
 func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req struct {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`
@@ -166,6 +170,9 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 
 	needed := req.Quantity
+	// The payout is one sum, so it is only as trusted as the least trusted row
+	// it draws on.
+	vouchedBy := auth.VouchedByVault
 	for _, item := range items {
 		if needed <= 0 {
 			break
@@ -187,6 +194,7 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		needed -= take
+		vouchedBy = auth.LeastTrusted(vouchedBy, item.VouchedBy)
 	}
 
 	newWallet, err := txQueries.CreditWallet(r.Context(), db.CreditWalletParams{Amount: payout, PlayerID: playerID})
@@ -195,7 +203,7 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := txQueries.CreateWalletTransaction(r.Context(), db.CreateWalletTransactionParams{
-		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell",
+		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell", VouchedBy: vouchedBy,
 	}); err != nil {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
@@ -261,7 +269,11 @@ type sellDirectRequest struct {
 // out at the same rate.
 func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req sellDirectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 || req.Quantity > economy.MaxTradeQuantity {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -315,7 +327,7 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := txQueries.CreateWalletTransaction(r.Context(), db.CreateWalletTransactionParams{
-		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell_direct",
+		ID: uuid.NewString(), PlayerID: playerID, Amount: payout, BalanceAfter: newWallet.Balance, Reason: "shop_sell_direct", VouchedBy: caller.VouchedBy(),
 	}); err != nil {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
@@ -364,7 +376,11 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 // this exact path end-to-end rather than trusting it by construction.
 func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req struct {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`
@@ -424,7 +440,7 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := txQueries.CreateWalletTransaction(r.Context(), db.CreateWalletTransactionParams{
-		ID: uuid.NewString(), PlayerID: playerID, Amount: -cost, BalanceAfter: newWallet.Balance, Reason: "shop_buy",
+		ID: uuid.NewString(), PlayerID: playerID, Amount: -cost, BalanceAfter: newWallet.Balance, Reason: "shop_buy", VouchedBy: auth.VouchedByVault,
 	}); err != nil {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
@@ -437,7 +453,7 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	// tier/material/stats/tags, so any two such rows are true duplicates,
 	// unlike an imported item of the same subcategory which is not.
 	existing, err := txQueries.GetStoredItemByOwnerAndOrigin(r.Context(), db.GetStoredItemByOwnerAndOriginParams{
-		OwnerID: playerID, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory,
+		OwnerID: playerID, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, VouchedBy: auth.VouchedByVault,
 	})
 	switch {
 	case err == nil:
@@ -488,6 +504,7 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		if _, err := txQueries.CreateCanonicalItem(r.Context(), db.CreateCanonicalItemParams{
 			ID: uuid.NewString(), OwnerID: playerID, Category: listing.Category, Subcategory: listing.Subcategory,
 			Tier: tier, StatsJson: "{}", Quantity: req.Quantity, OriginGame: gameID, OriginItemID: "shop:" + req.Subcategory, TagsJson: "[]",
+			VouchedBy: auth.VouchedByVault,
 		}); err != nil {
 			http.Error(w, "failed to mint purchased item", http.StatusInternalServerError)
 			return

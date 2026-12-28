@@ -53,7 +53,7 @@ func (q *Queries) ClaimCheckoutSession(ctx context.Context, arg ClaimCheckoutSes
 const claimDeviceLink = `-- name: ClaimDeviceLink :one
 UPDATE device_links SET status = 'Claimed'
 WHERE code = ?1 AND status = 'Confirmed'
-RETURNING code, player_id, status, created_at, expires_at
+RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink, error) {
@@ -65,14 +65,28 @@ func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink,
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
+}
+
+const claimServerLinkCode = `-- name: ClaimServerLinkCode :execrows
+UPDATE server_link_codes SET status = 'Claimed'
+WHERE code = ? AND status = 'Confirmed'
+`
+
+func (q *Queries) ClaimServerLinkCode(ctx context.Context, code string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimServerLinkCode, code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const confirmDeviceLink = `-- name: ConfirmDeviceLink :one
 UPDATE device_links SET player_id = ?1, status = 'Confirmed'
 WHERE code = ?2 AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
-RETURNING code, player_id, status, created_at, expires_at
+RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 type ConfirmDeviceLinkParams struct {
@@ -85,6 +99,48 @@ func (q *Queries) ConfirmDeviceLink(ctx context.Context, arg ConfirmDeviceLinkPa
 	var i DeviceLink
 	err := row.Scan(
 		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.GameID,
+	)
+	return i, err
+}
+
+const confirmServerLinkCode = `-- name: ConfirmServerLinkCode :one
+UPDATE server_link_codes SET player_id = ?1, status = 'Confirmed'
+WHERE code = ?2 AND server_id = ?3 AND subject_id = ?4
+  AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+  AND EXISTS (
+    SELECT 1 FROM game_servers s
+    WHERE s.id = server_link_codes.server_id AND s.revoked_at IS NULL
+  )
+RETURNING code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at
+`
+
+type ConfirmServerLinkCodeParams struct {
+	PlayerID  sql.NullString `json:"player_id"`
+	Code      string         `json:"code"`
+	ServerID  string         `json:"server_id"`
+	SubjectID string         `json:"subject_id"`
+}
+
+// Names the server and the game account as well as the code, so that nothing is
+// approved but what the player was shown. A revoked server gets no approvals.
+func (q *Queries) ConfirmServerLinkCode(ctx context.Context, arg ConfirmServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, confirmServerLinkCode,
+		arg.PlayerID,
+		arg.Code,
+		arg.ServerID,
+		arg.SubjectID,
+	)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
 		&i.PlayerID,
 		&i.Status,
 		&i.CreatedAt,
@@ -105,17 +161,23 @@ func (q *Queries) CountStoredItemsByOwner(ctx context.Context, ownerID string) (
 }
 
 const createAdapterToken = `-- name: CreateAdapterToken :one
-INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at
+INSERT INTO adapter_tokens (token_hash, player_id, label, game_id) VALUES (?, ?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at, game_id
 `
 
 type CreateAdapterTokenParams struct {
 	TokenHash string `json:"token_hash"`
 	PlayerID  string `json:"player_id"`
 	Label     string `json:"label"`
+	GameID    string `json:"game_id"`
 }
 
 func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterTokenParams) (AdapterToken, error) {
-	row := q.db.QueryRowContext(ctx, createAdapterToken, arg.TokenHash, arg.PlayerID, arg.Label)
+	row := q.db.QueryRowContext(ctx, createAdapterToken,
+		arg.TokenHash,
+		arg.PlayerID,
+		arg.Label,
+		arg.GameID,
+	)
 	var i AdapterToken
 	err := row.Scan(
 		&i.TokenHash,
@@ -124,15 +186,16 @@ func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterToken
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.GameID,
 	)
 	return i, err
 }
 
 const createCanonicalItem = `-- name: CreateCanonicalItem :one
 INSERT INTO canonical_items
-    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type CreateCanonicalItemParams struct {
@@ -147,6 +210,7 @@ type CreateCanonicalItemParams struct {
 	OriginGame   string         `json:"origin_game"`
 	OriginItemID string         `json:"origin_item_id"`
 	TagsJson     string         `json:"tags_json"`
+	VouchedBy    string         `json:"vouched_by"`
 }
 
 func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalItemParams) (CanonicalItem, error) {
@@ -162,6 +226,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 		arg.OriginGame,
 		arg.OriginItemID,
 		arg.TagsJson,
+		arg.VouchedBy,
 	)
 	var i CanonicalItem
 	err := row.Scan(
@@ -181,6 +246,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -219,16 +285,17 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 }
 
 const createDeviceLink = `-- name: CreateDeviceLink :one
-INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
+INSERT INTO device_links (code, expires_at, game_id) VALUES (?, ?, ?) RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 type CreateDeviceLinkParams struct {
 	Code      string    `json:"code"`
 	ExpiresAt time.Time `json:"expires_at"`
+	GameID    string    `json:"game_id"`
 }
 
 func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkParams) (DeviceLink, error) {
-	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt)
+	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt, arg.GameID)
 	var i DeviceLink
 	err := row.Scan(
 		&i.Code,
@@ -236,6 +303,7 @@ func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkPara
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -280,6 +348,37 @@ func (q *Queries) CreateGameItemMapping(ctx context.Context, arg CreateGameItemM
 		&i.Material,
 		&i.Element,
 		&i.MaxDurability,
+	)
+	return i, err
+}
+
+const createGameServer = `-- name: CreateGameServer :one
+INSERT INTO game_servers (id, name, game_id, secret_hash) VALUES (?, ?, ?, ?) RETURNING id, name, game_id, secret_hash, created_at, last_used_at, revoked_at
+`
+
+type CreateGameServerParams struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	GameID     string `json:"game_id"`
+	SecretHash string `json:"secret_hash"`
+}
+
+func (q *Queries) CreateGameServer(ctx context.Context, arg CreateGameServerParams) (GameServer, error) {
+	row := q.db.QueryRowContext(ctx, createGameServer,
+		arg.ID,
+		arg.Name,
+		arg.GameID,
+		arg.SecretHash,
+	)
+	var i GameServer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.GameID,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -335,6 +434,63 @@ func (q *Queries) CreateRequestKey(ctx context.Context, arg CreateRequestKeyPara
 		arg.ResponseJson,
 	)
 	return err
+}
+
+const createServerGrant = `-- name: CreateServerGrant :exec
+INSERT INTO server_grants (server_id, player_id, subject_id, subject_name) VALUES (?, ?, ?, ?)
+`
+
+type CreateServerGrantParams struct {
+	ServerID    string `json:"server_id"`
+	PlayerID    string `json:"player_id"`
+	SubjectID   string `json:"subject_id"`
+	SubjectName string `json:"subject_name"`
+}
+
+func (q *Queries) CreateServerGrant(ctx context.Context, arg CreateServerGrantParams) error {
+	_, err := q.db.ExecContext(ctx, createServerGrant,
+		arg.ServerID,
+		arg.PlayerID,
+		arg.SubjectID,
+		arg.SubjectName,
+	)
+	return err
+}
+
+const createServerLinkCode = `-- name: CreateServerLinkCode :one
+INSERT INTO server_link_codes (code, server_id, subject_id, subject_name, expires_at)
+VALUES (?, ?, ?, ?, ?)
+RETURNING code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at
+`
+
+type CreateServerLinkCodeParams struct {
+	Code        string    `json:"code"`
+	ServerID    string    `json:"server_id"`
+	SubjectID   string    `json:"subject_id"`
+	SubjectName string    `json:"subject_name"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+func (q *Queries) CreateServerLinkCode(ctx context.Context, arg CreateServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, createServerLinkCode,
+		arg.Code,
+		arg.ServerID,
+		arg.SubjectID,
+		arg.SubjectName,
+		arg.ExpiresAt,
+	)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const createShopListing = `-- name: CreateShopListing :one
@@ -400,9 +556,9 @@ func (q *Queries) CreateWallet(ctx context.Context, playerID string) (Wallet, er
 }
 
 const createWalletTransaction = `-- name: CreateWalletTransaction :one
-INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason)
-VALUES (?, ?, ?, ?, ?)
-RETURNING id, player_id, amount, balance_after, reason, created_at
+INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?)
+RETURNING id, player_id, amount, balance_after, reason, created_at, vouched_by
 `
 
 type CreateWalletTransactionParams struct {
@@ -411,6 +567,7 @@ type CreateWalletTransactionParams struct {
 	Amount       int64  `json:"amount"`
 	BalanceAfter int64  `json:"balance_after"`
 	Reason       string `json:"reason"`
+	VouchedBy    string `json:"vouched_by"`
 }
 
 func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletTransactionParams) (WalletTransaction, error) {
@@ -420,6 +577,7 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 		arg.Amount,
 		arg.BalanceAfter,
 		arg.Reason,
+		arg.VouchedBy,
 	)
 	var i WalletTransaction
 	err := row.Scan(
@@ -429,6 +587,7 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 		&i.BalanceAfter,
 		&i.Reason,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -543,6 +702,20 @@ func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (in
 	return result.RowsAffected()
 }
 
+const expireStaleServerLinkCodes = `-- name: ExpireStaleServerLinkCodes :execrows
+UPDATE server_link_codes SET status = 'Expired'
+WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
+`
+
+// The server_link_codes half of the sweep that ExpireStaleDeviceLinks does.
+func (q *Queries) ExpireStaleServerLinkCodes(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireStaleServerLinkCodes, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
 SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
 `
@@ -570,7 +743,7 @@ func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, a
 }
 
 const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
-SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens
+SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at, game_id FROM adapter_tokens
 WHERE token_hash = ? AND revoked_at IS NULL
   AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days')
 `
@@ -588,12 +761,13 @@ func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.GameID,
 	)
 	return i, err
 }
 
 const getCanonicalItemByID = `-- name: GetCanonicalItemByID :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE id = ?
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE id = ?
 `
 
 func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (CanonicalItem, error) {
@@ -616,6 +790,7 @@ func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (Canonica
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -642,7 +817,7 @@ func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (Checko
 }
 
 const getDeviceLinkByCode = `-- name: GetDeviceLinkByCode :one
-SELECT code, player_id, status, created_at, expires_at FROM device_links WHERE code = ?
+SELECT code, player_id, status, created_at, expires_at, game_id FROM device_links WHERE code = ?
 `
 
 func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceLink, error) {
@@ -654,6 +829,7 @@ func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceL
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -737,6 +913,55 @@ func (q *Queries) GetGameItemMappingByReverseKey(ctx context.Context, arg GetGam
 	return i, err
 }
 
+const getGameServerBySecretHash = `-- name: GetGameServerBySecretHash :one
+SELECT id, name, game_id, secret_hash, created_at, last_used_at, revoked_at FROM game_servers WHERE secret_hash = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) GetGameServerBySecretHash(ctx context.Context, secretHash string) (GameServer, error) {
+	row := q.db.QueryRowContext(ctx, getGameServerBySecretHash, secretHash)
+	var i GameServer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.GameID,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getPendingServerLinkCode = `-- name: GetPendingServerLinkCode :one
+SELECT c.server_id, s.name AS server_name, s.game_id, c.subject_id, c.subject_name
+FROM server_link_codes c
+JOIN game_servers s ON s.id = c.server_id
+WHERE c.code = ? AND c.status = 'Pending' AND c.expires_at > CURRENT_TIMESTAMP
+  AND s.revoked_at IS NULL
+`
+
+type GetPendingServerLinkCodeRow struct {
+	ServerID    string `json:"server_id"`
+	ServerName  string `json:"server_name"`
+	GameID      string `json:"game_id"`
+	SubjectID   string `json:"subject_id"`
+	SubjectName string `json:"subject_name"`
+}
+
+// What a player is about to approve.
+func (q *Queries) GetPendingServerLinkCode(ctx context.Context, code string) (GetPendingServerLinkCodeRow, error) {
+	row := q.db.QueryRowContext(ctx, getPendingServerLinkCode, code)
+	var i GetPendingServerLinkCodeRow
+	err := row.Scan(
+		&i.ServerID,
+		&i.ServerName,
+		&i.GameID,
+		&i.SubjectID,
+		&i.SubjectName,
+	)
+	return i, err
+}
+
 const getPlayerByDiscordID = `-- name: GetPlayerByDiscordID :one
 SELECT id, discord_id, username, avatar_url, created_at FROM players WHERE discord_id = ?
 `
@@ -788,6 +1013,85 @@ func (q *Queries) GetRequestKey(ctx context.Context, requestKey string) (Request
 	return i, err
 }
 
+const getServerGrantForPlayer = `-- name: GetServerGrantForPlayer :one
+SELECT server_id, player_id, subject_id, subject_name, created_at, last_used_at, revoked_at FROM server_grants
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+  AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days')
+`
+
+type GetServerGrantForPlayerParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+// A player's approval of a server ends when it is revoked, or after 90 days in
+// which the server did nothing for that player, like an adapter token.
+func (q *Queries) GetServerGrantForPlayer(ctx context.Context, arg GetServerGrantForPlayerParams) (ServerGrant, error) {
+	row := q.db.QueryRowContext(ctx, getServerGrantForPlayer, arg.ServerID, arg.PlayerID)
+	var i ServerGrant
+	err := row.Scan(
+		&i.ServerID,
+		&i.PlayerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getServerGrantForSubject = `-- name: GetServerGrantForSubject :one
+SELECT g.player_id, p.username
+FROM server_grants g
+JOIN players p ON p.id = g.player_id
+WHERE g.server_id = ? AND g.subject_id = ? AND g.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days')
+`
+
+type GetServerGrantForSubjectParams struct {
+	ServerID  string `json:"server_id"`
+	SubjectID string `json:"subject_id"`
+}
+
+type GetServerGrantForSubjectRow struct {
+	PlayerID string `json:"player_id"`
+	Username string `json:"username"`
+}
+
+func (q *Queries) GetServerGrantForSubject(ctx context.Context, arg GetServerGrantForSubjectParams) (GetServerGrantForSubjectRow, error) {
+	row := q.db.QueryRowContext(ctx, getServerGrantForSubject, arg.ServerID, arg.SubjectID)
+	var i GetServerGrantForSubjectRow
+	err := row.Scan(&i.PlayerID, &i.Username)
+	return i, err
+}
+
+const getServerLinkCode = `-- name: GetServerLinkCode :one
+SELECT code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at FROM server_link_codes WHERE code = ? AND server_id = ?
+`
+
+type GetServerLinkCodeParams struct {
+	Code     string `json:"code"`
+	ServerID string `json:"server_id"`
+}
+
+// A server can look up only the codes it asked for itself.
+func (q *Queries) GetServerLinkCode(ctx context.Context, arg GetServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, getServerLinkCode, arg.Code, arg.ServerID)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getShopListingBySubcategory = `-- name: GetShopListingBySubcategory :one
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? AND subcategory = ?
 `
@@ -812,8 +1116,8 @@ func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopLi
 }
 
 const getStoredItemByOwnerAndOrigin = `-- name: GetStoredItemByOwnerAndOrigin :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
-WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vouched_by = ? AND vault_state = 'Stored'
 LIMIT 1
 `
 
@@ -821,6 +1125,7 @@ type GetStoredItemByOwnerAndOriginParams struct {
 	OwnerID      string `json:"owner_id"`
 	OriginGame   string `json:"origin_game"`
 	OriginItemID string `json:"origin_item_id"`
+	VouchedBy    string `json:"vouched_by"`
 }
 
 // Finds an existing Stored row to stack a new shop purchase onto. Matched by
@@ -830,9 +1135,15 @@ type GetStoredItemByOwnerAndOriginParams struct {
 // subcategory, so any two shop-bought rows for the same subcategory are
 // byte-identical and safe to merge, but an imported item of the same
 // subcategory can carry a different tier or material and must never be
-// silently folded into a shop-bought stack's quantity.
+// silently folded into a shop-bought stack's quantity. vouched_by
+// has to match too, so that a stack has one answer to who vouched for it.
 func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStoredItemByOwnerAndOriginParams) (CanonicalItem, error) {
-	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin, arg.OwnerID, arg.OriginGame, arg.OriginItemID)
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin,
+		arg.OwnerID,
+		arg.OriginGame,
+		arg.OriginItemID,
+		arg.VouchedBy,
+	)
 	var i CanonicalItem
 	err := row.Scan(
 		&i.ID,
@@ -851,15 +1162,16 @@ func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStor
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const getStoredItemByOwnerAndShape = `-- name: GetStoredItemByOwnerAndShape :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
     AND COALESCE(material, '') = COALESCE(?, '')
-    AND stats_json = ? AND tags_json = ? AND origin_game = ?
+    AND stats_json = ? AND tags_json = ? AND origin_game = ? AND vouched_by = ?
     AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1
 `
@@ -873,6 +1185,7 @@ type GetStoredItemByOwnerAndShapeParams struct {
 	StatsJson   string         `json:"stats_json"`
 	TagsJson    string         `json:"tags_json"`
 	OriginGame  string         `json:"origin_game"`
+	VouchedBy   string         `json:"vouched_by"`
 }
 
 // Finds an existing Stored row with the exact same
@@ -881,7 +1194,8 @@ type GetStoredItemByOwnerAndShapeParams struct {
 // (shop purchases, which are byte-identical by construction), an imported
 // item carries real per-unit data and must be compared for genuine equality
 // before two rows can be safely merged. Rows from different games are never
-// merged, because a row checks out only to the game it came from.
+// merged, because a row checks out only to the game it came from,
+// and neither are rows that different callers vouched for.
 func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStoredItemByOwnerAndShapeParams) (CanonicalItem, error) {
 	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndShape,
 		arg.OwnerID,
@@ -892,6 +1206,7 @@ func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStore
 		arg.StatsJson,
 		arg.TagsJson,
 		arg.OriginGame,
+		arg.VouchedBy,
 	)
 	var i CanonicalItem
 	err := row.Scan(
@@ -911,12 +1226,13 @@ func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStore
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1
 `
@@ -946,6 +1262,7 @@ func (q *Queries) GetStoredItemByOwnerAndSubcategory(ctx context.Context, arg Ge
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1028,6 +1345,41 @@ func (q *Queries) ListGameItemMappings(ctx context.Context, gameID string) ([]Ga
 	return items, nil
 }
 
+const listGameServers = `-- name: ListGameServers :many
+SELECT id, name, game_id, secret_hash, created_at, last_used_at, revoked_at FROM game_servers ORDER BY created_at, id
+`
+
+func (q *Queries) ListGameServers(ctx context.Context) ([]GameServer, error) {
+	rows, err := q.db.QueryContext(ctx, listGameServers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GameServer
+	for rows.Next() {
+		var i GameServer
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.GameID,
+			&i.SecretHash,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listImportRulesByGameID = `-- name: ListImportRulesByGameID :many
 SELECT id, game_id, category, allowed, subcategory_allowlist_json, subcategory_denylist_json, max_tier, translation_json FROM import_rules WHERE game_id = ?
 `
@@ -1065,7 +1417,7 @@ func (q *Queries) ListImportRulesByGameID(ctx context.Context, gameID string) ([
 }
 
 const listItemsByOwner = `-- name: ListItemsByOwner :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at
 `
 
 // Excludes Consumed: a claimed-and-given item is permanently gone from the
@@ -1099,6 +1451,7 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1114,7 +1467,7 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 }
 
 const listItemsByOwnerAndVaultState = `-- name: ListItemsByOwnerAndVaultState :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
 `
 
 type ListItemsByOwnerAndVaultStateParams struct {
@@ -1148,6 +1501,7 @@ func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListIte
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1238,6 +1592,56 @@ func (q *Queries) ListOtherGamesShopListings(ctx context.Context, gameID string)
 			&i.Subcategory,
 			&i.SellPrice,
 			&i.BuyPrice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServerGrantsForPlayer = `-- name: ListServerGrantsForPlayer :many
+SELECT g.server_id, s.name AS server_name, s.game_id, g.subject_id, g.subject_name, g.created_at, g.last_used_at
+FROM server_grants g
+JOIN game_servers s ON s.id = g.server_id
+WHERE g.player_id = ? AND g.revoked_at IS NULL AND s.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days')
+ORDER BY g.created_at, g.server_id
+`
+
+type ListServerGrantsForPlayerRow struct {
+	ServerID    string       `json:"server_id"`
+	ServerName  string       `json:"server_name"`
+	GameID      string       `json:"game_id"`
+	SubjectID   string       `json:"subject_id"`
+	SubjectName string       `json:"subject_name"`
+	CreatedAt   time.Time    `json:"created_at"`
+	LastUsedAt  sql.NullTime `json:"last_used_at"`
+}
+
+func (q *Queries) ListServerGrantsForPlayer(ctx context.Context, playerID string) ([]ListServerGrantsForPlayerRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServerGrantsForPlayer, playerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListServerGrantsForPlayerRow
+	for rows.Next() {
+		var i ListServerGrantsForPlayerRow
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.ServerName,
+			&i.GameID,
+			&i.SubjectID,
+			&i.SubjectName,
+			&i.CreatedAt,
+			&i.LastUsedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1361,7 +1765,7 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActi
 }
 
 const listStoredItemsByOwnerAndSubcategory = `-- name: ListStoredItemsByOwnerAndSubcategory :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND origin_game = ? AND vault_state = 'Stored'
 ORDER BY created_at
 `
@@ -1408,6 +1812,7 @@ func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg 
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1425,7 +1830,7 @@ func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg 
 const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = ?1 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 // MarkCanonicalItemLocked strands an item whose session was abandoned: it was
@@ -1455,6 +1860,7 @@ func (q *Queries) MarkCanonicalItemLocked(ctx context.Context, id string) (Canon
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1518,7 +1924,7 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 const reopenLockedSessionItem = `-- name: ReopenLockedSessionItem :one
 UPDATE canonical_items SET vault_state = 'CheckedOut'
 WHERE id = ?1 AND vault_state = 'Locked' AND checked_out_to_session_id = ?2
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type ReopenLockedSessionItemParams struct {
@@ -1550,6 +1956,7 @@ func (q *Queries) ReopenLockedSessionItem(ctx context.Context, arg ReopenLockedS
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1558,7 +1965,7 @@ const resolveLockedItem = `-- name: ResolveLockedItem :one
 UPDATE canonical_items
 SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
 WHERE id = ?2 AND vault_state = 'Locked'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type ResolveLockedItemParams struct {
@@ -1591,6 +1998,7 @@ func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemPa
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1608,6 +2016,96 @@ func (q *Queries) RevokeAdapterTokensForPlayer(ctx context.Context, playerID str
 	return result.RowsAffected()
 }
 
+const revokeGameServer = `-- name: RevokeGameServer :execrows
+UPDATE game_servers SET revoked_at = CURRENT_TIMESTAMP
+WHERE id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeGameServer(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeGameServer, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantForPlayer = `-- name: RevokeServerGrantForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+`
+
+type RevokeServerGrantForPlayerParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) RevokeServerGrantForPlayer(ctx context.Context, arg RevokeServerGrantForPlayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantForPlayer, arg.ServerID, arg.PlayerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantForSubject = `-- name: RevokeServerGrantForSubject :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND subject_id = ? AND revoked_at IS NULL
+`
+
+type RevokeServerGrantForSubjectParams struct {
+	ServerID  string `json:"server_id"`
+	SubjectID string `json:"subject_id"`
+}
+
+func (q *Queries) RevokeServerGrantForSubject(ctx context.Context, arg RevokeServerGrantForSubjectParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantForSubject, arg.ServerID, arg.SubjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantsForPlayer = `-- name: RevokeServerGrantsForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE player_id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeServerGrantsForPlayer(ctx context.Context, playerID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantsForPlayer, playerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantsForServer = `-- name: RevokeServerGrantsForServer :exec
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeServerGrantsForServer(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, revokeServerGrantsForServer, serverID)
+	return err
+}
+
+const rotateGameServerSecret = `-- name: RotateGameServerSecret :execrows
+UPDATE game_servers SET secret_hash = ?1
+WHERE id = ?2 AND revoked_at IS NULL
+`
+
+type RotateGameServerSecretParams struct {
+	SecretHash string `json:"secret_hash"`
+	ID         string `json:"id"`
+}
+
+func (q *Queries) RotateGameServerSecret(ctx context.Context, arg RotateGameServerSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateGameServerSecret, arg.SecretHash, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const touchAdapterToken = `-- name: TouchAdapterToken :exec
 UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
 `
@@ -1617,11 +2115,35 @@ func (q *Queries) TouchAdapterToken(ctx context.Context, tokenHash string) error
 	return err
 }
 
+const touchGameServer = `-- name: TouchGameServer :exec
+UPDATE game_servers SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+func (q *Queries) TouchGameServer(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, touchGameServer, id)
+	return err
+}
+
+const touchServerGrant = `-- name: TouchServerGrant :exec
+UPDATE server_grants SET last_used_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+`
+
+type TouchServerGrantParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) TouchServerGrant(ctx context.Context, arg TouchServerGrantParams) error {
+	_, err := q.db.ExecContext(ctx, touchServerGrant, arg.ServerID, arg.PlayerID)
+	return err
+}
+
 const updateCanonicalItemCheckedOut = `-- name: UpdateCanonicalItemCheckedOut :one
 UPDATE canonical_items
 SET vault_state = 'CheckedOut', checked_out_to_game_id = ?1, checked_out_to_session_id = ?2
 WHERE id = ?3 AND vault_state = 'Stored'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemCheckedOutParams struct {
@@ -1656,6 +2178,7 @@ func (q *Queries) UpdateCanonicalItemCheckedOut(ctx context.Context, arg UpdateC
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1665,7 +2188,7 @@ const updateCanonicalItemLiveState = `-- name: UpdateCanonicalItemLiveState :one
 UPDATE canonical_items
 SET stats_json = ?1, quantity = ?2
 WHERE id = ?3 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemLiveStateParams struct {
@@ -1705,12 +2228,13 @@ func (q *Queries) UpdateCanonicalItemLiveState(ctx context.Context, arg UpdateCa
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const updateCanonicalItemQuantity = `-- name: UpdateCanonicalItemQuantity :one
-UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemQuantityParams struct {
@@ -1738,6 +2262,7 @@ func (q *Queries) UpdateCanonicalItemQuantity(ctx context.Context, arg UpdateCan
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1746,7 +2271,7 @@ const updateCanonicalItemReconciled = `-- name: UpdateCanonicalItemReconciled :o
 UPDATE canonical_items
 SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
 WHERE id = ?2 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemReconciledParams struct {
@@ -1778,6 +2303,7 @@ func (q *Queries) UpdateCanonicalItemReconciled(ctx context.Context, arg UpdateC
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
