@@ -52,6 +52,8 @@ The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudfla
 - Set `BASE_URL` to the **public HTTPS address**, and register `<BASE_URL>/auth/discord/callback` with Discord.
 - The mod talks HTTP/2 to `https://` addresses and HTTP/1.1 to `http://` ones. HTTP/2 is negotiated between the mod and *your proxy*; the proxy can speak plain HTTP/1.1 to the vault. The vault doesn't need to see HTTP/2 at all.
 
+On `main`, newer than `v0.1.2`: browser writes from any address other than `BASE_URL` or `ADMIN_BASE_URL` (or the `Host` the vault receives) are refused with `403`. If your proxy rewrites `Host`, set those two to the addresses you actually use.
+
 Behind a proxy or tunnel on the same machine, two optional settings help. Set them together:
 
 - `PLAYER_PUBLISH=127.0.0.1:8080` (Docker Compose only) keeps the player port off the network, so the proxy is the only way in.
