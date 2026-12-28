@@ -48,6 +48,11 @@ jobs:
           # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server.
           mkdir -p run/productionServer
           echo "eula=true" > run/productionServer/eula.txt
+          # A vault set up, so that the server code starts. Nothing listens there.
+          secret=$(printf 'ab%.0s' $(seq 32))
+          mkdir -p run/productionServer/config/mmocpg
+          echo "{\"vaultUrl\":\"http://localhost:1\",\"secret\":\"$secret\"}" \
+            > run/productionServer/config/mmocpg/server.json
 
           ./gradlew runProductionServer > "$log" 2>&1 &
           gradle=$!
@@ -63,11 +68,15 @@ jobs:
           cat "$log"
 
           failed=0
-          for wanted in 'Done (' 'MMO CPG vault mod loaded on a dedicated server'; do
+          for wanted in 'Done (' 'MMO CPG vault mod loaded on a dedicated server' 'This server offers the vault at'; do
             grep -qF "$wanted" "$log" || { echo "::error::The server log has no \"$wanted\""; failed=1; }
           done
           if grep -E 'Cannot load class|NoClassDefFoundError' "$log"; then
             echo "::error::The mod loaded a class that a dedicated server does not have"
+            failed=1
+          fi
+          if grep -qF "$secret" "$log"; then
+            echo "::error::The server log shows the vault secret"
             failed=1
           fi
           exit $failed

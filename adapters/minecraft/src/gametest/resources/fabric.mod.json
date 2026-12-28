@@ -8,7 +8,8 @@
 		"fabric-gametest": [
 			"dev.nategriff.mmocpg.server.PlayerDataGameTest",
 			"dev.nategriff.mmocpg.server.ImportGameTest",
-			"dev.nategriff.mmocpg.server.GiveGameTest"
+			"dev.nategriff.mmocpg.server.GiveGameTest",
+			"dev.nategriff.mmocpg.server.HandlersGameTest"
 		]
 	}
 }

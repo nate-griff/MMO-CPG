@@ -47,5 +47,7 @@ public class MmoCpgServer implements DedicatedServerModInitializer {
         ServerPlayConnectionEvents.DISCONNECT.register((connection, left) -> handlers.left(connection));
         ServerLifecycleEvents.SERVER_STOPPING.register(stopping -> handlers.stop());
         handlers.start();
+        // CI's server boot check waits for this line too.
+        Log.LOGGER.info("This server offers the vault at {}", config.vaultUrl());
     }
 }
