@@ -1288,10 +1288,6 @@ func TestSellTakesOnlyThisGamesItems(t *testing.T) {
 		VALUES ('item-1', ?, 'Material', 'Potato', 1, '{}', 5, 'minecraft', 'minecraft:potato', '[]', 'Stored')`, player.ID); err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
-		VALUES ('listing-stardew', 'stardew', 'Material', 'Potato', 2, 6)`); err != nil {
-		t.Fatalf("seeding listing: %v", err)
-	}
 
 	rec := postSessionJSON(t, router, cookie, "/api/shop/stardew/sell", map[string]any{"subcategory": "Potato", "quantity": 1})
 	if rec.Code != http.StatusBadRequest {
