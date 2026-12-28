@@ -101,15 +101,11 @@ import java.util.concurrent.locks.ReentrantLock;
  *       file. It is not fsynced, so it does not claim to survive an OS crash
  *       or power loss.</li>
  *   <li><b>Load and prune.</b> On construction, {@link #loadFromDisk}
- *       restores every entry younger than {@link #MAX_ENTRY_AGE} and drops
- *       older ones, so a session the vault has long since abandoned does not
- *       sit in the file forever. See that constant for what the prune
- *       assumes, and for the known gaps that assumption leaves: a
- *       failed-reconcile entry can be pruned while its session is still
- *       {@code Active} (issue #116). The vault then refuses a new claim,
- *       because the next process has a different claim id. Claiming counts as
- *       a heartbeat (issue #119), so a claim that handed anything out is
- *       reclaimed on the vault's short heartbeat timeout, not after an hour.</li>
+ *       restores every failed-reconcile entry, however old, and every
+ *       claim-in-flight marker younger than {@link #MAX_ENTRY_AGE}. A failed
+ *       reconcile's session is kept alive for its retry, so dropping the entry
+ *       by age would strand it (issue #116). An in-flight session is not kept
+ *       alive, so the vault settles it itself.</li>
  *   <li><b>Failure handling.</b> A missing file (the ordinary case) or an
  *       empty one loads as nothing, silently. Every other failure degrades
  *       rather than stopping the mod from working, and is logged at {@code
@@ -171,82 +167,17 @@ public final class PendingReconcileTracker {
     private static final String PROCESS_CLAIM_ID = UUID.randomUUID().toString();
 
     /**
-     * How old a disk-persisted entry can be before {@link #loadFromDisk}
-     * drops it instead of restoring it. Chosen comfortably longer than the
-     * vault's own abandon-sweep window — {@code SweepAbandonedSessions} runs
-     * every 60 seconds and flips a session to {@code Abandoned}/{@code
-     * Locked} once it has been stale for 5 minutes (see {@code
-     * cmd/vault/main.go}'s {@code StartAbandonSweeper} call and {@code
-     * CheckoutSessionKeeper}'s own {@code HEARTBEAT_INTERVAL_SECONDS}
-     * javadoc, which documents that same "60s against a 5 minute abandon
-     * threshold" relationship) — so by 30 minutes any session this tracker
-     * still has a {@link #claimInFlight} entry for has certainly already
-     * been swept server-side one way or another, now that {@code
-     * CheckoutSessionKeeper.heartbeatTick} does not heartbeat a session
-     * with a claim in flight (see that method's own javadoc) rather than
-     * pinning it {@code Active} indefinitely. (A session that never heartbeated is one whose claim
-     * failed before any {@code /give}, so the vault returning its items to
-     * {@code Stored} after an hour is correct — issue #119.) Not tied
-     * precisely to that 5-minute figure on purpose: a wide margin costs nothing (a stale file entry is harmless clutter, not
-     * a correctness problem) and avoids ever pruning something a slow but
-     * still-legitimate retry needs.
+     * How old a persisted claim-in-flight marker can be before {@link
+     * #loadFromDisk} drops it. Comfortably longer than the vault's own
+     * abandon sweep (every 60 seconds, after 5 minutes without a heartbeat),
+     * and {@code CheckoutSessionKeeper} does not heartbeat a session with a
+     * claim in flight, so by 30 minutes the vault has settled it. {@link
+     * #pending} entries are never pruned by age (issue #116).
      *
-     * <p><b>That reasoning does <em>not</em> extend to a {@link #pending}
-     * (recordFailure) entry, and this threshold's application to that map
-     * is a known, tracked gap (issue #116), not a second safe case.</b>
-     * {@code heartbeatTick} deliberately keeps heartbeating <em>that</em>
-     * session for as long as the player might still come back and press
-     * "Retry closing session" (issue #60) — so a session this tracker still
-     * has a {@code pending} entry for is <em>not</em> guaranteed swept
-     * server-side by 30 minutes, only by however much longer the player
-     * leaves it un-retried, which can easily exceed this threshold. If a
-     * player leaves a failed reconcile un-retried for 30+ minutes and then
-     * relaunches, this same prune drops the {@code pending} entry while the
-     * session is still genuinely {@code Active} server-side with the player
-     * already holding the confirmed items — and unlike an ordinary claim,
-     * {@code CheckoutTab.retryReconcile} has no way to re-derive a pruned
-     * entry (it reads {@link #pendingClaimedStates} as its only source),
-     * so a rebuild's {@code addClaimButton} is left with neither a pending
-     * entry nor an in-flight marker to justify anything but a fresh,
-     * enabled Claim button — the same class of duplication {@link
-     * #claimInFlight}'s own case above closes, via a longer, ordinary-play
-     * window instead of a crash-timing race. This one-size-fits-both
-     * threshold was kept anyway for this pass rather than given its own,
-     * longer (or absent) value for {@code pending} specifically, because
-     * that split is a design choice for its own task, not a one-line
-     * follow-on to the {@code claimInFlight} fix above — see issue #116 for
-     * the options considered. The javadoc here previously overclaimed that
-     * both maps' entries were equally covered by the 30-minute reasoning,
-     * which was only true by accident while {@link #isClaimInFlight} was
-     * itself dead code (see this class's own commit history around issue
-     * #88's fix landing broken) — that overclaim is corrected here, not
-     * the underlying gap it was hiding.
-     *
-     * <p><b>Declared, and initialised, ahead of {@link #INSTANCE} for a
-     * reason that is not merely stylistic:</b> static initialisers run in
-     * textual order (JLS 12.4.2), and {@link #INSTANCE}'s own initialiser
-     * calls this class's constructor, which calls {@link #loadFromDisk},
-     * which reads {@link #MAX_ENTRY_AGE}. Before this field moved here (it
-     * used to sit well below {@code INSTANCE} in an "on-disk shape"
-     * grouping), {@code INSTANCE}'s construction ran to completion while
-     * this field's own initialiser had not yet executed, so {@link
-     * #loadFromDisk} read a {@code null} {@code Duration} and NPE'd on
-     * {@code MAX_ENTRY_AGE.toMillis()} — silently, since {@link
-     * #loadFromDisk}'s catch-all swallowed it — which meant {@link
-     * #INSTANCE} could never actually load anything a previous process had
-     * written, making issue #88's entire disk-persistence fix inert in a
-     * real, launched game despite passing every existing disk-backed test
-     * (every one of which constructs {@code new PendingReconcileTracker(tempDir)}
-     * directly, entirely after class initialisation has already finished,
-     * so none of them could ever have caught this). Moving this field (and
-     * {@link #STORAGE_FILE_NAME} alongside it, to keep the pair together)
-     * above {@link #INSTANCE} is the fix: by the time {@code INSTANCE}'s own
-     * initialiser runs, this field is already populated, so {@link
-     * #loadFromDisk} sees the real 30-minute value instead of {@code null}.
-     * A lazy-holder indirection for {@link #INSTANCE} was considered and
-     * rejected as a larger diff for the same fix — the actual bug is
-     * exactly this ordering, so fixing the ordering directly is the
-     * smaller, clearer change.
+     * <p><b>Declared above {@link #INSTANCE} on purpose.</b> That field's
+     * initialiser loads the file, which reads this constant; static
+     * initialisers run in textual order, and the other way round every load
+     * failed on a {@code null} here.
      */
     static final Duration MAX_ENTRY_AGE = Duration.ofMinutes(30);
 
@@ -364,7 +295,7 @@ public final class PendingReconcileTracker {
         Map<String, String> claimIds = new LinkedHashMap<>();
     }
 
-    /** One {@link #pending} entry: {@link #recordFailure}'s exact list, plus when it was recorded (for {@link #MAX_ENTRY_AGE} pruning). */
+    /** One {@link #pending} entry: {@link #recordFailure}'s exact list, plus when it was recorded. */
     private static final class PendingEntry {
         long timestampMillis;
         List<VaultApiClient.LiveItemState> claimedStates;
@@ -455,8 +386,8 @@ public final class PendingReconcileTracker {
 
     /**
      * Loads whatever {@link #persistToDisk} last wrote for {@link
-     * #storageFile}, pruning any entry older than {@link #MAX_ENTRY_AGE}
-     * rather than restoring it. Called once, from both constructors, before
+     * #storageFile}, pruning claim-in-flight markers older than {@link
+     * #MAX_ENTRY_AGE} rather than restoring them. Called once, from both constructors, before
      * either returns — so by the time {@code new PendingReconcileTracker(...)}
      * hands back an instance, that instance already reflects whatever the
      * previous process (or, for a test, a previously-constructed instance
@@ -491,10 +422,11 @@ public final class PendingReconcileTracker {
                     if (entry == null || entry.claimedStates == null) {
                         continue;
                     }
-                    if (now - entry.timestampMillis <= maxAgeMillis) {
-                        pending.put(e.getKey(), entry.claimedStates);
-                        pendingTimestamps.put(e.getKey(), entry.timestampMillis);
-                    }
+                    // Never pruned by age: the session is kept alive for
+                    // the retry, so the entry is as good a week later
+                    // (issue #116).
+                    pending.put(e.getKey(), entry.claimedStates);
+                    pendingTimestamps.put(e.getKey(), entry.timestampMillis);
                 }
             }
             if (state.claimInFlight != null) {

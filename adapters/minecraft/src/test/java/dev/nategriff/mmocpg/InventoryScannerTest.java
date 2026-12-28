@@ -1,6 +1,8 @@
 package dev.nategriff.mmocpg;
 
 import net.minecraft.SharedConstants;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.component.DataComponentInitializers;
@@ -25,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -485,5 +488,49 @@ class InventoryScannerTest {
             "minecraft:diamond_sword", 1, 99L, 1561L, java.util.List.of(sharp, unbreaking))));
         org.junit.jupiter.api.Assertions.assertFalse(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
             "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(sharp))));
+    }
+
+    // -- stacks the vault would not give back as they are ---------------------
+
+    @Test
+    void aPlainDamagedOrRepairedStackLosesNothing() {
+        ItemStack sword = new ItemStack(Items.IRON_SWORD, 1);
+        assertNull(InventoryScanner.dataNotKept(sword));
+
+        sword.set(DataComponents.DAMAGE, 12);
+        sword.set(DataComponents.REPAIR_COST, 3);
+
+        assertNull(InventoryScanner.dataNotKept(sword));
+    }
+
+    @Test
+    void aRenamedStackIsReportedAsCarryingData() {
+        ItemStack sword = new ItemStack(Items.IRON_SWORD, 1);
+        sword.set(DataComponents.CUSTOM_NAME, Component.literal("Sting"));
+
+        assertEquals("custom name", InventoryScanner.dataNotKept(sword));
+    }
+
+    // -- late read-backs ------------------------------------------------------
+
+    @Test
+    void anEmptiedSlotIsTakenAtItsWordForTheQuickAttemptsOnly() {
+        // The item was moved, so the player still holds as many as before.
+        var predicate = InventoryScanner.lateNeedsFewer(InventoryScanner.expectEmptySlot(), () -> 5, 0);
+
+        for (int attempt = 1; attempt <= InventoryScanner.QUICK_CONFIRM_ATTEMPTS; attempt++) {
+            assertTrue(predicate.test(ItemStack.EMPTY), "attempt " + attempt);
+        }
+        assertFalse(predicate.test(ItemStack.EMPTY), "a late attempt also needs the player to hold fewer");
+    }
+
+    @Test
+    void aLateRemovalStillConfirmsOnceThePlayerHoldsFewer() {
+        var predicate = InventoryScanner.lateNeedsFewer(InventoryScanner.expectEmptySlot(), () -> 0, 0);
+
+        for (int attempt = 1; attempt <= InventoryScanner.QUICK_CONFIRM_ATTEMPTS; attempt++) {
+            assertFalse(predicate.test(new ItemStack(Items.COAL, 5)));
+        }
+        assertTrue(predicate.test(ItemStack.EMPTY));
     }
 }

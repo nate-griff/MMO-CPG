@@ -116,7 +116,9 @@ class ImportTabTest {
         // ImportTab lineage in production, but a test suite constructing a
         // fresh instance per method would otherwise see one test's in-flight
         // run or button leak into the next.
+        CheckoutTab.resetSharedStateForTests();
         ImportTab.resetSharedStateForTests();
+        ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();
@@ -420,6 +422,20 @@ class ImportTabTest {
         assertTrue(tab.isSelected(0));
         assertTrue(tab.isSelected(4));
         assertTrue(tab.isSelected(9));
+    }
+
+    @Test
+    void aStackCarryingDataIsNeverSelected() {
+        InventoryScanner.ScannedStack named = new InventoryScanner.ScannedStack(
+            4, stack(4, SWORD, 1).item(), "custom name");
+
+        tab.layout(List.of(stack(0, COAL, 64), named), 10);
+        assertFalse(tab.isSelected(4));
+
+        tab.setAllSelected(true);
+        assertFalse(tab.isSelected(4));
+        assertEquals(1, tab.selectedCount());
+        assertTrue(ImportTab.rowLabel(named).endsWith("(kept: custom name would be lost)"), ImportTab.rowLabel(named));
     }
 
     @Test

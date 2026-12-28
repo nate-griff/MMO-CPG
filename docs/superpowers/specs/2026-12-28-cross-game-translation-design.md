@@ -42,7 +42,7 @@ The vault owns one list of item types (category, subcategory, material, base tie
 
 - A price list per game, keyed by shared item type.
 - Across all games, the lowest buy price of a type must be higher than its highest sell price. Otherwise a player can buy in one game and sell in another without end. The admin save should reject a price that breaks this.
-- Buying, crafting or trading inside a game must not turn bought goods into a higher sale. The seeded Minecraft prices currently allow this (buy paper and gunpowder, sell firework rockets).
+- Buying, crafting or trading inside a game must not turn bought goods into a higher sale. Among the seeded Minecraft prices, the rocket recipe loop is closed, but trading bought goods to villagers for emeralds may still pay.
 
 ### Item-to-item, later
 

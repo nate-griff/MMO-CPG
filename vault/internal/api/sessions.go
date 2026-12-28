@@ -429,6 +429,10 @@ type liveItemState struct {
 	ItemID     string   `json:"itemId"`
 	Durability *float64 `json:"durability,omitempty"`
 	Quantity   *int64   `json:"quantity,omitempty"`
+	// Unconfirmed, on reconcile, says the adapter sent this item into the game
+	// and could not tell whether it arrived. The item is Locked for an
+	// administrator to settle, whatever Quantity says.
+	Unconfirmed bool `json:"unconfirmed,omitempty"`
 }
 
 // errItemNotInSession and errDuplicateSessionItem are client errors (400).
@@ -493,6 +497,19 @@ func validateSessionItemStates(session db.CheckoutSession, states []liveItemStat
 		seen[state.ItemID] = struct{}{}
 	}
 	return nil
+}
+
+// confirmedStates leaves out the items the adapter could not account for, so
+// that nothing it reports about them changes what an administrator later
+// returns or discards.
+func confirmedStates(states []liveItemState) []liveItemState {
+	confirmed := make([]liveItemState, 0, len(states))
+	for _, state := range states {
+		if !state.Unconfirmed {
+			confirmed = append(confirmed, state)
+		}
+	}
+	return confirmed
 }
 
 // applyLiveState writes the reported per-item state onto the canonical rows.
@@ -743,7 +760,9 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to commit claim", http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	// The body is what tells the mod that this vault really locked the
+	// session. A vault without this route answers 200 with its web page.
+	writeJSON(w, map[string]bool{"claimed": true})
 }
 
 // Reconcile closes a session on clean logout: it applies the final reported
@@ -784,6 +803,9 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // Abandoned session, by contrast, is genuinely irrecoverable (Task 10's sweep
 // already returned its items), so it gets its own distinct 409 rather than
 // either the 200 or the ambiguous 404.
+//
+// An item reported as unconfirmed is Locked instead: the adapter sent it into
+// the game and never saw it arrive, so returning it could duplicate it.
 //
 // A session claimed through Claim can only be reconciled by the client that
 // claimed it (matching claimId): anyone else's "return everything" would put
@@ -861,7 +883,7 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
 	}
-	if err := applyLiveState(ctx, txQueries, states); err != nil {
+	if err := applyLiveState(ctx, txQueries, confirmedStates(states)); err != nil {
 		writeSessionStateError(w, err, "failed to apply item state")
 		return
 	}
@@ -875,6 +897,9 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		vaultState := "Stored"
 		if state.Quantity != nil && *state.Quantity <= 0 {
 			vaultState = "Consumed"
+		}
+		if state.Unconfirmed {
+			vaultState = "Locked"
 		}
 		if _, err := txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
 			ID: state.ItemID, VaultState: vaultState,

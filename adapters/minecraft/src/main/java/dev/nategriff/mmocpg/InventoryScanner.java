@@ -1,7 +1,10 @@
 package dev.nategriff.mmocpg;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -15,11 +18,13 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -58,7 +63,11 @@ public class InventoryScanner {
      * request body sent to the vault, and a local slot index has no
      * business going over the network.
      */
-    public record ScannedStack(int slotIndex, VaultApiClient.ImportItem item) {}
+    public record ScannedStack(int slotIndex, VaultApiClient.ImportItem item, String dataNotKept) {
+        public ScannedStack(int slotIndex, VaultApiClient.ImportItem item) {
+            this(slotIndex, item, null);
+        }
+    }
 
     public static List<ScannedStack> scanForImport(LocalPlayer player) {
         List<ScannedStack> results = new ArrayList<>();
@@ -68,7 +77,7 @@ public class InventoryScanner {
             if (stack.isEmpty()) {
                 continue;
             }
-            results.add(new ScannedStack(i, toImportItem(stack)));
+            results.add(new ScannedStack(i, toImportItem(stack), dataNotKept(stack)));
         }
         return results;
     }
@@ -86,7 +95,34 @@ public class InventoryScanner {
      */
     public static boolean slotStillHolds(LocalPlayer player, int slotIndex, VaultApiClient.ImportItem scanned) {
         ItemStack stack = player.getInventory().getItem(slotIndex);
-        return !stack.isEmpty() && sameStack(scanned, toImportItem(stack));
+        // The data check also covers a stack renamed or filled since the scan.
+        return !stack.isEmpty() && dataNotKept(stack) == null && sameStack(scanned, toImportItem(stack));
+    }
+
+    /**
+     * What a stack carries that the vault does not store, such as a custom name,
+     * armor trim or contents, or {@code null} if it would come back as it is. The
+     * mod never removes such a stack. Only damage and vanilla enchantments are
+     * stored; the anvil's repair cost is dropped on purpose, since losing it
+     * only helps the player.
+     */
+    static String dataNotKept(ItemStack stack) {
+        for (var entry : stack.getComponentsPatch().entrySet()) {
+            DataComponentType<?> type = entry.getKey();
+            if (type != DataComponents.DAMAGE && type != DataComponents.ENCHANTMENTS
+                && type != DataComponents.REPAIR_COST) {
+                return String.valueOf(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type))
+                    .replace("minecraft:", "").replace('_', ' ');
+            }
+        }
+        for (var entry : EnchantmentHelper.getEnchantmentsForCrafting(stack).entrySet()) {
+            // An enchantment is stored by its path alone, and comes back as vanilla.
+            if (!entry.getKey().unwrapKey().map(key -> "minecraft".equals(key.identifier().getNamespace()))
+                .orElse(false)) {
+                return "modded enchantment";
+            }
+        }
+        return null;
     }
 
     /** Equality of two scans of a stack, ignoring the order of its enchantments. */
@@ -158,8 +194,8 @@ public class InventoryScanner {
     /**
      * How long to wait before the first read-back check, and the base of the
      * doubling backoff {@link #confirmSlotState} applies between subsequent
-     * attempts (250ms, then 500ms, then 1000ms for the default {@link
-     * #CONFIRM_MAX_ATTEMPTS} of 3) -- long enough that an ordinary command
+     * attempts (250ms, then 500ms, doubling to 8000ms for the default {@link
+     * #CONFIRM_MAX_ATTEMPTS} of 6) -- long enough that an ordinary command
      * round trip has almost always already landed by the first check, short
      * enough that a genuine removal is confirmed well within a second even
      * when it is not.
@@ -168,13 +204,20 @@ public class InventoryScanner {
 
     /**
      * How many times the read-back is retried before giving up and reporting
-     * "not confirmed". Covers ordinary network/tick jitter (the server was a
-     * frame or two late applying and syncing the change) without turning a
+     * "not confirmed": about 16 seconds in all, so that a lagging server is not
+     * mistaken for one that ignored the command. Covers that without turning a
      * genuine failure -- the command never ran at all, e.g. EssentialsX
      * shadowing {@code /item} per {@code VaultConfig}'s
      * {@code useNamespacedCommands} history -- into an unbounded wait.
      */
-    static final int CONFIRM_MAX_ATTEMPTS = 3;
+    public static final int CONFIRM_MAX_ATTEMPTS = 6;
+
+    /**
+     * The attempts an emptied slot is taken on its own word. Later ones also
+     * need the player to hold fewer of the item, because with that much time a
+     * stack can simply have been moved while the command never ran.
+     */
+    static final int QUICK_CONFIRM_ATTEMPTS = 3;
 
     /**
      * The delay-scheduling capability {@link #confirmSlotState} needs,
@@ -410,9 +453,50 @@ public class InventoryScanner {
         Executor renderThreadExecutor,
         Consumer<Boolean> onResult
     ) {
+        ItemStack before = player.getInventory().getItem(slotIndex).copy();
+        long heldAtMost = countHeld(player, before) - before.getCount();
         removeImportedStack(player, slotIndex, useNamespacedCommands);
-        confirmSlotState(() -> player.getInventory().getItem(slotIndex), expectEmptySlot(),
-            delayScheduler, renderThreadExecutor, onResult);
+        confirmSlotState(() -> player.getInventory().getItem(slotIndex),
+            lateNeedsFewer(expectEmptySlot(), () -> countHeld(player, before), heldAtMost),
+            delayScheduler, renderThreadExecutor,
+            confirmed -> onResult.accept(confirmed && stillTheLivingPlayer(player)));
+    }
+
+    /**
+     * A death empties the inventory too, and drops it on the ground, so nothing
+     * read from a dead or replaced player counts as removed by the command.
+     */
+    private static boolean stillTheLivingPlayer(LocalPlayer player) {
+        return Minecraft.getInstance().player == player && player.isAlive();
+    }
+
+    /** How many of exactly this item the player holds, the cursor included. */
+    private static long countHeld(LocalPlayer player, ItemStack like) {
+        Inventory inventory = player.getInventory();
+        long held = 0;
+        for (int i = 0; i < inventory.getContainerSize(); i++) {
+            ItemStack stack = inventory.getItem(i);
+            if (ItemStack.isSameItemSameComponents(stack, like)) {
+                held += stack.getCount();
+            }
+        }
+        ItemStack carried = player.containerMenu.getCarried();
+        if (ItemStack.isSameItemSameComponents(carried, like)) {
+            held += carried.getCount();
+        }
+        return held;
+    }
+
+    /** See {@link #QUICK_CONFIRM_ATTEMPTS}. The result counts attempts, so use it once. */
+    static Predicate<ItemStack> lateNeedsFewer(
+        Predicate<ItemStack> slotMatches, LongSupplier heldNow, long heldAtMost
+    ) {
+        AtomicInteger attempts = new AtomicInteger();
+        return stack -> {
+            int attempt = attempts.incrementAndGet();
+            return slotMatches.test(stack)
+                && (attempt <= QUICK_CONFIRM_ATTEMPTS || heldNow.getAsLong() <= heldAtMost);
+        };
     }
 
     /**
@@ -549,10 +633,14 @@ public class InventoryScanner {
         Executor renderThreadExecutor,
         Consumer<Boolean> onResult
     ) {
+        ItemStack before = player.getInventory().getItem(slotIndex).copy();
+        long heldAtMost = countHeld(player, before) - (before.getCount() - remainingQuantity);
         reduceImportedStack(player, slotIndex, item, remainingQuantity, useNamespacedCommands);
         confirmSlotState(() -> player.getInventory().getItem(slotIndex),
-            expectReducedTo(item.nativeItemId(), remainingQuantity),
-            delayScheduler, renderThreadExecutor, onResult);
+            lateNeedsFewer(expectReducedTo(item.nativeItemId(), remainingQuantity),
+                () -> countHeld(player, before), heldAtMost),
+            delayScheduler, renderThreadExecutor,
+            confirmed -> onResult.accept(confirmed && stillTheLivingPlayer(player)));
     }
 
     /**

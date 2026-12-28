@@ -206,7 +206,9 @@ import java.util.function.Supplier;
  * a fresh Import. Items deliberately skipped (an id this game cannot honour) are
  * left out of the reported list on purpose: {@code Reconcile} returns every session
  * item it was <em>not</em> told about to {@code Stored}, which is exactly right for
- * something that never reached the player.
+ * something that never reached the player. An item whose {@code give} was sent but
+ * never seen to arrive is different: it is reported {@code unconfirmed}, and the
+ * vault Locks it for an administrator to settle.
  *
  * <h2>The permission gate {@link #claim} checks before sending anything (issue #59)</h2>
  *
@@ -586,13 +588,24 @@ public class CheckoutTab implements VaultTab {
      */
     private boolean claimRunInFlight;
 
+    /** The same fact for every instance, for {@link InventoryBusy}. */
+    private static boolean claimRunningInAnyTab;
+
+    static boolean anyClaimRunning() {
+        return claimRunningInAnyTab;
+    }
+
+    static void resetSharedStateForTests() {
+        claimRunningInAnyTab = false;
+    }
+
     /**
      * How long to wait before the first read-back check {@link
      * #confirmClaim} makes, and the base of the doubling backoff it applies
      * between subsequent attempts — mirrors {@code
      * InventoryScanner.CONFIRM_INITIAL_DELAY_MS}/{@code CONFIRM_MAX_ATTEMPTS}
-     * exactly (250ms, then 500ms, then 1000ms across {@link
-     * #CONFIRM_MAX_ATTEMPTS} of 3 attempts), just declared separately here:
+     * exactly (250ms, doubling to 8000ms across {@link
+     * #CONFIRM_MAX_ATTEMPTS} of 6 attempts), just declared separately here:
      * {@code InventoryScanner}'s constants are package-private to {@code
      * dev.nategriff.mmocpg}, and this class lives in {@code
      * dev.nategriff.mmocpg.gui} — see this class's own javadoc for why the
@@ -602,7 +615,7 @@ public class CheckoutTab implements VaultTab {
     private static final long CONFIRM_INITIAL_DELAY_MS = 250;
 
     /** See {@link #CONFIRM_INITIAL_DELAY_MS}'s javadoc. */
-    private static final int CONFIRM_MAX_ATTEMPTS = 3;
+    private static final int CONFIRM_MAX_ATTEMPTS = InventoryScanner.CONFIRM_MAX_ATTEMPTS;
 
     private final Executor fetchExecutor;
     private final Executor renderThreadExecutor;
@@ -1802,17 +1815,28 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * The dispatches that are certain to fit, allocated in order. {@code /give}
-     * drops whatever does not fit on the ground, where the player can pick it up
-     * although the vault gets the row back. So a row is sent only if all of it
-     * fits, and free slots and part-filled stacks are used up row by row. Rows
-     * that share a spec stack with each other.
+     * drops whatever does not fit on the ground, where the read-back cannot see
+     * it and the vault would have to Lock the row. So a row is sent only if all
+     * of it fits, and free slots and part-filled stacks are used up row by row.
+     * Rows that share a spec stack with each other. The one exception is a row
+     * too big for even an empty inventory, which is split.
      */
     static List<GiveDispatch> thatFit(List<GiveDispatch> dispatches, ClaimDispatcher inventory) {
         int freeSlots = inventory.emptySlots();
         Map<ItemSpec, Long> stackRoom = new HashMap<>();
         List<GiveDispatch> fitting = new ArrayList<>();
-        for (GiveDispatch dispatch : dispatches) {
-            long room = stackRoom.computeIfAbsent(dispatch.spec(), spec -> inventory.mergeRoom(dispatch));
+        for (GiveDispatch row : dispatches) {
+            long room = stackRoom.computeIfAbsent(row.spec(), spec -> inventory.mergeRoom(row));
+            GiveDispatch dispatch = row;
+            // A row bigger than an empty inventory could never be claimed whole,
+            // so it alone is split: give what fits and leave the rest stored.
+            if (row.count() > (long) Inventory.INVENTORY_SIZE * row.maxStackSize()) {
+                long part = Math.min(row.count(), room + (long) freeSlots * row.maxStackSize());
+                if (part <= 0) {
+                    continue;
+                }
+                dispatch = row.giving(part);
+            }
             long overflow = Math.max(0, dispatch.count() - room);
             long slotsNeeded = (overflow + dispatch.maxStackSize() - 1) / dispatch.maxStackSize();
             if (slotsNeeded > freeSlots) {
@@ -1879,8 +1903,23 @@ public class CheckoutTab implements VaultTab {
      * world."
      */
     record GiveDispatch(
-        VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count, int maxStackSize
-    ) {}
+        VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count, int maxStackSize,
+        long remainder
+    ) {
+        GiveDispatch(
+            VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count, int maxStackSize
+        ) {
+            this(sessionItem, command, spec, count, maxStackSize, 0L);
+        }
+
+        /** The same give for only {@code part} of the row; the rest is its {@code remainder}. */
+        GiveDispatch giving(long part) {
+            // The count is the command's last argument.
+            String shortened = command.substring(0, command.lastIndexOf(' ') + 1) + part;
+            return new GiveDispatch(
+                sessionItem, shortened, spec, part, maxStackSize, remainder + count - part);
+        }
+    }
 
     /**
      * A claimed item's full, physical specification — native id plus the
@@ -1925,8 +1964,8 @@ public class CheckoutTab implements VaultTab {
      *
      * <p>{@link #productionClaimDispatcher} is the one production
      * implementation: it snapshots the inventory, sends every {@code
-     * dispatches} command, saves the world, and schedules {@link
-     * #confirmClaim}. A test's fake can instead record what it was asked to
+     * dispatches} command, schedules {@link #confirmClaim}, and saves
+     * the world once that reports. A test's fake can instead record what it was asked to
      * send and answer {@code onConfirmedDeltas} synchronously (the ordinary
      * case) or hold it open (the race case) — see {@code
      * CheckoutTabTest}'s {@code HoldingClaimDispatcher}.
@@ -2044,10 +2083,9 @@ public class CheckoutTab implements VaultTab {
      * then walks that spec's dispatches in the order they were sent and
      * greedily allocates the confirmed delta to them one at a time (a row is
      * confirmed only if the <em>remaining</em> delta at its turn covers its
-     * own {@link #giveCount} in full — never a fraction of a row, matching
-     * {@code claimedStates}' existing all-or-nothing-per-row shape, which
-     * has always reported {@code quantity: 0} — fully consumed — never a
-     * partial remainder). Two rows that share a native id but differ in
+     * own count in full, never a fraction of it). A confirmed row reports
+     * {@code quantity: 0}, or what was left unsent if the row was split; any
+     * other row that was sent reports {@code unconfirmed}. Two rows that share a native id but differ in
      * durability or enchantments resolve to two <em>different</em> {@link
      * ItemSpec}s and are never pooled together — each is confirmed strictly
      * against its own spec's own delta, so a full inventory dropping one
@@ -2090,6 +2128,11 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            statusMessage = InventoryBusy.waitMessage(busy);
+            return;
+        }
         List<GiveDispatch> resolved = new ArrayList<>();
         int skipped = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
@@ -2111,6 +2154,7 @@ public class CheckoutTab implements VaultTab {
 
         // Marked before the dispatcher runs, so before any give can be sent.
         claimRunInFlight = true;
+        claimRunningInAnyTab = true;
         PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
         button.active = false;
         button.setMessage(Component.literal("Claiming..."));
@@ -2246,6 +2290,7 @@ public class CheckoutTab implements VaultTab {
     /** Releases the in-flight guards of a claim that sent no {@code give}. */
     private void abortClaim(String sessionId, Button button, boolean sessionClosed, String message) {
         claimRunInFlight = false;
+        claimRunningInAnyTab = false;
         PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
         button.active = !sessionClosed;
         button.setMessage(Component.literal(sessionClosed ? "Session closed" : "Claim"));
@@ -2266,8 +2311,8 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * The one production {@link ClaimDispatcher}: sends every dispatch's
-     * command through the live {@code player}, saves the world, and schedules
-     * {@link #confirmClaim}. Built fresh per {@link #claim} call (closes over
+     * command through the live {@code player}, schedules {@link #confirmClaim},
+     * and saves the world once that reports. Built fresh per {@link #claim} call (closes over
      * {@code player}) rather than held as a field, the same "no state to
      * leak between calls" reasoning a plain lambda already gets elsewhere in
      * this class.
@@ -2304,12 +2349,17 @@ public class CheckoutTab implements VaultTab {
                 // confirmation wait rather than immediately before closeSession —
                 // harmless, since nothing between here and closeSession touches
                 // disk.
-                if (!dispatches.isEmpty()) {
-                    requestWorldSave();
-                }
                 Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
+                // The save waits for the read-back: straight after the sends it
+                // could run before the server had applied them, and save a
+                // world without the items.
                 confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
-                    confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+                    confirmScheduler, renderThreadExecutor, deltas -> {
+                        if (!dispatches.isEmpty()) {
+                            requestWorldSave();
+                        }
+                        onConfirmedDeltas.accept(deltas);
+                    });
             }
         };
     }
@@ -2384,11 +2434,16 @@ public class CheckoutTab implements VaultTab {
         for (GiveDispatch dispatch : dispatches) {
             long remainingForSpec = remaining.getOrDefault(dispatch.spec(), 0L);
             if (remainingForSpec < dispatch.count()) {
-                // Not confirmed -- left out of claimedStates entirely, so the
-                // vault's Reconcile handler returns this row to Stored rather
-                // than marking it Consumed. remainingForSpec is left as-is: a
+                // Sent but never seen: the server may still apply it, or the
+                // player died or left before it could be read. Returning the row
+                // to Stored could duplicate it, so it is reported unconfirmed
+                // and the vault Locks it. remainingForSpec is left as-is: a
                 // later dispatch in the same spec with a smaller count may
                 // still fit even though this one didn't.
+                VaultApiClient.SessionItem unseen = dispatch.sessionItem();
+                if (unseen.item() != null && unseen.item().id() != null) {
+                    claimedStates.add(VaultApiClient.LiveItemState.unconfirmedItem(unseen.item().id()));
+                }
                 continue;
             }
             remaining.put(dispatch.spec(), remainingForSpec - dispatch.count());
@@ -2400,7 +2455,8 @@ public class CheckoutTab implements VaultTab {
             // handler always writes an id.
             VaultApiClient.SessionItem sessionItem = dispatch.sessionItem();
             if (sessionItem.item() != null && sessionItem.item().id() != null) {
-                claimedStates.add(new VaultApiClient.LiveItemState(sessionItem.item().id(), null, 0L));
+                claimedStates.add(new VaultApiClient.LiveItemState(
+                    sessionItem.item().id(), null, dispatch.remainder()));
             }
         }
 
@@ -2419,8 +2475,12 @@ public class CheckoutTab implements VaultTab {
             // gap that changed mid-command are the two live examples, and the
             // player deserves to know this is not the same as "unknown item."
             status.append(' ').append(notConfirmed)
-                .append(" sent but could not be confirmed in your inventory (full inventory, or a permission "
-                    + "change?) and were not marked as claimed — check the ground near you.");
+                .append(" sent but could not be confirmed in your inventory, so they are Locked in the vault. "
+                    + "Check your inventory and the ground, then ask the vault admin to return or discard them.");
+        }
+        boolean split = dispatches.stream().anyMatch(dispatch -> dispatch.remainder() > 0);
+        if (split) {
+            status.append(" A stack too big to carry was split; the rest stayed in the vault.");
         }
         if (noRoom > 0) {
             status.append(' ').append(noRoom)
@@ -2480,6 +2540,7 @@ public class CheckoutTab implements VaultTab {
         // sent, the confirmation settled, closeSession attempted — has
         // genuinely finished. See claimRunInFlight's own javadoc.
         claimRunInFlight = false;
+        claimRunningInAnyTab = false;
         // Issue #83 close/reopen follow-up: the cross-instance counterpart,
         // cleared unconditionally at the same point and for the same reason.
         // Runs after the recordFailure/clear pair above, not before, so a

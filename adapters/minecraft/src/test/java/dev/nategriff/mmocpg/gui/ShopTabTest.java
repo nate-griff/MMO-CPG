@@ -81,6 +81,8 @@ class ShopTabTest {
         // by design — would leave "sell:Coal" permanently in-flight for every
         // later test in this class, since JUnit gives each test method its own
         // ShopTabTest instance but not its own JVM-wide statics.
+        CheckoutTab.resetSharedStateForTests();
+        ImportTab.resetSharedStateForTests();
         ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
@@ -1349,6 +1351,19 @@ class ShopTabTest {
         assertEquals(2, result.get().soldCount());
         assertEquals(0, result.get().lostCount());
         assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) the shop does not buy"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventoryLeavesAStackCarryingData() {
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        InventoryScanner.ScannedStack named = new InventoryScanner.ScannedStack(
+            0, stack(0, COAL_ITEM, 5).item(), "custom name");
+
+        tab.sellListedFromInventory(client, List.of(named), removed, inventorySellButton(), r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) with a name"), tab.inventorySellStatus());
     }
 
     @Test

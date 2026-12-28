@@ -126,7 +126,7 @@ func NewAdminRouter(deps Dependencies) http.Handler {
 	// vault/web) so the admin bundle is never reachable from the
 	// player-facing router and vice versa.
 	if deps.AdminStaticHandler != nil {
-		r.NotFound(deps.AdminStaticHandler.ServeHTTP)
+		r.NotFound(spaFallback(deps.AdminStaticHandler))
 	}
 
 	return deps.Sessions.LoadAndSave(r)

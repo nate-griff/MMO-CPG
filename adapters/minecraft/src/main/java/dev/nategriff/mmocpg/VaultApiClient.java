@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.annotations.SerializedName;
 
 import java.io.IOException;
@@ -183,7 +184,21 @@ public class VaultApiClient {
     /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
     public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
     public record ImportPreview(List<ImportVerdict> results) {}
-    public record LiveItemState(@SerializedName("itemId") String itemId, Double durability, Long quantity) {}
+    public record LiveItemState(
+        @SerializedName("itemId") String itemId, Double durability, Long quantity, Boolean unconfirmed
+    ) {
+        public LiveItemState(String itemId, Double durability, Long quantity) {
+            this(itemId, durability, quantity, null);
+        }
+
+        /**
+         * An item that was sent into the game and never seen to arrive. The vault
+         * Locks it, since returning it could duplicate it.
+         */
+        public static LiveItemState unconfirmedItem(String itemId) {
+            return new LiveItemState(itemId, null, null, true);
+        }
+    }
     public record SessionItem(CanonicalItem item, @SerializedName("nativeItemId") String nativeItemId, @SerializedName("durabilityFraction") Double durabilityFraction) {}
     public record SessionResponse(String id, @SerializedName("gameId") String gameId, String status, List<SessionItem> items) {}
     /**
@@ -353,7 +368,21 @@ public class VaultApiClient {
      * session, and 404 if it is not Active or the vault predates this route.
      */
     public void claimSession(String sessionId, String claimId) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId), Void.class);
+        ClaimResponse response;
+        try {
+            response = request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId),
+                ClaimResponse.class);
+        } catch (JsonParseException e) {
+            response = null;
+        }
+        // A vault without this route can answer 200 with its web page, so only
+        // an explicit confirmation counts.
+        if (response == null || !response.claimed()) {
+            throw new VaultApiException(404, "the vault did not confirm the claim");
+        }
+    }
+
+    private record ClaimResponse(boolean claimed) {
     }
 
     /**
