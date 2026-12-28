@@ -242,3 +242,40 @@ func TestConcurrentClaimsHaveOneWinner(t *testing.T) {
 		t.Errorf("claim_id = %q, want the winner %q", got, winner)
 	}
 }
+
+// An adapter that sent an item into the game but never saw it arrive does not
+// know whether the player has it. Returning it to Stored could duplicate it and
+// Consumed could destroy it, so it is Locked for an administrator to settle.
+func TestReconcileLocksAnUnconfirmedItem(t *testing.T) {
+	f := newClaimFixture(t)
+	f.mustClaim(t, "client-a")
+
+	rec := f.post(t, "reconcile", map[string]any{
+		"claimId": "client-a", "items": []map[string]any{{"itemId": "item-1", "unconfirmed": true}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, f.queries, "item-1"); item.VaultState != "Locked" || item.Quantity != 10 {
+		t.Errorf("after reconcile: state=%s qty=%d, want Locked 10", item.VaultState, item.Quantity)
+	}
+	if status := getCheckoutSession(t, f.queries, f.sessionID).Status; status != "Reconciled" {
+		t.Errorf("session status = %s, want Reconciled", status)
+	}
+}
+
+// Unconfirmed wins over a reported quantity: a report that says both must not
+// write the item off.
+func TestReconcileNeverConsumesAnUnconfirmedItem(t *testing.T) {
+	f := newClaimFixture(t)
+
+	rec := f.post(t, "reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 0, "unconfirmed": true}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, f.queries, "item-1"); item.VaultState != "Locked" || item.Quantity != 10 {
+		t.Errorf("after reconcile: state=%s qty=%d, want Locked 10", item.VaultState, item.Quantity)
+	}
+}

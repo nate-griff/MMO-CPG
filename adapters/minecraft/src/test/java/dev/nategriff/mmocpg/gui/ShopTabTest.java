@@ -1354,6 +1354,19 @@ class ShopTabTest {
     }
 
     @Test
+    void sellInventoryLeavesAStackCarryingData() {
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        InventoryScanner.ScannedStack named = new InventoryScanner.ScannedStack(
+            0, stack(0, COAL_ITEM, 5).item(), "custom name");
+
+        tab.sellListedFromInventory(client, List.of(named), removed, inventorySellButton(), r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) with a name"), tab.inventorySellStatus());
+    }
+
+    @Test
     void sellInventorySkipsListingsThatPayNothing() {
         tab.layoutForTests(List.of(new VaultApiClient.ShopListing("Material", COAL, 0, 7, COAL_ITEM)), 1);
         FakeConfirmingRemover removed = new FakeConfirmingRemover();

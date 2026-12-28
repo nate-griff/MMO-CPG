@@ -58,8 +58,8 @@ export default function LockedItemsPanel() {
     <section>
       <h3>Locked items</h3>
       <p>
-        The vault lost contact with the game while these were checked out. Check whether the player still has an item
-        in game before returning it.
+        The vault could not tell what happened to these: it lost contact with the game, or an item it sent was never
+        seen to arrive. Check whether the player has an item in game before returning it.
       </p>
       {items.length === 0 ? (
         <p>No locked items.</p>

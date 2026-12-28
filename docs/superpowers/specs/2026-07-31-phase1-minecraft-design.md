@@ -162,6 +162,17 @@ Real implementation of Architecture §4 against the existing `checkout_sessions`
 5. **Reconcile.** On clean logout, `POST /api/sessions/:id/reconcile` with final state. Vault applies it, flips items back to `Stored` (or `Consumed` if quantity hits 0), session → `Reconciled`.
 6. **Abandon timeout.** A periodic check (every 60s, in-process) flips any session with `last_heartbeat_at` older than 5 minutes and no `ended_at` to `Abandoned`, and its items to `Locked`. **Scope cut, stated explicitly:** no admin unlock tooling ships in Phase 1 — a `Locked` item in a solo/dev instance is fixed via direct DB access if it ever happens. The real manual-reconciliation UX is Decision #C, still Phase 5's job.
 
+### Changes since the first build
+
+The list above is the first design. These replace it where they differ:
+
+- The mod calls `POST /api/sessions/:id/claim` before its first `/give`. One game client can claim a session, the claim counts as a heartbeat, and reconcile then needs the same `claimId`.
+- A reconcile item may say `"unconfirmed": true`: it was sent into the game and never seen to arrive. The vault Locks it instead of returning or consuming it.
+- A checkout that never heartbeated is returned to `Stored` after about an hour, not Locked.
+- The admin site can return or discard Locked items.
+- A row too big for an empty inventory is split: the claim reports the unsent `quantity`, which stays `Stored`.
+- The mod previews an import (`POST /api/players/me/items/import/preview`) before removing anything, and leaves alone any stack carrying data the vault does not store (names, trims, contents and so on).
+
 ## Fabric mod: native UI
 
 **Carries to Phase 1.5:** Phase 1.5's roadmap text explicitly says the modded client "gets the full first-class native vault UI... now talking to a live server rather than a local save." This is that UI — Phase 1.5 repoints its network calls at a live server instead of extending or replacing the screen itself.
