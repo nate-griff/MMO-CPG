@@ -133,7 +133,7 @@ Phase 1 is a working, tested round trip, but these are real edges — worth know
 - **Locked items need a vault admin** to release (above).
 - **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
 - **Update every install.** A mod older than the claim step does not take part in the claim lock.
-- **It isn't cheat-proof.** Beyond the trust model above, the mod's crash-recovery file lives on your own machine and can be edited by a player who knows what it is; a server-side vault check is what closes that ([Roadmap](Roadmap) Phase 1.5). ([#89](https://github.com/nate-griff/MMO-CPG/issues/89))
+- **It isn't cheat-proof.** A player can still cheat through their own client, as the trust model above describes, until a server-side deployment exists ([Roadmap](Roadmap) Phase 1.5). Editing the mod's crash-recovery file no longer gets a session's items handed out twice, because the vault lets only one game client claim a session ([#89](https://github.com/nate-griff/MMO-CPG/issues/89)).
 
 ## Troubleshooting
 
