@@ -19,7 +19,7 @@
 - Admin/economy-configuration surface is kept separate from the player-facing surface and not exposed the same way — see the Admin Backend section below.
 
 **Constraints**
-- Solo dev initially, private repo, no community contributions yet (see [Decisions](Decisions) / [Roadmap](Roadmap) for the open-sourcing trigger).
+- Solo dev initially, no community contributions yet. The repository has been public since 2026-12-28.
 - No cooperation from original game studios — everything must work as a mod/adapter against a self-hosted dedicated server.
 - No blockchain and no NFTs: the vault database is the only record of ownership (see [Vision](Vision) non-goals).
 
