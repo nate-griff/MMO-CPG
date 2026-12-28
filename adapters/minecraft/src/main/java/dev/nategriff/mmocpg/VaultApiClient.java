@@ -225,7 +225,7 @@ public class VaultApiClient {
     ) {}
 
     private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint(path))
             .header("Content-Type", "application/json")
             .timeout(REQUEST_TIMEOUT);
         if (bearerToken != null) {
@@ -277,6 +277,11 @@ public class VaultApiClient {
             return null;
         }
         return gson.fromJson(resp.body(), responseType);
+    }
+
+    /** A base URL is often pasted with a trailing slash; doubling it would miss every API route. */
+    private URI endpoint(String path) {
+        return URI.create(String.valueOf(baseUrl).trim().replaceAll("/+$", "") + path);
     }
 
     private static boolean isWebPage(HttpResponse<String> resp) {

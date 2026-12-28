@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -341,6 +342,25 @@ class VaultApiClientTest {
         VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
             () -> client.claimSession("session-1", "claim-1"));
         assertEquals(404, ex.statusCode);
+    }
+
+    @Test
+    void aTrailingSlashOnTheBaseUrlMakesNoDifference() throws IOException, InterruptedException {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getPath());
+            byte[] body = "{\"balance\":5}".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        String base = "http://localhost:" + server.getAddress().getPort();
+
+        assertEquals(5, new VaultApiClient(base + "/", "test-token").getWallet().balance());
+        assertEquals(5, new VaultApiClient(base + "/vault/ ", "test-token").getWallet().balance());
+
+        assertEquals(List.of("/api/players/me/wallet", "/vault/api/players/me/wallet"), paths);
     }
 
     /** Calls that return nothing must not read an answer from something other than the vault as success. */
