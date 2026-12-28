@@ -2590,9 +2590,8 @@ class CheckoutTabTest {
             tab.dispatchClaim(items, enchantments, false, client,
                 (dispatches, onConfirmedDeltas) -> { throw new AssertionError("a command was sent"); },
                 claimButtonForTests());
-            drainClose();
         }
-        assertTrue(reconcileRequests.isEmpty());
+        assertEquals(0, background.pendingCount(), "no vault call may be queued");
         assertNull(InventoryBusy.running());
     }
 }
