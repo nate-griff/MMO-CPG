@@ -39,8 +39,8 @@ WHERE player_id = sqlc.arg(player_id)
 RETURNING *;
 
 -- name: CreateWalletTransaction :one
-INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: CreateVaultCapacity :one
@@ -155,8 +155,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *;
 
 -- name: CreateCanonicalItem :one
 INSERT INTO canonical_items
-    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING *;
 
 -- name: ListShopListings :many
@@ -409,9 +409,10 @@ ORDER BY created_at;
 -- subcategory, so any two shop-bought rows for the same subcategory are
 -- byte-identical and safe to merge, but an imported item of the same
 -- subcategory can carry a different tier or material and must never be
--- silently folded into a shop-bought stack's quantity.
+-- silently folded into a shop-bought stack's quantity. vouched_by
+-- has to match too, so that a stack has one answer to who vouched for it.
 SELECT * FROM canonical_items
-WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vouched_by = ? AND vault_state = 'Stored'
 LIMIT 1;
 
 -- name: GetStoredItemByOwnerAndShape :one
@@ -421,11 +422,12 @@ LIMIT 1;
 -- (shop purchases, which are byte-identical by construction), an imported
 -- item carries real per-unit data and must be compared for genuine equality
 -- before two rows can be safely merged. Rows from different games are never
--- merged, because a row checks out only to the game it came from.
+-- merged, because a row checks out only to the game it came from,
+-- and neither are rows that different callers vouched for.
 SELECT * FROM canonical_items
 WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
     AND COALESCE(material, '') = COALESCE(?, '')
-    AND stats_json = ? AND tags_json = ? AND origin_game = ?
+    AND stats_json = ? AND tags_json = ? AND origin_game = ? AND vouched_by = ?
     AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1;
 

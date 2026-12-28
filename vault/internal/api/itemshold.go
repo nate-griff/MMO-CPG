@@ -103,6 +103,7 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+		params.VouchedBy = caller.VouchedBy()
 		// The same steps a checked-out item takes to become Locked, in one
 		// transaction, so it is never visible as Stored.
 		if _, err := txQueries.CreateCanonicalItem(ctx, params); err != nil {
