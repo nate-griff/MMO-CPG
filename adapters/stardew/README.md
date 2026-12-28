@@ -26,7 +26,7 @@ While `Checker` is true in `config.json` (the default for now), the mod watches 
 4. Buy something, order a delivery, quit to title, load the farm.
 5. Order again, sleep, open the parcel.
 
-Judge by eye: that the menus and link code are readable, that opening with a full inventory leaves the rest in the parcel, that a co-op farm is refused, and that your other mods cause no errors in the SMAPI console.
+Judge by eye: that the menus and link code are readable, that a boxed stack taken back before sleeping returns once and leaves the box, that opening with a full inventory leaves the rest in the parcel, that a co-op farm is refused, and that your other mods cause no errors in the SMAPI console.
 
 A FAIL stays until you delete the `checks` folder.
 
