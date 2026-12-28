@@ -394,10 +394,11 @@ ORDER BY created_at LIMIT 1;
 -- row. Sell sums every row here rather than trusting a single row to cover
 -- the whole request. Same ORDER BY created_at (oldest first) as the :one
 -- query above, so callers that debit oldest-first get the same row picked
--- first as the single-row lookup would have picked.
+-- first as the single-row lookup would have picked. Only rows from the game
+-- being sold in are listed: a sale never takes another game's items.
 -- name: ListStoredItemsByOwnerAndSubcategory :many
 SELECT * FROM canonical_items
-WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+WHERE owner_id = ? AND subcategory = ? AND origin_game = ? AND vault_state = 'Stored'
 ORDER BY created_at;
 
 -- name: GetStoredItemByOwnerAndOrigin :one
@@ -419,11 +420,12 @@ LIMIT 1;
 -- stackable-in-Minecraft item onto. Unlike GetStoredItemByOwnerAndOrigin
 -- (shop purchases, which are byte-identical by construction), an imported
 -- item carries real per-unit data and must be compared for genuine equality
--- before two rows can be safely merged.
+-- before two rows can be safely merged. Rows from different games are never
+-- merged, because a row checks out only to the game it came from.
 SELECT * FROM canonical_items
 WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
     AND COALESCE(material, '') = COALESCE(?, '')
-    AND stats_json = ? AND tags_json = ?
+    AND stats_json = ? AND tags_json = ? AND origin_game = ?
     AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1;
 

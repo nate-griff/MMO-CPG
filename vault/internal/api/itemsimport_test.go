@@ -884,3 +884,73 @@ func TestImportStacksIntoAFullVault(t *testing.T) {
 		t.Errorf("expected no new row, found %d rows", n)
 	}
 }
+
+// The same shape imported from two games stays two rows, because a row checks
+// out only to the game it came from.
+func TestImportDoesNotStackAcrossGames(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+	// A stardew item with the same category, subcategory and tier as
+	// minecraft:coal.
+	if _, err := sqlDB.Exec(`INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier)
+		SELECT 'mapping-stardew', 'stardew', '(O)382', category, subcategory, base_tier
+		FROM game_item_mappings WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:coal'`); err != nil {
+		t.Fatalf("seeding mapping: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO import_rules (id, game_id, category, allowed) VALUES ('rule-stardew', 'stardew', 'Material', 1)`); err != nil {
+		t.Fatalf("seeding rule: %v", err)
+	}
+
+	for gameID, nativeID := range map[string]string{"minecraft": "minecraft:coal", "stardew": "(O)382"} {
+		rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{
+			"gameId": gameID,
+			"items":  []map[string]any{{"nativeItemId": nativeID, "quantity": 3}},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("importing from %s: expected 200, got %d: %s", gameID, rec.Code, rec.Body.String())
+		}
+	}
+
+	if count := countOwnedItems(t, sqlDB, player.ID); count != 2 {
+		t.Fatalf("expected one row per game, got %d rows", count)
+	}
+}
+
+// A checked-out stack from another game is not one an import could have stacked
+// onto, so it does not let a full vault take a row past its limit.
+func TestImportIntoAFullVaultIgnoresAnotherGamesCheckedOutStack(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 1})
+	// One Stored row fills the vault. The coal stack that is out belongs to
+	// another game.
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-1", player.ID); err != nil {
+		t.Fatalf("seeding sword: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-2", player.ID, 10); err != nil {
+		t.Fatalf("seeding coal: %v", err)
+	}
+	if _, err := sqlDB.Exec(`UPDATE canonical_items SET origin_game = 'stardew', vault_state = 'CheckedOut' WHERE id = 'item-2'`); err != nil {
+		t.Fatalf("moving coal to another game: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{
+		"gameId": "minecraft",
+		"items":  []map[string]any{{"nativeItemId": "minecraft:coal", "quantity": 5}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Rejected []importRejection `json:"rejected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+	}
+	if len(got.Rejected) != 1 || got.Rejected[0].Reason != "vault full" {
+		t.Errorf("expected the coal refused as vault full, got %+v", got.Rejected)
+	}
+}
