@@ -298,6 +298,37 @@ func (q *Queries) CreateGameItemMapping(ctx context.Context, arg CreateGameItemM
 	return i, err
 }
 
+const createGameServer = `-- name: CreateGameServer :one
+INSERT INTO game_servers (id, name, game_id, secret_hash) VALUES (?, ?, ?, ?) RETURNING id, name, game_id, secret_hash, created_at, last_used_at, revoked_at
+`
+
+type CreateGameServerParams struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	GameID     string `json:"game_id"`
+	SecretHash string `json:"secret_hash"`
+}
+
+func (q *Queries) CreateGameServer(ctx context.Context, arg CreateGameServerParams) (GameServer, error) {
+	row := q.db.QueryRowContext(ctx, createGameServer,
+		arg.ID,
+		arg.Name,
+		arg.GameID,
+		arg.SecretHash,
+	)
+	var i GameServer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.GameID,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const createPlayer = `-- name: CreatePlayer :one
 INSERT INTO players (id, discord_id, username, avatar_url)
 VALUES (?, ?, ?, ?)
@@ -757,6 +788,25 @@ func (q *Queries) GetGameItemMappingByReverseKey(ctx context.Context, arg GetGam
 	return i, err
 }
 
+const getGameServerBySecretHash = `-- name: GetGameServerBySecretHash :one
+SELECT id, name, game_id, secret_hash, created_at, last_used_at, revoked_at FROM game_servers WHERE secret_hash = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) GetGameServerBySecretHash(ctx context.Context, secretHash string) (GameServer, error) {
+	row := q.db.QueryRowContext(ctx, getGameServerBySecretHash, secretHash)
+	var i GameServer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.GameID,
+		&i.SecretHash,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
 const getPlayerByDiscordID = `-- name: GetPlayerByDiscordID :one
 SELECT id, discord_id, username, avatar_url, created_at FROM players WHERE discord_id = ?
 `
@@ -804,6 +854,34 @@ func (q *Queries) GetRequestKey(ctx context.Context, requestKey string) (Request
 		&i.RequestHash,
 		&i.ResponseJson,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getServerGrantForPlayer = `-- name: GetServerGrantForPlayer :one
+SELECT server_id, player_id, subject_id, subject_name, created_at, last_used_at, revoked_at FROM server_grants
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+  AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days')
+`
+
+type GetServerGrantForPlayerParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+// A player's approval of a server ends when it is revoked, or after 90 days in
+// which the server did nothing for that player, like an adapter token.
+func (q *Queries) GetServerGrantForPlayer(ctx context.Context, arg GetServerGrantForPlayerParams) (ServerGrant, error) {
+	row := q.db.QueryRowContext(ctx, getServerGrantForPlayer, arg.ServerID, arg.PlayerID)
+	var i ServerGrant
+	err := row.Scan(
+		&i.ServerID,
+		&i.PlayerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
 	)
 	return i, err
 }
@@ -1047,6 +1125,41 @@ func (q *Queries) ListGameItemMappings(ctx context.Context, gameID string) ([]Ga
 			&i.Material,
 			&i.Element,
 			&i.MaxDurability,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGameServers = `-- name: ListGameServers :many
+SELECT id, name, game_id, secret_hash, created_at, last_used_at, revoked_at FROM game_servers ORDER BY created_at, id
+`
+
+func (q *Queries) ListGameServers(ctx context.Context) ([]GameServer, error) {
+	rows, err := q.db.QueryContext(ctx, listGameServers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GameServer
+	for rows.Next() {
+		var i GameServer
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.GameID,
+			&i.SecretHash,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.RevokedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1647,12 +1760,77 @@ func (q *Queries) RevokeAdapterTokensForPlayer(ctx context.Context, playerID str
 	return result.RowsAffected()
 }
 
+const revokeGameServer = `-- name: RevokeGameServer :execrows
+UPDATE game_servers SET revoked_at = CURRENT_TIMESTAMP
+WHERE id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeGameServer(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeGameServer, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantsForServer = `-- name: RevokeServerGrantsForServer :exec
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeServerGrantsForServer(ctx context.Context, serverID string) error {
+	_, err := q.db.ExecContext(ctx, revokeServerGrantsForServer, serverID)
+	return err
+}
+
+const rotateGameServerSecret = `-- name: RotateGameServerSecret :execrows
+UPDATE game_servers SET secret_hash = ?1
+WHERE id = ?2 AND revoked_at IS NULL
+`
+
+type RotateGameServerSecretParams struct {
+	SecretHash string `json:"secret_hash"`
+	ID         string `json:"id"`
+}
+
+func (q *Queries) RotateGameServerSecret(ctx context.Context, arg RotateGameServerSecretParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rotateGameServerSecret, arg.SecretHash, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const touchAdapterToken = `-- name: TouchAdapterToken :exec
 UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
 `
 
 func (q *Queries) TouchAdapterToken(ctx context.Context, tokenHash string) error {
 	_, err := q.db.ExecContext(ctx, touchAdapterToken, tokenHash)
+	return err
+}
+
+const touchGameServer = `-- name: TouchGameServer :exec
+UPDATE game_servers SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+func (q *Queries) TouchGameServer(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, touchGameServer, id)
+	return err
+}
+
+const touchServerGrant = `-- name: TouchServerGrant :exec
+UPDATE server_grants SET last_used_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+`
+
+type TouchServerGrantParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) TouchServerGrant(ctx context.Context, arg TouchServerGrantParams) error {
+	_, err := q.db.ExecContext(ctx, touchServerGrant, arg.ServerID, arg.PlayerID)
 	return err
 }
 

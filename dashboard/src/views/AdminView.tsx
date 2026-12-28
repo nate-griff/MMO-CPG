@@ -9,6 +9,7 @@ import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
+import GameServersPanel from "./admin/GameServersPanel";
 
 // Minecraft's game id, matching the convention already used by
 // ShopView.tsx for the player-facing shop.
@@ -73,6 +74,7 @@ export default function AdminView() {
       <ShopListingsPanel gameId={GAME_ID} />
       <ItemCatalogPanel gameId={GAME_ID} />
       <LockedItemsPanel />
+      <GameServersPanel />
     </div>
   );
 }

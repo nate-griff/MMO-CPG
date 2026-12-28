@@ -446,3 +446,38 @@ SELECT * FROM request_keys WHERE request_key = ?;
 -- name: CreateRequestKey :exec
 INSERT INTO request_keys (request_key, player_id, request_hash, response_json)
 VALUES (?, ?, ?, ?);
+
+-- name: CreateGameServer :one
+INSERT INTO game_servers (id, name, game_id, secret_hash) VALUES (?, ?, ?, ?) RETURNING *;
+
+-- name: ListGameServers :many
+SELECT * FROM game_servers ORDER BY created_at, id;
+
+-- name: GetGameServerBySecretHash :one
+SELECT * FROM game_servers WHERE secret_hash = ? AND revoked_at IS NULL;
+
+-- name: RotateGameServerSecret :execrows
+UPDATE game_servers SET secret_hash = sqlc.arg(secret_hash)
+WHERE id = sqlc.arg(id) AND revoked_at IS NULL;
+
+-- name: RevokeGameServer :execrows
+UPDATE game_servers SET revoked_at = CURRENT_TIMESTAMP
+WHERE id = ? AND revoked_at IS NULL;
+
+-- name: TouchGameServer :exec
+UPDATE game_servers SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?;
+
+-- A player's approval of a server ends when it is revoked, or after 90 days in
+-- which the server did nothing for that player, like an adapter token.
+-- name: GetServerGrantForPlayer :one
+SELECT * FROM server_grants
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+  AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days');
+
+-- name: TouchServerGrant :exec
+UPDATE server_grants SET last_used_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL;
+
+-- name: RevokeServerGrantsForServer :exec
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND revoked_at IS NULL;
