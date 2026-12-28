@@ -166,3 +166,148 @@ func TestAdminCatalogReplaceAcceptsBoundaryBaseTiers(t *testing.T) {
 		})
 	}
 }
+
+// adminReplaceEndpoints covers the two full-replace admin endpoints, which
+// share one concurrency check (issue #112).
+var adminReplaceEndpoints = []struct {
+	name, path string
+	row        func(name string) map[string]any
+}{
+	{
+		name: "catalog", path: "/admin/game-item-mappings/minecraft",
+		row: func(name string) map[string]any {
+			return map[string]any{"nativeItemId": "minecraft:" + name, "category": "Material", "subcategory": name, "baseTier": 1}
+		},
+	},
+	{
+		name: "shop", path: "/admin/shop/minecraft",
+		row: func(name string) map[string]any {
+			return map[string]any{"category": "Material", "subcategory": name, "sellPrice": 1, "buyPrice": 2}
+		},
+	},
+}
+
+// newAdminRequester returns a function that sends requests as a logged-in
+// admin. An empty ifMatch leaves the header out.
+func newAdminRequester(t *testing.T) func(method, path, ifMatch string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"discord-admin": {}})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-admin", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	return func(method, path, ifMatch string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(encoded))
+		req.AddCookie(cookie)
+		if ifMatch != "" {
+			req.Header.Set("If-Match", ifMatch)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+}
+
+// listedNames decodes a List response into each row's subcategory.
+func listedNames(t *testing.T, rec *httptest.ResponseRecorder) []string {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	names := make([]string, 0, len(rows))
+	for _, row := range rows {
+		names = append(names, fmt.Sprint(row["subcategory"]))
+	}
+	return names
+}
+
+func TestAdminReplaceRejectsStaleIfMatch(t *testing.T) {
+	for _, ep := range adminReplaceEndpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			send := newAdminRequester(t)
+			loaded := send(http.MethodGet, ep.path, "", nil).Header().Get("ETag")
+			if loaded == "" {
+				t.Fatal("expected the listing to carry an ETag")
+			}
+
+			first := send(http.MethodPut, ep.path, loaded, []map[string]any{ep.row("First")})
+			if first.Code != http.StatusOK {
+				t.Fatalf("expected the first save to succeed, got %d: %s", first.Code, first.Body.String())
+			}
+			second := send(http.MethodPut, ep.path, loaded, []map[string]any{ep.row("Second")})
+			if second.Code != http.StatusConflict {
+				t.Fatalf("expected 409 for a save from an old copy, got %d: %s", second.Code, second.Body.String())
+			}
+
+			names := listedNames(t, send(http.MethodGet, ep.path, "", nil))
+			if len(names) != 1 || names[0] != "First" {
+				t.Fatalf("expected the first save to survive untouched, got %v", names)
+			}
+		})
+	}
+}
+
+// TestAdminReplaceReturnsETagForNextSave covers one admin saving twice without
+// reloading: the PUT's own ETag has to match what a fresh GET would return.
+func TestAdminReplaceReturnsETagForNextSave(t *testing.T) {
+	for _, ep := range adminReplaceEndpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			send := newAdminRequester(t)
+			loaded := send(http.MethodGet, ep.path, "", nil).Header().Get("ETag")
+
+			// Sent out of name order, since List sorts what it returns.
+			first := send(http.MethodPut, ep.path, loaded, []map[string]any{ep.row("Zinc"), ep.row("Amber")})
+			if first.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", first.Code, first.Body.String())
+			}
+			saved := first.Header().Get("ETag")
+			if saved == "" || saved == loaded {
+				t.Fatalf("expected a new ETag after a change, got %q (was %q)", saved, loaded)
+			}
+			if listed := send(http.MethodGet, ep.path, "", nil).Header().Get("ETag"); listed != saved {
+				t.Fatalf("expected the PUT's ETag %q to match the listing's %q", saved, listed)
+			}
+
+			second := send(http.MethodPut, ep.path, saved, []map[string]any{ep.row("Second")})
+			if second.Code != http.StatusOK {
+				t.Fatalf("expected the next save to succeed, got %d: %s", second.Code, second.Body.String())
+			}
+		})
+	}
+}
+
+func TestAdminReplaceIfMatchForms(t *testing.T) {
+	cases := []struct {
+		name    string
+		ifMatch func(etag string) string
+		want    int
+	}{
+		{"absent overwrites", func(string) string { return "" }, http.StatusOK},
+		{"wildcard", func(string) string { return "*" }, http.StatusOK},
+		{"weakened by a proxy", func(etag string) string { return "W/" + etag }, http.StatusOK},
+		{"one of several", func(etag string) string { return `"other", ` + etag }, http.StatusOK},
+		{"unknown", func(string) string { return `"other"` }, http.StatusConflict},
+	}
+	for _, ep := range adminReplaceEndpoints {
+		for _, tc := range cases {
+			t.Run(ep.name+"/"+tc.name, func(t *testing.T) {
+				send := newAdminRequester(t)
+				etag := send(http.MethodGet, ep.path, "", nil).Header().Get("ETag")
+				rec := send(http.MethodPut, ep.path, tc.ifMatch(etag), []map[string]any{ep.row("Custom")})
+				if rec.Code != tc.want {
+					t.Fatalf("expected %d, got %d: %s", tc.want, rec.Code, rec.Body.String())
+				}
+			})
+		}
+	}
+}

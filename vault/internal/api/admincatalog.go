@@ -1,9 +1,13 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -37,17 +41,70 @@ func toGameItemMappingResponse(m db.GameItemMapping) gameItemMappingResponse {
 	return resp
 }
 
-func (h *AdminCatalogHandler) List(w http.ResponseWriter, r *http.Request) {
-	gameID := chi.URLParam(r, "gameId")
-	rows, err := h.Queries.ListGameItemMappings(r.Context(), gameID)
+// contentETag derives an ETag from the JSON a List handler is about to send.
+// It needs no version column: the same rows always hash to the same value, so
+// any committed change to them, by any route, changes the ETag. v must be in a
+// deterministic order, which the ORDER BY on a per-game unique column gives
+// both the catalog and the shop listing queries.
+func contentETag(v any) (string, error) {
+	body, err := json.Marshal(v)
 	if err != nil {
-		http.Error(w, "failed to load catalog", http.StatusInternalServerError)
-		return
+		return "", err
+	}
+	sum := sha256.Sum256(body)
+	return `"` + hex.EncodeToString(sum[:]) + `"`, nil
+}
+
+// ifMatchAllows reports whether a full-replace PUT may go ahead against
+// content whose current ETag is current.
+//
+// A request without If-Match is allowed and overwrites whatever is stored, as
+// every PUT did before this check existed. That keeps scripts and older
+// dashboards working; the dashboard always sends the header, so two admins
+// using it are protected from each other.
+//
+// Weak and strong forms compare equal here, unlike RFC 9110's strong
+// comparison for If-Match: a compressing reverse proxy may rewrite "x" to
+// W/"x" on the way out, and the hash still identifies the content exactly.
+func ifMatchAllows(r *http.Request, current string) bool {
+	header := strings.TrimSpace(strings.Join(r.Header.Values("If-Match"), ","))
+	if header == "" || header == "*" {
+		return true
+	}
+	for _, candidate := range strings.Split(header, ",") {
+		if strings.TrimPrefix(strings.TrimSpace(candidate), "W/") == current {
+			return true
+		}
+	}
+	return false
+}
+
+// loadCatalog reads a game's catalog as the API represents it, along with its
+// ETag. Replace passes its transaction's Queries, List the plain ones.
+func loadCatalog(ctx context.Context, queries *db.Queries, gameID string) ([]gameItemMappingResponse, string, error) {
+	rows, err := queries.ListGameItemMappings(ctx, gameID)
+	if err != nil {
+		return nil, "", err
 	}
 	resp := make([]gameItemMappingResponse, 0, len(rows))
 	for _, row := range rows {
 		resp = append(resp, toGameItemMappingResponse(row))
 	}
+	etag, err := contentETag(resp)
+	if err != nil {
+		return nil, "", err
+	}
+	return resp, etag, nil
+}
+
+func (h *AdminCatalogHandler) List(w http.ResponseWriter, r *http.Request) {
+	gameID := chi.URLParam(r, "gameId")
+	resp, etag, err := loadCatalog(r.Context(), h.Queries, gameID)
+	if err != nil {
+		http.Error(w, "failed to load catalog", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("ETag", etag)
 	writeJSON(w, resp)
 }
 
@@ -57,6 +114,13 @@ func (h *AdminCatalogHandler) List(w http.ResponseWriter, r *http.Request) {
 // sequence, so per Global Constraint #3 it runs inside a single transaction
 // (mirroring wallet.go's PurchaseSlots) — without it, a failure partway
 // through the insert loop would leave the catalog half-deleted.
+//
+// Because it replaces everything, a caller working from an old copy would
+// silently undo someone else's edits (issue #112). A caller that sends the ETag
+// it got from List as If-Match gets a 409 instead; see ifMatchAllows for what a
+// missing header means. The comparison runs inside the write transaction, so
+// nothing can change the catalog between the check and the replace. A
+// successful response carries the new ETag for the caller's next save.
 func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
 	var req []gameItemMappingResponse
@@ -93,6 +157,16 @@ func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
 
+	_, currentETag, err := loadCatalog(ctx, txQueries, gameID)
+	if err != nil {
+		http.Error(w, "failed to load existing catalog", http.StatusInternalServerError)
+		return
+	}
+	if !ifMatchAllows(r, currentETag) {
+		http.Error(w, "The item catalog was changed after you loaded it, so nothing was saved. Reload it and make your changes again.", http.StatusConflict)
+		return
+	}
+
 	if err := txQueries.DeleteGameItemMappings(ctx, gameID); err != nil {
 		http.Error(w, "failed to clear existing catalog", http.StatusInternalServerError)
 		return
@@ -114,10 +188,17 @@ func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	_, newETag, err := loadCatalog(ctx, txQueries, gameID)
+	if err != nil {
+		http.Error(w, "failed to load new catalog", http.StatusInternalServerError)
+		return
+	}
+
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit catalog replace", http.StatusInternalServerError)
 		return
 	}
 
+	w.Header().Set("ETag", newETag)
 	w.WriteHeader(http.StatusOK)
 }
