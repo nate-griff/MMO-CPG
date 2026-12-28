@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -115,11 +116,10 @@ class CheckoutSessionKeeperTest {
         return hits;
     }
 
-    /** Nothing was given, plus the claim id: the vault refuses it if another window has claimed the session. */
+    /** Nothing was given, and no claim id: the vault refuses it if anyone has claimed the session by then. */
     private static void assertEmptyReconcile(String body) {
         assertTrue(body.contains("\"items\":[]"), body);
-        assertTrue(body.contains(
-            "\"claimId\":\"" + PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID) + "\""), body);
+        assertFalse(body.contains("claimId"), body);
     }
 
     // --- heartbeat ------------------------------------------------------------
@@ -265,6 +265,26 @@ class CheckoutSessionKeeperTest {
     }
 
     // --- disconnect -----------------------------------------------------------
+
+    /** The vault may have recorded a claim whose answer was lost, and then only its id can release it. */
+    @Test
+    void disconnectSendsTheClaimIdWhenAClaimIsUnresolved(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+
+        PendingReconcileTracker.INSTANCE.markClaimUnresolved(SESSION_ID);
+        try {
+            linkedKeeper(configDir, baseUrl()).onDisconnect();
+
+            assertEquals(1, reconciles.get());
+            assertTrue(reconcileBody.get().contains("\"items\":[]"), reconcileBody.get());
+            assertTrue(reconcileBody.get().contains(
+                "\"claimId\":\"" + PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID) + "\""), reconcileBody.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
 
     /**
      * An empty items list here means "return everything this session holds to

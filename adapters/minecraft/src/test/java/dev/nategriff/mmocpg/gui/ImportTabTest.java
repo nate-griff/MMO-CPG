@@ -686,6 +686,7 @@ class ImportTabTest {
         assertEquals(1, result.rejectedCount());
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.statusMessage().contains("may be lost"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains(COAL + " x5"), "the player must be told which item: " + tab.statusMessage());
     }
 
     /**
