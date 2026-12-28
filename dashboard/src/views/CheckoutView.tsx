@@ -6,8 +6,7 @@ import {
   type EligibilityResult,
 } from "../api";
 import { formatItemName } from "../itemDisplay";
-
-const GAME_ID = "minecraft"; // only game in Phase 1 — see spec Scope
+import { GamePicker, gameName, useGame, type GameId } from "../games";
 
 /**
  * @param items the player's vault items, passed down from App rather than
@@ -33,17 +32,37 @@ export default function CheckoutView({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
+  const [gameId, setGameId] = useGame();
+
   const itemsById = useMemo(
     () => new Map(items.map((item) => [item.id, item])),
     [items],
   );
 
   useEffect(() => {
-    getEligibility(GAME_ID)
-      .then(setResults)
-      .catch((err) => setStatus(err instanceof Error ? err.message : "Failed to load eligibility"))
-      .finally(() => setLoading(false));
-  }, []);
+    // A slow answer for a game no longer chosen is dropped.
+    let cancelled = false;
+    getEligibility(gameId)
+      .then((loaded) => {
+        if (!cancelled) setResults(loaded);
+      })
+      .catch((err) => {
+        if (!cancelled) setStatus(err instanceof Error ? err.message : "Failed to load eligibility");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId]);
+
+  function chooseGame(id: GameId) {
+    setResults([]);
+    setSelected(new Set());
+    setStatus(null);
+    setGameId(id);
+  }
 
   function toggle(itemId: string) {
     setSelected((prev) => {
@@ -59,11 +78,11 @@ export default function CheckoutView({
     setSubmitting(true);
     setStatus(null);
     try {
-      await createSession(GAME_ID, Array.from(itemIds));
+      await createSession(gameId, Array.from(itemIds));
       // These are out of the vault now, so offering them again could only fail.
       setResults((prev) => prev.filter((r) => !itemIds.has(r.itemId)));
       setSelected((prev) => new Set(Array.from(prev).filter((id) => !itemIds.has(id))));
-      setStatus("Checkout started — claim it in Minecraft.");
+      setStatus(`Checkout started — claim it in ${gameName(gameId)}.`);
       onItemsChanged?.();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Checkout failed");
@@ -76,7 +95,8 @@ export default function CheckoutView({
 
   return (
     <div>
-      <h2>Checkout to Minecraft</h2>
+      <h2>Checkout to {gameName(gameId)}</h2>
+      <GamePicker value={gameId} onChange={chooseGame} disabled={submitting} />
       {results.length === 0 && !status && <p>No items available for checkout.</p>}
       <ul className="checkout-list">
         {results.map((r) => {

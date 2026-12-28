@@ -8,16 +8,13 @@ import {
   type LinkPreview,
   type ServerLink,
 } from "../api";
+import { gameName } from "../games";
 
 // PendingLink is a code together with what the vault said it approves, so that
 // the second press can only approve what the page showed.
 interface PendingLink {
   code: string;
   preview: LinkPreview;
-}
-
-function gameName(gameId: string): string {
-  return gameId === "minecraft" ? "Minecraft" : gameId;
 }
 
 function message(err: unknown, fallback: string): string {

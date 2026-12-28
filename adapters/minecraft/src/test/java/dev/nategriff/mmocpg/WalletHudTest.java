@@ -314,4 +314,20 @@ class WalletHudTest {
             }
         }
     }
+
+    @Test
+    void onAServerThatDoesTheVaultWorkItsBalanceIsShown(@TempDir Path configDir) throws Exception {
+        AtomicInteger hits = respond(WALLET_PATH, 200, "{\"balance\":1234}");
+        WalletHud hud = linkedHud(configDir, baseUrl());
+        hud.pollTick();
+        renderThread.drain();
+        try (ServerMode server = ServerMode.enter()) {
+            hud.pollTick();
+            assertEquals(1, hits.get(), "the client must not ask the vault itself");
+            assertNull(hud.lastKnownBalance(), "the other vault's balance must not show here");
+            server.linked(7);
+            assertEquals(Long.valueOf(7), hud.lastKnownBalance());
+        }
+        assertEquals(Long.valueOf(1234), hud.lastKnownBalance());
+    }
 }

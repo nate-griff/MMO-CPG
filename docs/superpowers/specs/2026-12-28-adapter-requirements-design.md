@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-**Status:** draft for the maintainer's review. Nothing here is built by this document.
+**Status:** draft for the maintainer's review. Nothing here is built by this document. How to set up a Minecraft server is in [the setup notes](../../minecraft-server.md).
 
 This is the blueprint for a new game adapter: what it must do, what the vault needs before it can, and how to check it. It is drawn from the vault and Minecraft mod on `main`, the [item custody rules](2026-12-28-item-custody-rules-design.md), and the bugs Phase 1 hit. The [translation notes](2026-12-28-cross-game-translation-design.md) cover what comes later.
 
@@ -95,7 +95,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | AUTH-3 | Keep the token in the game's private config, never in a save or world that gets shared. | All | Linking | Copy a world; no token in it |
 | AUTH-4 | Bind the token to the vault address it came from, and drop it when the address changes, however it changes. | All | #47 | Edit the config file and restart |
 | AUTH-5 | Should warn before sending a token over `http://` to a machine other than this one. | All | NET-2 | Set a remote `http://` address |
-| AUTH-6 | A token works for one game and only the calls above, can expire, and can be revoked by the player. † | All | #32 | A revoked token gets 401 |
+| AUTH-6 | A token works for one game and only the calls above, can expire, and can be revoked by the player. | All | #32 | A revoked token gets 401 |
 | AUTH-7 | A link code is random (at least 64 bits), works once, expires within 10 minutes, and starting a link is rate limited. The vault does this today; anything else that issues codes, such as a server for unmodded clients, must too. Stop polling once the code is used or expired. | All | #32 | A used code and an expired code are both refused |
 
 ## 6. Platform robustness
@@ -131,9 +131,9 @@ A new game needs more than a mod. Today:
 
 | Work | Rules | Needed by |
 |---|---|---|
-| Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
-| A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
-| Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
+| Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5. Built |
+| A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5. Built |
+| Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5. Built, as a record only |
 | Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
 | Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
 | One price check across all games | custody rule 7 | Phase 2 |
@@ -144,7 +144,7 @@ A new game needs more than a mod. Today:
 
 Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player's client, the thing the vault trusts (#18, #90; #89 closes with it; vanilla clients are Phase 1.6).
 
-**What it needs:** a server entrypoint in `adapters/minecraft-server/mod`; a client-to-server protocol for claim, import, buy and sell (#90, not designed yet); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
+**What it needs:** a server entrypoint in the same jar as the client mod, built from `adapters/minecraft` (`src/main` for the server and what both share, `src/client` for the client); a client-to-server protocol for claim, import, buy and sell (#90, [design](2026-12-28-phase1.5-server-design.md#protocol-90)); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
 
 **What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and imports trusted within one vault only.
 
@@ -152,7 +152,7 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 
 ## Decisions
 
-Made by the maintainer on 2026-12-28. None is built yet.
+Made by the maintainer on 2026-12-28, and built in Phase 1.5.
 
 | Question | Decision |
 |---|---|

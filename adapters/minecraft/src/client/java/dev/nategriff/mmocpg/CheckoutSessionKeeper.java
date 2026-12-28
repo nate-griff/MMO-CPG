@@ -252,6 +252,10 @@ public class CheckoutSessionKeeper {
      * {@code CheckoutTab.buildGiveCommand}'s widened visibility take.
      */
     void heartbeatTick() {
+        // The active session may be the server's, and its heartbeats are too.
+        if (ServerGateway.active()) {
+            return;
+        }
         if (linkManager.getState() != LinkManager.State.LINKED) {
             // Not linked yet (or unlinked since): there is no token to
             // authenticate with, so there is nothing this could ask about.
@@ -393,6 +397,10 @@ public class CheckoutSessionKeeper {
      * can drive the disconnect path without a running game to fire the event.
      */
     void onDisconnect() {
+        // The server closes its own sessions. Closing one from here could return items it has given out.
+        if (ServerGateway.active()) {
+            return;
+        }
         if (linkManager.getState() != LinkManager.State.LINKED) {
             return;
         }

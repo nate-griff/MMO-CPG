@@ -30,6 +30,24 @@ loom {
 	}
 }
 
+// Game tests (src/gametest). `./gradlew build` runs the server ones. The client one needs
+// a server and a vault, which CI starts for it (.github/workflows/ci-minecraft.yml). The
+// game test server starts without the Minecraft EULA, so nothing here accepts it.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "mmocpg-test"
+		enableGameTests = true
+		enableClientGameTests = true
+	}
+}
+
+// The test's server is another process and answers when it is ready, which the test
+// framework's lock-step with a server of its own does not expect.
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+	vmArg("-Dfabric.client.gametest.disableNetworkSynchronizer=true")
+}
+
 // The unit tests cover both sides.
 sourceSets.test {
 	compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
