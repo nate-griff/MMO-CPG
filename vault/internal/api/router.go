@@ -94,6 +94,9 @@ type Dependencies struct {
 	// never reachable from the player-facing router and vice versa). See
 	// vault/webadmin and cmd/vault/main.go.
 	AdminStaticHandler http.Handler
+	// ClientIPHeader is the header a trusted proxy puts the client's address
+	// in, used for rate limiting. Empty ignores proxy headers. See clientIP.
+	ClientIPHeader string
 }
 
 func NewRouter(deps Dependencies) http.Handler {
@@ -133,7 +136,7 @@ func NewRouter(deps Dependencies) http.Handler {
 	// it belongs in a decoded JSON body, matching Confirm's existing pattern
 	// in adapterlink.go, not a URL query parameter where it would land in
 	// access logs, proxy logs, and browser history.
-	r.With(newIPRateLimiter(startLinkRateLimit, startLinkRateBurst).middleware).
+	r.With(newIPRateLimiter(startLinkRateLimit, startLinkRateBurst, deps.ClientIPHeader).middleware).
 		Post("/api/adapter/link/start", adapterLinkHandler.Start)
 	r.Post("/api/adapter/link/poll", adapterLinkHandler.Poll)
 
