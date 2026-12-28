@@ -18,6 +18,7 @@ func seedLockedItem(t *testing.T, queries *db.Queries, itemID, playerID string) 
 	if _, err := queries.CreateCanonicalItem(t.Context(), db.CreateCanonicalItemParams{
 		ID: itemID, OwnerID: playerID, Category: "Material", Subcategory: "Coal", Tier: 7,
 		StatsJson: "{}", Quantity: 10, OriginGame: "minecraft", OriginItemID: "minecraft:coal", TagsJson: "[]",
+		VouchedBy: "client",
 	}); err != nil {
 		t.Fatalf("CreateCanonicalItem: %v", err)
 	}
@@ -58,6 +59,7 @@ func newLockedItemsFixture(t *testing.T) (router http.Handler, queries *db.Queri
 	if _, err := queries.CreateCanonicalItem(t.Context(), db.CreateCanonicalItemParams{
 		ID: "item-2", OwnerID: "player-2", Category: "Material", Subcategory: "Coal", Tier: 7,
 		StatsJson: "{}", Quantity: 1, OriginGame: "minecraft", OriginItemID: "minecraft:coal", TagsJson: "[]",
+		VouchedBy: "client",
 	}); err != nil {
 		t.Fatalf("CreateCanonicalItem: %v", err)
 	}
