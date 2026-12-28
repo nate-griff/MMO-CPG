@@ -60,7 +60,7 @@ func TestSessionOfAnotherGameIsRefused(t *testing.T) {
 	calls := []struct{ method, path, body string }{
 		{"GET", "", ""},
 		{"POST", "/claim", `{"claimId":"client-1"}`},
-		{"POST", "/heartbeat", `{"items":[]}`},
+		{"POST", "/heartbeat", `{"items":[],"claimId":"client-1"}`},
 		{"POST", "/reconcile", `{"items":[],"claimId":"client-1"}`},
 	}
 	refused := func(when string) {
