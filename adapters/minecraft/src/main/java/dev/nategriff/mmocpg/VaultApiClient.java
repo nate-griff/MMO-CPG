@@ -180,15 +180,37 @@ public class VaultApiClient {
 
     private final Runnable onUnauthorized;
 
+    /** Set only on a game server's client, which sends no player token. Never logged. */
+    private final String serverSecret;
+    /** The vault player a game server acts for, or null while none is linked. */
+    private final String actingPlayerId;
+
     public VaultApiClient(String baseUrl, String bearerToken) {
         this(baseUrl, bearerToken, () -> { });
     }
 
     /** @param onUnauthorized run when the vault answers 401 to a request that carried the token */
     public VaultApiClient(String baseUrl, String bearerToken, Runnable onUnauthorized) {
+        this(baseUrl, bearerToken, onUnauthorized, null, null);
+    }
+
+    /**
+     * A game server's client. The vault lets it act for {@code playerId} only
+     * while that player's approval of this server stands, and answers 403
+     * otherwise. {@code playerId} may be null for the linking calls.
+     */
+    public static VaultApiClient forServer(String baseUrl, String secret, String playerId) {
+        return new VaultApiClient(baseUrl, null, () -> { }, secret, playerId);
+    }
+
+    private VaultApiClient(
+        String baseUrl, String bearerToken, Runnable onUnauthorized, String serverSecret, String actingPlayerId
+    ) {
         this.onUnauthorized = onUnauthorized;
         this.baseUrl = baseUrl;
         this.bearerToken = bearerToken;
+        this.serverSecret = serverSecret;
+        this.actingPlayerId = actingPlayerId;
         this.http = baseUrl != null && baseUrl.startsWith("https://") ? HTTP_2 : HTTP_1_1;
     }
 
@@ -298,6 +320,11 @@ public class VaultApiClient {
             .timeout(REQUEST_TIMEOUT);
         if (bearerToken != null) {
             builder.header("Authorization", "Bearer " + bearerToken);
+        } else if (serverSecret != null) {
+            builder.header("Authorization", "Server " + serverSecret);
+            if (actingPlayerId != null) {
+                builder.header("X-Vault-Player", actingPlayerId);
+            }
         }
         if (requestKey != null) {
             builder.header(REQUEST_KEY_HEADER, requestKey);
@@ -440,6 +467,27 @@ public class VaultApiClient {
     public LinkPollResponse linkPoll(String code) throws IOException, InterruptedException {
         return request("POST", "/api/adapter/link/poll", Map.of("code", code), LinkPollResponse.class);
     }
+
+    /** The account a one-time code is for, as the approval page shows it. */
+    public LinkStartResponse serverLinkStart(String subjectId, String subjectName)
+            throws IOException, InterruptedException {
+        return request("POST", "/api/server/link/start", Map.of("subjectId", subjectId, "subjectName", subjectName),
+            LinkStartResponse.class);
+    }
+
+    /** The approving player's id, or null while the code waits. Answers 404 or 410 once it is of no use. */
+    public String serverLinkPoll(String code) throws IOException, InterruptedException {
+        ServerPlayerResponse answer =
+            request("POST", "/api/server/link/poll", Map.of("code", code), ServerPlayerResponse.class);
+        return answer == null ? null : answer.playerId();
+    }
+
+    /** The vault player who approved this server for a game account. Answers 404 if none has. */
+    public ServerPlayerResponse serverPlayer(String subjectId) throws IOException, InterruptedException {
+        return request("GET", "/api/server/players/" + subjectId, null, ServerPlayerResponse.class);
+    }
+
+    public record ServerPlayerResponse(@SerializedName("playerId") String playerId, String username) {}
 
     public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
         return importItems(items, newRequestKey());

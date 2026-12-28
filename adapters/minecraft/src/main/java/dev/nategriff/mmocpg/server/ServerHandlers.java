@@ -1,0 +1,531 @@
+package dev.nategriff.mmocpg.server;
+
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import dev.nategriff.mmocpg.Log;
+import dev.nategriff.mmocpg.VaultApiClient;
+import dev.nategriff.mmocpg.net.Payloads;
+import dev.nategriff.mmocpg.net.Protocol;
+import dev.nategriff.mmocpg.net.Protocol.Op;
+import dev.nategriff.mmocpg.net.Protocol.Result;
+import dev.nategriff.mmocpg.net.RequestGate;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/**
+ * Answers the client mod. A player is whoever their connection belongs to; no
+ * message says who it is about. Vault calls run off the server thread, and
+ * everything that touches an inventory runs on it.
+ */
+final class ServerHandlers {
+    private static final int VAULT_THREADS = 4;
+    private static final long SETTLE_SECONDS = 60;
+    private static final long STATUS_SECONDS = 30;
+    private static final long LINK_POLL_SECONDS = 3;
+    private static final Pattern SESSION_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
+    private static final String UPDATE_THE_MOD = "Update the MMO CPG mod to use this server's vault.";
+    private static final String NO_IDENTITY = "This server does not check accounts, so it cannot use your vault.";
+
+    /** What a request's {@code argsJson} may hold. Every op reads only its own. */
+    private record Args(
+        String sessionId, List<String> itemIds, List<SlotPick> stacks, String subcategory, Long quantity
+    ) {}
+
+    private record Lines(List<String> lines) {}
+
+    private record Linked(String playerId, String username) {}
+
+    /** The answer to one request, before it is addressed. */
+    private record Reply(Result result, String json, String message) {
+        static Reply refused(String message) {
+            return new Reply(Result.REFUSED, "", message);
+        }
+    }
+
+    private final Gson gson = new Gson();
+    private final MinecraftServer server;
+    private final ServerConfig config;
+    private final PendingSender sender;
+    private final LinkFlow linkFlow;
+    private final RequestGate gate = new RequestGate();
+    private final ExecutorService vaultPool = Executors.newFixedThreadPool(VAULT_THREADS, daemon("mmocpg-vault"));
+    private final ScheduledExecutorService settling = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-settle"));
+    private final ScheduledExecutorService statuses = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-status"));
+
+    /** Connections whose client speaks this protocol version. */
+    private final Map<UUID, ServerGamePacketListenerImpl> greeted = new ConcurrentHashMap<>();
+    private final Map<UUID, Linked> links = new ConcurrentHashMap<>();
+    private final Map<UUID, Payloads.Status> lastStatus = new ConcurrentHashMap<>();
+    /** Codes still waiting. The empty marker stands for one being asked for. */
+    private final Map<UUID, Payloads.LinkCode> linkCodes = new ConcurrentHashMap<>();
+    private static final Payloads.LinkCode ASKING = new Payloads.LinkCode("", "", 0);
+
+    ServerHandlers(MinecraftServer server, ServerConfig config) {
+        this.server = server;
+        this.config = config;
+        this.sender = new PendingSender(config.vaultUrl(), this::clientFor);
+        this.linkFlow = new LinkFlow(clientFor(null), config.dashboardUrl());
+    }
+
+    private static ThreadFactory daemon(String name) {
+        return task -> {
+            Thread thread = new Thread(task, name);
+            thread.setDaemon(true);
+            return thread;
+        };
+    }
+
+    void start() {
+        if (!trusted()) {
+            Log.LOGGER.warn("This server is in offline mode, so it refuses all vault actions. "
+                + "Set allowOfflineMode in {} only if a proxy in front of it checks accounts.", ServerConfig.FILE_NAME);
+        }
+        settling.scheduleWithFixedDelay(guarded("settle", this::settleAll), SETTLE_SECONDS, SETTLE_SECONDS, TimeUnit.SECONDS);
+        statuses.scheduleWithFixedDelay(guarded("status", this::refreshAll), STATUS_SECONDS, STATUS_SECONDS, TimeUnit.SECONDS);
+    }
+
+    /** Starts nothing new. What is still open is in the players' data and settled after the restart. */
+    void stop() {
+        vaultPool.shutdown();
+        settling.shutdownNow();
+        statuses.shutdownNow();
+    }
+
+    private boolean trusted() {
+        return config.trustsIdentities(server.usesAuthentication());
+    }
+
+    private VaultApiClient clientFor(String playerId) {
+        return VaultApiClient.forServer(config.vaultUrl(), config.secret(), playerId);
+    }
+
+    // ---- Events and messages, on the server thread ----
+
+    void joined(ServerPlayer player) {
+        submit(settling, "settle", () -> settle(player));
+    }
+
+    void left(ServerGamePacketListenerImpl connection) {
+        UUID id = connection.getPlayer().getUUID();
+        gate.disconnected(id);
+        greeted.remove(id, connection);
+        lastStatus.remove(id);
+        linkCodes.remove(id);
+        links.remove(id);
+    }
+
+    void hello(ServerPlayer player, Payloads.Hello hello) {
+        if (hello.protocol() != Protocol.VERSION) {
+            greeted.remove(player.getUUID());
+            send(player.connection, new Payloads.Status(Protocol.VERSION, server.getMotd(), false, "", 0, UPDATE_THE_MOD));
+            return;
+        }
+        greeted.put(player.getUUID(), player.connection);
+        lastStatus.remove(player.getUUID());
+        submit(statuses, "status", () -> refresh(player.getUUID(), player.connection));
+    }
+
+    void link(ServerPlayer player) {
+        UUID id = player.getUUID();
+        if (greeted.get(id) != player.connection || !trusted()) {
+            return;
+        }
+        Payloads.LinkCode running = linkCodes.putIfAbsent(id, ASKING);
+        if (running != null) {
+            if (running != ASKING) {
+                send(player.connection, running);
+            }
+            return;
+        }
+        ServerGamePacketListenerImpl connection = player.connection;
+        String name = player.getGameProfile().name();
+        submit(statuses, "link", () -> startLink(id, name, connection));
+    }
+
+    void request(ServerPlayer player, Payloads.Request request) {
+        UUID id = player.getUUID();
+        ServerGamePacketListenerImpl connection = player.connection;
+        if (greeted.get(id) != connection) {
+            respond(connection, request, Reply.refused(UPDATE_THE_MOD));
+            return;
+        }
+        if (!trusted()) {
+            respond(connection, request, Reply.refused(NO_IDENTITY));
+            return;
+        }
+        if (request.op() == Op.UNKNOWN) {
+            respond(connection, request, Reply.refused("This server does not know that request."));
+            return;
+        }
+        boolean action = request.op().isAction();
+        switch (gate.begin(id, request.requestId(), action)) {
+            case STARTED -> { }
+            case REPEATED -> {
+                return;
+            }
+            case BUSY -> {
+                respond(connection, request, Reply.refused("Another vault action of yours is still running. Try again in a moment."));
+                return;
+            }
+            case TOO_FAST -> {
+                respond(connection, request, Reply.refused("Too many requests. Try again in a moment."));
+                return;
+            }
+        }
+        InventoryPort port = new MinecraftInventory(player);
+        try {
+            vaultPool.execute(() -> {
+                Reply reply;
+                try {
+                    reply = answer(port, request);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    reply = new Reply(Result.UNRESOLVED, "", "The server is stopping.");
+                } catch (RuntimeException e) {
+                    Log.LOGGER.error("a vault request ({}) failed", request.op(), e);
+                    reply = new Reply(Result.UNRESOLVED, "", "Something went wrong on this server.");
+                } finally {
+                    gate.end(id, action);
+                }
+                respond(connection, request, reply);
+                if (action) {
+                    submit(statuses, "status", () -> refresh(id, connection));
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            gate.end(id, action);
+        }
+    }
+
+    // ---- Requests, on a vault thread ----
+
+    private Reply answer(InventoryPort port, Payloads.Request request) throws InterruptedException {
+        Args args;
+        try {
+            JsonObject object = gson.fromJson(request.argsJson(), JsonObject.class);
+            args = gson.fromJson(object == null ? new JsonObject() : object, Args.class);
+        } catch (JsonParseException e) {
+            return Reply.refused("That request makes no sense to this server.");
+        }
+
+        Linked linked;
+        try {
+            linked = findLink(port.subject());
+        } catch (IOException | JsonParseException e) {
+            return Reply.refused(Text.NO_VAULT);
+        }
+        if (linked == null) {
+            return Reply.refused(Text.LINK_AGAIN);
+        }
+        VaultApiClient client = clientFor(linked.playerId());
+        return switch (request.op()) {
+            case IMPORT -> reply(new ImportFlow(client, linked.playerId()).run(port, args.stacks()));
+            case SELL_DIRECT -> reply(new SellDirectFlow(client, linked.playerId()).run(port, args.stacks()));
+            case BUY -> reply(new TradeFlow(client).buy(args.subcategory(), quantity(args)));
+            case SELL -> reply(new TradeFlow(client).sell(args.subcategory(), quantity(args)));
+            case CHECKOUT_START -> startCheckout(client, args);
+            case RETRY -> reply(retry(port));
+            default -> read(port.subject(), client, request.op(), args);
+        };
+    }
+
+    private static long quantity(Args args) {
+        return args.quantity() == null ? 0 : args.quantity();
+    }
+
+    private Reply reply(FlowResult flow) {
+        return new Reply(flow.result(), gson.toJson(new Lines(flow.lines())), String.join("\n", flow.lines()));
+    }
+
+    /** Reads answer with the vault's own shapes, so the client parses them as it does today. */
+    private Reply read(UUID subject, VaultApiClient client, Op op, Args args) throws InterruptedException {
+        try {
+            Object found = switch (op) {
+                case VAULT_ITEMS -> client.getMyItems();
+                case ELIGIBILITY -> client.getEligibility(PendingSender.GAME_ID);
+                case SHOP_LIST -> client.getShopListing(PendingSender.GAME_ID);
+                case ACTIVE_SESSION -> activeSession(client);
+                case SESSION -> isSessionId(args.sessionId()) ? client.getSession(args.sessionId()) : null;
+                default -> null;
+            };
+            String json = found == null ? "" : gson.toJson(found);
+            if (json.length() > Payloads.MAX_JSON_LENGTH) {
+                return Reply.refused("Your vault holds too much to list here. Use the dashboard.");
+            }
+            return found != null || op == Op.ACTIVE_SESSION
+                ? new Reply(Result.OK, json, "")
+                : Reply.refused("That request makes no sense to this server.");
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode == 403 && op != Op.SESSION) {
+                links.remove(subject);
+                return Reply.refused(Text.LINK_AGAIN);
+            }
+            return Reply.refused(e.statusCode < 500 ? "The vault refused (" + Text.shorten(e.body) + ")." : Text.NO_VAULT);
+        } catch (IOException | JsonParseException e) {
+            return Reply.refused(Text.NO_VAULT);
+        }
+    }
+
+    /** The active session with its items, or null if there is none. */
+    private static VaultApiClient.SessionResponse activeSession(VaultApiClient client)
+            throws IOException, InterruptedException {
+        VaultApiClient.SessionResponse active;
+        try {
+            active = client.getActiveSession(PendingSender.GAME_ID);
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode == 404) {
+                return null;
+            }
+            throw e;
+        }
+        return active == null || active.id() == null ? null : client.getSession(active.id());
+    }
+
+    private Reply startCheckout(VaultApiClient client, Args args) throws InterruptedException {
+        if (args.itemIds() == null || args.itemIds().isEmpty() || args.itemIds().contains(null)) {
+            return Reply.refused("Nothing was chosen.");
+        }
+        try {
+            VaultApiClient.SessionResponse session = client.createSession(PendingSender.GAME_ID, args.itemIds());
+            return new Reply(Result.OK, gson.toJson(session), "Checked out.");
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode >= 400 && e.statusCode < 500) {
+                return Reply.refused(switch (e.statusCode) {
+                    case 403 -> Text.LINK_AGAIN;
+                    case 409 -> "You already have a checkout. Claim it first.";
+                    default -> "The vault refused (" + Text.shorten(e.body) + ").";
+                });
+            }
+        } catch (IOException | JsonParseException e) {
+            // Falls through: the session may exist, and the client then finds it with ACTIVE_SESSION.
+        }
+        return new Reply(Result.UNRESOLVED, "", "The vault has not answered. Look again before you retry.");
+    }
+
+    /** The player asked for what the sweep does. Their action slot is held already. */
+    private FlowResult retry(InventoryPort port) throws InterruptedException {
+        List<String> lines = settleOpen(port);
+        List<PendingEntry> open = port.inTick(() -> port.isPresent() ? port.pending() : List.<PendingEntry>of());
+        if (lines.isEmpty()) {
+            lines = List.of("Nothing is waiting for the vault.");
+        }
+        return new FlowResult(open.isEmpty() ? Result.OK : Result.UNRESOLVED, lines);
+    }
+
+    static boolean isSessionId(String sessionId) {
+        return sessionId != null && SESSION_ID.matcher(sessionId).matches();
+    }
+
+    // ---- Settling what is still open ----
+
+    private List<String> settleOpen(InventoryPort port) throws InterruptedException {
+        return sender.resend(port);
+    }
+
+    private void settle(ServerPlayer player) throws InterruptedException {
+        UUID id = player.getUUID();
+        if (!trusted() || !gate.tryBeginBackground(id)) {
+            return;
+        }
+        try {
+            settleOpen(new MinecraftInventory(player));
+        } finally {
+            gate.end(id, true);
+        }
+    }
+
+    private void settleAll() throws InterruptedException {
+        for (ServerPlayer player : onServerThread(() -> server.getPlayerList().getPlayers().stream()
+                .filter(online -> !PlayerData.journal(online).isEmpty()).toList())) {
+            settle(player);
+        }
+    }
+
+    private <T> T onServerThread(Supplier<T> work) {
+        return CompletableFuture.supplyAsync(work, server).join();
+    }
+
+    // ---- Links and status, on the status thread ----
+
+    /** The vault player who approved this server for a player here, or null. */
+    private Linked findLink(UUID subject) throws IOException, InterruptedException {
+        Linked known = links.get(subject);
+        if (known != null) {
+            return known;
+        }
+        try {
+            VaultApiClient.ServerPlayerResponse found = clientFor(null).serverPlayer(subject.toString());
+            if (found == null || found.playerId() == null) {
+                throw new IOException("the vault named no player");
+            }
+            Linked linked = new Linked(found.playerId(), found.username() == null ? "" : found.username());
+            links.put(subject, linked);
+            return linked;
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode == 404) {
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    private void startLink(UUID id, String name, ServerGamePacketListenerImpl connection) throws InterruptedException {
+        try {
+            Payloads.LinkCode code = linkFlow.start(id, name);
+            // Gone if the player left meanwhile.
+            if (linkCodes.replace(id, ASKING, code)) {
+                send(connection, code);
+                schedulePoll(id, connection, code);
+            }
+        } catch (IOException | JsonParseException e) {
+            linkCodes.remove(id, ASKING);
+            boolean tooMany = e instanceof VaultApiClient.VaultApiException refused && refused.statusCode == 429;
+            pushStatus(id, connection, statusOf(links.get(id), 0,
+                tooMany ? "Too many link codes. Wait a few minutes." : Text.NO_VAULT));
+        }
+    }
+
+    private void schedulePoll(UUID id, ServerGamePacketListenerImpl connection, Payloads.LinkCode code) {
+        try {
+            statuses.schedule(guarded("link", () -> pollLink(id, connection, code)), LINK_POLL_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException e) {
+            Log.LOGGER.debug("stopping, so no more link checks");
+        }
+    }
+
+    private void pollLink(UUID id, ServerGamePacketListenerImpl connection, Payloads.LinkCode code)
+            throws InterruptedException {
+        if (linkCodes.get(id) != code) {
+            return;
+        }
+        LinkFlow.Progress progress = linkFlow.poll(code);
+        if (progress == LinkFlow.Progress.WAITING) {
+            schedulePoll(id, connection, code);
+            return;
+        }
+        linkCodes.remove(id, code);
+        // Asked again rather than taken from the poll, and also after an expiry: the
+        // answer that said "linked" may be the one that got lost.
+        links.remove(id);
+        lastStatus.remove(id);
+        refresh(id, connection);
+    }
+
+    private void refreshAll() throws InterruptedException {
+        for (Map.Entry<UUID, ServerGamePacketListenerImpl> entry : greeted.entrySet()) {
+            refresh(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void refresh(UUID id, ServerGamePacketListenerImpl connection) throws InterruptedException {
+        if (!trusted()) {
+            pushStatus(id, connection, statusOf(null, 0, NO_IDENTITY));
+            return;
+        }
+        Linked linked = null;
+        try {
+            linked = findLink(id);
+            if (linked == null) {
+                pushStatus(id, connection, statusOf(null, 0, ""));
+                return;
+            }
+            VaultApiClient.WalletResponse wallet = clientFor(linked.playerId()).getWallet();
+            if (wallet == null) {
+                throw new IOException("the vault gave no balance");
+            }
+            pushStatus(id, connection, statusOf(linked, wallet.balance(), ""));
+        } catch (VaultApiClient.VaultApiException e) {
+            if (e.statusCode == 403) {
+                links.remove(id);
+                pushStatus(id, connection, statusOf(null, 0, Text.LINK_AGAIN));
+                return;
+            }
+            if (e.statusCode == 401) {
+                Log.LOGGER.error("The vault does not accept this server's secret. Check {}.", ServerConfig.FILE_NAME);
+            }
+            pushStatus(id, connection, unreachable(id, linked));
+        } catch (IOException | JsonParseException e) {
+            pushStatus(id, connection, unreachable(id, linked));
+        }
+    }
+
+    /** Keeps the last known balance on screen. */
+    private Payloads.Status unreachable(UUID id, Linked linked) {
+        Payloads.Status last = lastStatus.get(id);
+        return statusOf(linked, last == null ? 0 : last.balance(), Text.NO_VAULT);
+    }
+
+    private Payloads.Status statusOf(Linked linked, long balance, String problem) {
+        return new Payloads.Status(Protocol.VERSION, server.getMotd(), linked != null,
+            linked == null ? "" : linked.username(), balance, problem);
+    }
+
+    private void pushStatus(UUID id, ServerGamePacketListenerImpl connection, Payloads.Status status) {
+        if (greeted.get(id) == connection && !status.equals(lastStatus.put(id, status))) {
+            send(connection, status);
+        }
+    }
+
+    // ---- Sending ----
+
+    private void respond(ServerGamePacketListenerImpl connection, Payloads.Request request, Reply reply) {
+        send(connection, new Payloads.Response(request.requestId(), reply.result(), reply.json(), reply.message()));
+    }
+
+    /**
+     * To the connection that asked. Request ids start again on the next one, so an
+     * answer that arrives late must not reach it.
+     */
+    private void send(ServerGamePacketListenerImpl connection, CustomPacketPayload payload) {
+        server.execute(() -> {
+            ServerPlayer player = connection.getPlayer();
+            if (!player.hasDisconnected() && ServerPlayNetworking.canSend(connection, payload.type())) {
+                ServerPlayNetworking.send(player, payload);
+            }
+        });
+    }
+
+    private interface Task {
+        void run() throws InterruptedException;
+    }
+
+    private static void submit(ExecutorService executor, String name, Task task) {
+        try {
+            executor.execute(guarded(name, task));
+        } catch (RejectedExecutionException e) {
+            Log.LOGGER.debug("stopping, so {} did not run", name);
+        }
+    }
+
+    /** A task that throws would otherwise end its schedule for good. */
+    private static Runnable guarded(String name, Task task) {
+        return () -> {
+            try {
+                task.run();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                Log.LOGGER.error("vault {} failed", name, e);
+            }
+        };
+    }
+}

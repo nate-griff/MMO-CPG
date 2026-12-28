@@ -27,11 +27,6 @@ public record PendingEntry(
         return new PendingEntry(key, kind, playerId, vaultUrl, null, item, null);
     }
 
-    static PendingEntry delivery(ClaimFile.ClaimRecord claim, List<VaultApiClient.LiveItemState> states) {
-        return new PendingEntry(claim.claimId(), Kind.DELIVERY, claim.playerId(), claim.vaultUrl(),
-            claim.sessionId(), null, List.copyOf(states));
-    }
-
     /** False for one that was read back damaged. */
     boolean isUsable() {
         return key != null && kind != null && playerId != null && vaultUrl != null
