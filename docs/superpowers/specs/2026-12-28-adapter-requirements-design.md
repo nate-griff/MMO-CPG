@@ -143,7 +143,7 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 
 **What it takes from 1.1:** sections 1, 3 and 4 apply unchanged, with "the game" read as the server. Three things must be settled before its protocol is: how the server authenticates (today a token belongs to one player), the request key, and what a client-only token may still do once a server is trusted.
 
-**Can it run alongside?** Yes. The #90 design can run at the same time as this review. Server mod code should wait for those three answers. This changes the order agreed on 2026-12-28 in `AGENTS.md`, which puts 1.5 after Phase 2.
+**Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed. Server mod code should wait for those three answers. The order in `AGENTS.md` is older and still puts 1.5 after Phase 2.
 
 ## Open decisions
 
@@ -154,4 +154,4 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 | 3 | On a shared vault, may a client-only adapter still import and sell? | No. Allow it only on a solo or trusted-friends vault, by operator setting |
 | 4 | Is the request key required before 1.5 ships? | Yes |
 | 5 | Must third-class adapters meet the whole document? | No, only the All rows |
-| 6 | Start 1.5 before Stardew? | Start the #90 design now; decide on code after questions 2 to 4 |
+| 6 | File the Phase 1 gap audit (#55) publicly, now the repo is public? | Yes for ordinary gaps; report security ones privately (`SECURITY.md`) |
