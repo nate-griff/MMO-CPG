@@ -166,7 +166,8 @@ public class AdapterSellTests
         await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
         this.game.Adapter.Tick();
 
-        Assert.Contains(this.game.Messages, m => m.Contains("CODE"));
+        Assert.Equal(new[] { "CODE" }, this.game.LinkCodes);
+        Assert.DoesNotContain(this.game.Messages, m => m.Contains("CODE"));
         Assert.Equal("token", this.game.Settings.Token);
         Assert.Null(this.game.Data);
     }

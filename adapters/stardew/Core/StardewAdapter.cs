@@ -21,6 +21,7 @@ public sealed partial class StardewAdapter
     private Farm? farm;
     private volatile IReadOnlyList<ShopListing> shop = Array.Empty<ShopListing>();
     private volatile bool settingsChanged;
+    private volatile string? linkCode;
     private string? inactiveReason = "Load a farm first.";
     private string? lastWarning;
     private int linking;
@@ -105,6 +106,11 @@ public sealed partial class StardewAdapter
             this.settingsChanged = false;
             this.game.WriteSettings(this.settings);
         }
+        if (this.linkCode is { } code)
+        {
+            this.linkCode = null;
+            this.game.ShowLinkCode(code);
+        }
         while (this.messages.TryDequeue(out var message))
         {
             this.game.Tell(message);
@@ -117,15 +123,14 @@ public sealed partial class StardewAdapter
     /// </summary>
     public async Task SyncAsync(CancellationToken cancel = default)
     {
-        var current = this.farm;
+        if (this.farm is not { } current)
+        {
+            return;
+        }
         var listings = await this.vault.GetShop(cancel).ConfigureAwait(false);
         if (listings.Value is { } list)
         {
             this.shop = list;
-        }
-        if (current is null)
-        {
-            return;
         }
         var report = await current.Box.FlushAsync(this.vault, () => this.settings.Identity, cancel).ConfigureAwait(false);
         this.Announce(report);
@@ -213,7 +218,7 @@ public sealed partial class StardewAdapter
             {
                 this.messages.Enqueue("Warning: this vault address is not encrypted, so others on the network could read your link.");
             }
-            this.messages.Enqueue($"Enter this code on your vault's dashboard: {link.Code}");
+            this.linkCode = link.Code;
             var until = DateTimeOffset.TryParse(link.ExpiresAt, out var expires) ? expires : DateTimeOffset.UtcNow.AddMinutes(10);
             while (DateTimeOffset.UtcNow < until && !cancel.IsCancellationRequested)
             {

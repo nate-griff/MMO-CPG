@@ -33,6 +33,12 @@ public interface IGameWorld
     /// <summary>Stores the vault address and link outside every save (AUTH-3).</summary>
     void WriteSettings(VaultSettings settings);
 
+    /// <summary>
+    /// Shows a link code, to stay on screen until the player has read it. It is
+    /// not to be logged (AUTH-2).
+    /// </summary>
+    void ShowLinkCode(string code);
+
     /// <summary>Shows the player a short message.</summary>
     void Tell(string message);
 }

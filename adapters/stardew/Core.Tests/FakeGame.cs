@@ -36,6 +36,7 @@ internal sealed class FakeGame : IGameWorld
 
     public VaultSettings Settings { get; private set; } = Linked();
     public List<string> Messages { get; } = new();
+    public List<string> LinkCodes { get; } = new();
     public List<string> Mods { get; } = new();
     public List<string> RefuseBesideMods { get; } = new();
 
@@ -167,6 +168,8 @@ internal sealed class FakeGame : IGameWorld
     }
 
     public void WriteSettings(VaultSettings settings) => this.Settings = settings;
+
+    public void ShowLinkCode(string code) => this.LinkCodes.Add(code);
 
     public void Tell(string message) => this.Messages.Add(message);
 

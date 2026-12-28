@@ -1,11 +1,102 @@
+using MmoCpg.Stardew.Core;
 using StardewModdingAPI;
+using StardewValley;
 
 namespace MmoCpg.Stardew;
 
-/// <summary>The mod does nothing yet. It is here so that CI compiles it against the game's API.</summary>
+/// <summary>Connects <see cref="StardewAdapter"/> to SMAPI's events.</summary>
 public sealed class ModEntry : Mod
 {
+    private static readonly TimeSpan SyncEvery = TimeSpan.FromSeconds(60);
+
+    private readonly CancellationTokenSource stop = new();
+    private ModConfig config = new();
+    private SmapiGame game = null!;
+    private StardewAdapter adapter = null!;
+    private Menus menus = null!;
+    private VaultClient client = null!;
+    private Timer? timer;
+
     public override void Entry(IModHelper helper)
     {
+        this.config = helper.ReadConfig<ModConfig>();
+
+        // Outside every save and the Mods folder (AUTH-3).
+        var settings = helper.Data.ReadGlobalData<VaultSettings>(SmapiGame.SettingsKey) ?? new VaultSettings();
+        settings.BaseUrl = this.config.VaultUrl;
+        settings.DropStaleToken();
+        helper.Data.WriteGlobalData(SmapiGame.SettingsKey, settings);
+
+        this.game = new SmapiGame(helper, this.Monitor);
+        this.client = new VaultClient(settings);
+        this.adapter = new StardewAdapter(this.game, this.client, settings, this.config.RefuseBesideMods);
+        this.menus = new Menus(this.adapter, this.Run);
+        this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
+
+        helper.Events.GameLoop.SaveLoaded += (_, _) =>
+        {
+            // Only the host may read save data, and only the host is supported.
+            var data = this.game.IsMultiplayer ? null : this.game.ReadSaveData();
+            var mods = helper.ModRegistry.GetAll().Select(m => m.Manifest.UniqueID).ToList();
+            this.adapter.OnSaveLoaded(Constants.SaveFolderName!, data, mods);
+            this.Run(this.adapter.SyncAsync);
+        };
+        helper.Events.GameLoop.Saving += (_, _) => this.adapter.OnSaving();
+        helper.Events.GameLoop.Saved += (_, _) =>
+        {
+            this.adapter.OnSaved();
+            this.Run(this.adapter.SyncAsync);
+        };
+        helper.Events.GameLoop.ReturnedToTitle += (_, _) =>
+        {
+            this.menus.Forget();
+            this.adapter.OnReturnedToTitle();
+        };
+        helper.Events.GameLoop.UpdateTicked += (_, _) => this.OnTick();
+        helper.Events.Input.ButtonPressed += (_, e) =>
+        {
+            if (e.Button == this.config.MenuKey && Context.IsWorldReady)
+            {
+                this.menus.Open();
+            }
+        };
     }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            this.stop.Cancel();
+            this.timer?.Dispose();
+            this.client?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+
+    private void OnTick()
+    {
+        this.adapter.Tick();
+        this.menus.Tick();
+        if (this.game.LinkCode is { } code && Context.IsPlayerFree)
+        {
+            this.game.LinkCode = null;
+            Game1.drawObjectDialogue($"Enter this code on your vault's dashboard: {code}");
+        }
+    }
+
+    /// <summary>Runs vault work off the game thread (THR-1).</summary>
+    private void Run(Func<CancellationToken, Task> work) => Task.Run(async () =>
+    {
+        try
+        {
+            await work(this.stop.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception e)
+        {
+            this.Monitor.Log($"Vault work failed: {e}", LogLevel.Error);
+        }
+    });
 }
