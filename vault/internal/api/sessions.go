@@ -562,6 +562,12 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 			} else if durability > 1 {
 				durability = 1
 			}
+			// Wear only goes one way: a report never raises what is stored. As
+			// with quantity below, an item repaired in game comes back as worn
+			// as it was last recorded.
+			if current := item.Stats.Durability; current != nil {
+				durability = min(durability, *current)
+			}
 			item.Stats.Durability = &durability
 		}
 		// item.Quantity here is the row's *current* quantity, read via

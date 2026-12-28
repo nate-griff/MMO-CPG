@@ -126,7 +126,7 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		case item.Quantity > economy.MaxTradeQuantity:
 			verdict.Reason = "quantity too large"
 		default:
-			_, rejection, err := importOneTx(ctx, txQueries, playerID, req.GameID, item, mapping, itemsStillInGame)
+			_, rejection, err := importOneTx(ctx, txQueries, caller, req.GameID, item, mapping, itemsStillInGame)
 			if err != nil {
 				log.Printf("preview import for player %s: %v", playerID, err)
 				http.Error(w, "failed to preview import", http.StatusInternalServerError)
@@ -169,7 +169,7 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if key != nil {
-		h.importKeyed(w, r, key, playerID, req.GameID, req.Items)
+		h.importKeyed(w, r, key, caller, req.GameID, req.Items)
 		return
 	}
 
@@ -201,7 +201,7 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		canonicalItem, rejection, err := h.importOne(ctx, playerID, req.GameID, item, mapping)
+		canonicalItem, rejection, err := h.importOne(ctx, caller, req.GameID, item, mapping)
 		if err != nil {
 			// Global Constraint #4: fixed client-facing message, real error
 			// logged server-side only -- importOne's errors wrap internal
@@ -227,8 +227,9 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 // of it done or none of it. A batch that imported nothing is not recorded.
 func (h *ItemsImportHandler) importKeyed(
 	w http.ResponseWriter, r *http.Request, key *requestKey,
-	playerID, gameID string, items []importItemRequest,
+	caller auth.Caller, gameID string, items []importItemRequest,
 ) {
+	playerID := caller.PlayerID
 	ctx := r.Context()
 	fail := func(err error) {
 		log.Printf("import items for player %s: %v", playerID, err)
@@ -263,7 +264,7 @@ func (h *ItemsImportHandler) importKeyed(
 			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "quantity too large"})
 			continue
 		}
-		canonicalItem, rejection, err := importOneTx(ctx, txQueries, playerID, gameID, item, mapping)
+		canonicalItem, rejection, err := importOneTx(ctx, txQueries, caller, gameID, item, mapping)
 		if err != nil {
 			fail(err)
 			return
@@ -298,7 +299,8 @@ func (h *ItemsImportHandler) importKeyed(
 // inside this transaction. A rejected item is rolled back, not committed.
 func (h *ItemsImportHandler) importOne(
 	ctx context.Context,
-	playerID, gameID string,
+	caller auth.Caller,
+	gameID string,
 	item importItemRequest,
 	mapping db.GameItemMapping,
 ) (models.CanonicalItem, *importRejection, error) {
@@ -308,7 +310,7 @@ func (h *ItemsImportHandler) importOne(
 	}
 	defer tx.Rollback()
 
-	canonicalItem, rejection, err := importOneTx(ctx, h.Queries.WithTx(tx), playerID, gameID, item, mapping)
+	canonicalItem, rejection, err := importOneTx(ctx, h.Queries.WithTx(tx), caller, gameID, item, mapping)
 	if err != nil || rejection != nil {
 		return models.CanonicalItem{}, rejection, err
 	}
@@ -332,11 +334,13 @@ const itemsStillInGame importOption = 1
 func importOneTx(
 	ctx context.Context,
 	txQueries *db.Queries,
-	playerID, gameID string,
+	caller auth.Caller,
+	gameID string,
 	item importItemRequest,
 	mapping db.GameItemMapping,
 	opts ...importOption,
 ) (models.CanonicalItem, *importRejection, error) {
+	playerID, vouchedBy := caller.PlayerID, caller.VouchedBy()
 	enchantLevels := make([]int64, len(item.Enchantments))
 	for i, e := range item.Enchantments {
 		enchantLevels[i] = e.Level
@@ -381,6 +385,7 @@ func importOneTx(
 		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
 			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
+			VouchedBy: vouchedBy,
 		})
 		switch {
 		case err == nil:
@@ -439,7 +444,8 @@ func importOneTx(
 		full = !slices.ContainsFunc(checkedOut, func(row db.CanonicalItem) bool {
 			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
 				row.Tier == tier && row.Material.String == mapping.Material.String &&
-				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON)
+				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON) &&
+				row.VouchedBy == vouchedBy
 		})
 	}
 	if full {
@@ -450,6 +456,7 @@ func importOneTx(
 		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
 		OriginGame: gameID, OriginItemID: item.NativeItemID, TagsJson: string(tagsJSON),
+		VouchedBy: vouchedBy,
 	})
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
