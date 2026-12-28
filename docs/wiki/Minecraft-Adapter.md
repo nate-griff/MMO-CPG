@@ -130,8 +130,6 @@ Items are also Locked when the mod sends them into the game and never sees them 
 Phase 1 is a working, tested round trip, but these are real edges — worth knowing before you trust it with items you'd be upset to lose:
 
 - **A failed vault call after removal loses the items.** Import and Sell from Inventory remove the items first, then call the vault. If the vault is unreachable at that moment (or the call is interrupted), the items are gone with no record on the vault side, and nothing retries it. Loss rather than duplication is the deliberate direction, but it is still loss. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104))
-- **Don't leave "Retry closing session" hanging.** The mod forgets a failed-close retry after 30 minutes. If you leave one unresolved that long and then restart the game while the session is still open, a plain **Claim** can reappear and re-send items you already received. Press Retry promptly. ([#116](https://github.com/nate-griff/MMO-CPG/issues/116))
-- **A crash in the first minute of a fresh checkout can duplicate items.** If the game closes mid-claim within roughly a minute of the checkout starting, the vault hasn't yet seen a check-in from it, so an hour later it returns the items to your vault even though you already received them in-world. Until this is fixed, avoid force-closing the game during a claim, and if it happens, don't sell or re-check-out those items — tell your vault's operator. ([#119](https://github.com/nate-griff/MMO-CPG/issues/119))
 - **Locked items need a vault admin** to release (above).
 - **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
 - **Update every install.** A mod older than the claim step does not take part in the claim lock.
