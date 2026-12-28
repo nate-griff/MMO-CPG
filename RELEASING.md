@@ -89,7 +89,7 @@ The released jar is for players and for dedicated servers alike. How to register
 ### Upgrading past v0.1.2: update the vault first, then servers and players
 
 - **Order.** A server with the new mod needs a vault with the `/api/server` routes. With an older vault, players cannot link and nothing is moved. Older mods keep working with the new vault.
-- **Shop saves check prices across games.** If you raised the price of potatoes, beetroot, carrots, wheat or pumpkins, saving the Minecraft shop may be refused until you change that crop's Stardew Valley price to match.
+- **Shop saves check prices across games.** If you changed the price of potatoes, beetroot, carrots, wheat or pumpkins, saving the Minecraft shop may be refused until you change that crop's Stardew Valley price too.
 - **Links now belong to one game.** Existing links become Minecraft links, so nobody has to link again.
 - **Players need the new mod to use the server's vault.** An older mod does not know that the server can do the work, and still needs operator rights there.
 - **Put the jar on a server only when you mean to.** Older versions of the mod were ignored by a dedicated server. This one is loaded, and without `config/mmocpg/server.json` it does nothing.
