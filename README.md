@@ -10,6 +10,8 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 **Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
+Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, not in a release yet).
+
 ## Learn more — start with the wiki
 
 The full design lives on the [wiki](../../wiki):
