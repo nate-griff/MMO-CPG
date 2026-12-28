@@ -184,7 +184,21 @@ public class VaultApiClient {
     /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
     public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
     public record ImportPreview(List<ImportVerdict> results) {}
-    public record LiveItemState(@SerializedName("itemId") String itemId, Double durability, Long quantity) {}
+    public record LiveItemState(
+        @SerializedName("itemId") String itemId, Double durability, Long quantity, Boolean unconfirmed
+    ) {
+        public LiveItemState(String itemId, Double durability, Long quantity) {
+            this(itemId, durability, quantity, null);
+        }
+
+        /**
+         * An item that was sent into the game and never seen to arrive. The vault
+         * Locks it, since returning it could duplicate it.
+         */
+        public static LiveItemState unconfirmedItem(String itemId) {
+            return new LiveItemState(itemId, null, null, true);
+        }
+    }
     public record SessionItem(CanonicalItem item, @SerializedName("nativeItemId") String nativeItemId, @SerializedName("durabilityFraction") Double durabilityFraction) {}
     public record SessionResponse(String id, @SerializedName("gameId") String gameId, String status, List<SessionItem> items) {}
     /**
