@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -383,6 +384,54 @@ func TestBuyTwiceStacksOntoExistingRow(t *testing.T) {
 	}
 	if items[0].Subcategory != "Coal" || items[0].Quantity != 8 {
 		t.Fatalf("expected Coal x8 in one row, got %+v", items[0])
+	}
+}
+
+func TestBuyStackingOverflowIsRejectedNotSilentlyWrapped(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	if _, err := sqlDB.Exec(`UPDATE wallets SET balance = 1000 WHERE player_id = ?`, player.ID); err != nil {
+		t.Fatalf("funding wallet: %v", err)
+	}
+	if _, err := queries.CreateCanonicalItem(t.Context(), db.CreateCanonicalItemParams{
+		ID: "item-1", OwnerID: player.ID, Category: "Material", Subcategory: "Coal", Tier: 7,
+		StatsJson: "{}", Quantity: math.MaxInt64, OriginGame: "minecraft", OriginItemID: "shop:Coal", TagsJson: "[]",
+	}); err != nil {
+		t.Fatalf("CreateCanonicalItem: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	rec := postSessionJSON(t, router, cookie, "/api/shop/minecraft/buy", map[string]any{"subcategory": "Coal", "quantity": 1})
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if quantity := getItem(t, queries, "item-1").Quantity; quantity != math.MaxInt64 {
+		t.Errorf("stack quantity = %d, want it untouched", quantity)
+	}
+	if balance := walletBalance(t, queries, player.ID); balance != 1000 {
+		t.Errorf("balance = %d, want 1000", balance)
+	}
+}
+
+func TestSellSumsLargeStacksWithoutOverflowing(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	now := time.Now().UTC()
+	insertStoredCoalStackAt(t, sqlDB, "item-1", player.ID, math.MaxInt64, now.Add(-time.Hour))
+	insertStoredCoalStackAt(t, sqlDB, "item-2", player.ID, math.MaxInt64, now)
+	cookie := seedSession(t, sessions, player.ID)
+
+	if rec := postSell(t, router, cookie, "Coal", 1); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if quantity := getItem(t, queries, "item-1").Quantity; quantity != math.MaxInt64-1 {
+		t.Errorf("oldest stack quantity = %d, want one fewer", quantity)
+	}
+	if quantity := getItem(t, queries, "item-2").Quantity; quantity != math.MaxInt64 {
+		t.Errorf("newer stack quantity = %d, want it untouched", quantity)
 	}
 }
 
@@ -1184,5 +1233,45 @@ func TestSellRejects400ForUnlistedSubcategoryButReturns500ForGenuineDriverFailur
 	rec = postSell(t, router, cookie, "Coal", 1)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 for a genuine driver failure loading the listing, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Buying more of a stack the vault already holds takes no slot. A purchase
+// that would need a new one is refused and must not touch the wallet.
+func TestBuyInAFullVaultOnlyStacks(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 1})
+	if _, err := sqlDB.Exec(`UPDATE wallets SET balance = 100000 WHERE player_id = ?`, player.ID); err != nil {
+		t.Fatalf("funding wallet: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	buy := func(subcategory string) *httptest.ResponseRecorder {
+		return postSessionJSON(t, router, cookie, "/api/shop/minecraft/buy", map[string]any{"subcategory": subcategory, "quantity": 2})
+	}
+
+	for i := range 2 {
+		if rec := buy("Coal"); rec.Code != http.StatusOK {
+			t.Fatalf("coal purchase %d: expected 200, got %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 || items[0].Quantity != 4 {
+		t.Fatalf("expected one coal stack of 4, got %+v", items)
+	}
+
+	before := walletBalance(t, queries, player.ID)
+	if rec := buy("Diamond"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a purchase that needs a new slot, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if after := walletBalance(t, queries, player.ID); after != before {
+		t.Errorf("a refused purchase changed the balance from %d to %d", before, after)
+	}
+	if n := countOwnedItems(t, sqlDB, player.ID); n != 1 {
+		t.Errorf("expected no new row, found %d rows", n)
 	}
 }

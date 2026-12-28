@@ -984,6 +984,25 @@ class ShopTabTest {
         assertNull(result.abortReason());
     }
 
+    /** The vault's verdict is about the item, so asking again would only lose another stack. */
+    @Test
+    void aRefusedItemsOtherStacksAreLeftAlone() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5),
+            stack(2, SWORD_ITEM, 1),
+            stack(3, COAL_ITEM, 5)
+        ), removed, inventorySellButton());
+
+        assertEquals(List.of(0, 1, 3), removed.attemptedSlots);
+        assertEquals(2, result.soldCount());
+        assertEquals(1, result.lostCount());
+        assertNull(result.abortReason());
+    }
+
     /**
      * The other side of that rule: anything that is <em>not</em> an ordinary
      * 400 is the vault being unwell, so the run stops rather than retrying it
@@ -1392,6 +1411,41 @@ class ShopTabTest {
         assertTrue(tab.inventorySellStatus().contains("not loaded"), tab.inventorySellStatus());
     }
 
+    /** The listings on screen may be older than the shop, so the sale goes by a fresh read. */
+    @Test
+    void sellInventoryGoesByWhatTheShopBuysNow() {
+        listingServer("{\"category\":\"Material\",\"subcategory\":\"Sword\",\"sellPrice\":3,\"buyPrice\":7,"
+            + "\"nativeItemId\":\"" + SWORD_ITEM + "\"}");
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.withCurrentListings(client, button, current -> tab.sellListedFromInventory(
+            client, current, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { }));
+        assertFalse(button.active, "a second press must be blocked while the shop is read");
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) the shop does not buy"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventoryStopsWhenTheShopCannotBeRead() {
+        failListingWith(500, "boom");
+        Button button = inventorySellButton();
+        AtomicInteger started = new AtomicInteger();
+
+        tab.withCurrentListings(client, button, current -> started.incrementAndGet());
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(0, started.get());
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("nothing was sold"), tab.inventorySellStatus());
+    }
+
     private static VaultApiClient.ShopListing mappedListing(String subcategory, String nativeItemId) {
         return new VaultApiClient.ShopListing("Material", subcategory, 3, 7, nativeItemId);
     }
@@ -1723,29 +1777,35 @@ class ShopTabTest {
         assertTrue(button.active, "nothing was dispatched, so the button was never disabled to begin with");
     }
 
-    /**
-     * Mirrors {@code aRefusedStackIsLostButDoesNotAbortTheRun}'s ordinary-400
-     * rule for the row-scoped loop. Issues #76/#78 changed what "refused"
-     * means here: the stack's removal is confirmed <em>before</em> the sale
-     * is attempted, so a 400 no longer leaves it untouched — it is lost, but
-     * the run still moves on to the next matching stack toward the target.
-     */
+    /** Every matching stack is the same item, so one refusal means the rest would be refused too. */
     @Test
-    void aRefusedStackIsLostButDoesNotAbortARowSellRun() {
-        sellDirectServerPricingOnly(COAL_ITEM);
+    void aRefusedStackStopsARowSellRunBeforeTheNextStackIsRemoved() {
+        sellDirectServer(body -> 400);
         FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
 
-        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 5L, List.of(
-            stack(0, SWORD_ITEM, 1),
+        ShopTab.RowSellResult result = sellRowFromInventoryToCompletion(COAL, 10L, List.of(
+            stack(0, COAL_ITEM, 5),
             stack(1, COAL_ITEM, 5)
         ), adjusted, tradeButton());
 
-        assertEquals(5, result.soldQuantity());
-        assertTrue(result.reachedTarget());
-        assertNull(result.abortReason(), "an ordinary 400 must not abort a row sell run");
-        assertEquals(List.of(0, 1), adjusted.confirmedSlots,
-            "both stacks were adjusted — the refused one is lost, not spared");
+        assertEquals(0, result.soldQuantity());
+        assertFalse(result.reachedTarget());
+        assertNotEquals(null, result.abortReason());
+        assertEquals(List.of(0), adjusted.confirmedSlots, "nothing after the refusal may be removed");
+        assertEquals(1, sellDirectRequests.size());
+        assertTrue(tab.statusIsError());
         assertTrue(tab.statusMessage().contains("may be lost"), tab.statusMessage());
+    }
+
+    @Test
+    void aRowIsOnlySoldFromInventoryWhenItsListingPays() {
+        tab.layoutForTests(List.of(
+            mappedListing(COAL, COAL_ITEM),
+            new VaultApiClient.ShopListing("Material", "Gravel", 0, 7, "minecraft:gravel")), 2);
+
+        assertTrue(tab.shopPaysFor(COAL));
+        assertFalse(tab.shopPaysFor("Gravel"));
+        assertFalse(tab.shopPaysFor("Iron"));
     }
 
     /** Mirrors {@code aServerErrorAbortsTheRestOfTheRun}'s abort rule for the row-scoped loop. */
