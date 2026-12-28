@@ -139,7 +139,7 @@ func TestEligibilityDeniesCategoryWithNoImportRule(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	const insertTrinket = `INSERT INTO canonical_items
 		(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
-		VALUES (?, ?, 'Trinket', 'Amulet', 1, '{}', 'other', 'other:amulet', '[]', 'Stored')`
+		VALUES (?, ?, 'Trinket', 'Amulet', 1, '{}', 'minecraft', 'minecraft:amulet', '[]', 'Stored')`
 	if _, err := sqlDB.Exec(insertTrinket, "item-1", player.ID); err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
@@ -182,16 +182,16 @@ func TestEvaluateEligibilityRuleMatrix(t *testing.T) {
 		wantEligible bool
 		wantReason   string
 	}{
-		{"allowed under max tier", models.CanonicalItem{ID: "a", Category: "Weapon", Tier: 7}, true, ""},
-		{"allowed exactly at max tier", models.CanonicalItem{ID: "b", Category: "Weapon", Tier: 10}, true, ""},
-		{"allowed over max tier", models.CanonicalItem{ID: "c", Category: "Weapon", Tier: 11}, false, "tier too high"},
-		{"rule present but disallowed", models.CanonicalItem{ID: "d", Category: "Armor", Tier: 1}, false, "category not accepted"},
-		{"allowed with no max tier", models.CanonicalItem{ID: "e", Category: "Tool", Tier: 9999}, true, ""},
-		{"no rule row at all", models.CanonicalItem{ID: "f", Category: "Trinket", Tier: 1}, false, "category not accepted"},
+		{"allowed under max tier", models.CanonicalItem{ID: "a", OriginGame: "minecraft", Category: "Weapon", Tier: 7}, true, ""},
+		{"allowed exactly at max tier", models.CanonicalItem{ID: "b", OriginGame: "minecraft", Category: "Weapon", Tier: 10}, true, ""},
+		{"allowed over max tier", models.CanonicalItem{ID: "c", OriginGame: "minecraft", Category: "Weapon", Tier: 11}, false, "tier too high"},
+		{"rule present but disallowed", models.CanonicalItem{ID: "d", OriginGame: "minecraft", Category: "Armor", Tier: 1}, false, "category not accepted"},
+		{"allowed with no max tier", models.CanonicalItem{ID: "e", OriginGame: "minecraft", Category: "Tool", Tier: 9999}, true, ""},
+		{"no rule row at all", models.CanonicalItem{ID: "f", OriginGame: "minecraft", Category: "Trinket", Tier: 1}, false, "category not accepted"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := evaluateEligibility(tc.item, rules)
+			got := evaluateEligibility(tc.item, "minecraft", rules)
 			if got.ItemID != tc.item.ID {
 				t.Errorf("expected itemId %q, got %q", tc.item.ID, got.ItemID)
 			}
@@ -209,7 +209,7 @@ func TestEvaluateEligibilityRuleMatrix(t *testing.T) {
 // game-with-no-configured-rules case (an unknown gameId, or one whose seed was
 // never applied): denied by default, never a silent allow-all.
 func TestEvaluateEligibilityDeniesWhenRuleSetEmpty(t *testing.T) {
-	got := evaluateEligibility(models.CanonicalItem{ID: "a", Category: "Weapon", Tier: 1}, nil)
+	got := evaluateEligibility(models.CanonicalItem{ID: "a", OriginGame: "minecraft", Category: "Weapon", Tier: 1}, "minecraft", nil)
 	if got.Eligible {
 		t.Fatalf("expected an empty rule set to deny everything, got %+v", got)
 	}
@@ -464,7 +464,7 @@ func TestCreateSessionRejectsIneligibleItem(t *testing.T) {
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	const insertTrinket = `INSERT INTO canonical_items
 		(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, vault_state)
-		VALUES (?, ?, 'Trinket', 'Amulet', 1, '{}', 'other', 'other:amulet', '[]', 'Stored')`
+		VALUES (?, ?, 'Trinket', 'Amulet', 1, '{}', 'minecraft', 'minecraft:amulet', '[]', 'Stored')`
 	if _, err := sqlDB.Exec(insertTrinket, "item-1", player.ID); err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
@@ -1460,5 +1460,68 @@ func TestCreateSessionAllowedAfterPriorSessionAbandoned(t *testing.T) {
 	item2 := getItem(t, queries, "item-2")
 	if item2.VaultState != "CheckedOut" {
 		t.Errorf("expected item-2 to be CheckedOut, got %q", item2.VaultState)
+	}
+}
+
+// An item only checks out into the game it came from, even when the other
+// game's import rules would accept its category.
+func TestCheckoutToAnotherGameIsRefused(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 5); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO import_rules (id, game_id, category, allowed) VALUES ('rule-stardew', 'stardew', 'Material', 1)`); err != nil {
+		t.Fatalf("seeding rule: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	rec := postSessionJSON(t, router, cookie, "/api/sessions", map[string]any{"gameId": "stardew", "itemIds": []string{"item-1"}})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, queries, "item-1"); item.VaultState != "Stored" {
+		t.Fatalf("expected the item to stay Stored, got %q", item.VaultState)
+	}
+
+	rec = postSessionJSON(t, router, cookie, "/api/games/stardew/eligibility", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got []eligibilityResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding %q: %v", rec.Body.String(), err)
+	}
+	if len(got) != 1 || got[0].Eligible || got[0].Reason != "from another game" {
+		t.Fatalf("expected one result refused as from another game, got %+v", got)
+	}
+}
+
+func TestEvaluateEligibilitySubcategoryLists(t *testing.T) {
+	list := func(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+	coal := models.CanonicalItem{ID: "a", OriginGame: "minecraft", Category: "Material", Subcategory: "Coal", Tier: 1}
+	cases := []struct {
+		name  string
+		allow sql.NullString
+		deny  sql.NullString
+		want  bool
+	}{
+		{"no lists", sql.NullString{}, sql.NullString{}, true},
+		{"on the allow list", list(`["Coal"]`), sql.NullString{}, true},
+		{"not on the allow list", list(`["Iron"]`), sql.NullString{}, false},
+		{"empty allow list", list(`[]`), sql.NullString{}, false},
+		{"on the deny list", sql.NullString{}, list(`["Coal"]`), false},
+		{"not on the deny list", sql.NullString{}, list(`["Iron"]`), true},
+		{"unreadable allow list", list(`Coal`), sql.NullString{}, false},
+		{"unreadable deny list", sql.NullString{}, list(`Coal`), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := []db.ImportRule{{GameID: "minecraft", Category: "Material", Allowed: 1,
+				SubcategoryAllowlistJson: tc.allow, SubcategoryDenylistJson: tc.deny}}
+			if got := evaluateEligibility(coal, "minecraft", rules); got.Eligible != tc.want {
+				t.Errorf("expected eligible=%v, got %+v", tc.want, got)
+			}
+		})
 	}
 }
