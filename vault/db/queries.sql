@@ -70,7 +70,7 @@ WHERE id = 1
 RETURNING *;
 
 -- name: CreateAdapterToken :one
-INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING *;
+INSERT INTO adapter_tokens (token_hash, player_id, label, game_id) VALUES (?, ?, ?, ?) RETURNING *;
 
 -- A token stops working when it is revoked, or after 90 days without a
 -- request. Every accepted request touches last_used_at, so a game that is
@@ -94,7 +94,7 @@ WHERE player_id = ? AND status = 'Confirmed';
 UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?;
 
 -- name: CreateDeviceLink :one
-INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING *;
+INSERT INTO device_links (code, expires_at, game_id) VALUES (?, ?, ?) RETURNING *;
 
 -- name: GetDeviceLinkByCode :one
 SELECT * FROM device_links WHERE code = ?;

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -55,7 +57,29 @@ func generateLinkCode() (string, error) {
 	return hex.EncodeToString(buf), nil
 }
 
+// defaultLinkGame is the game a link is for when the adapter names none.
+// Minecraft was the only adapter before links had a game, and its mod sends no
+// body.
+const defaultLinkGame = "minecraft"
+
+// maxGameIDLength bounds what this unauthenticated route will store.
+const maxGameIDLength = 64
+
 func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GameID string `json:"gameId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(req.GameID) > maxGameIDLength {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.GameID == "" {
+		req.GameID = defaultLinkGame
+	}
 	code, err := generateLinkCode()
 	if err != nil {
 		http.Error(w, "failed to create device link", http.StatusInternalServerError)
@@ -68,6 +92,7 @@ func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// UTC. A local timestamp on a host west of UTC (e.g. EDT, UTC-4)
 		// would already appear "expired" relative to CURRENT_TIMESTAMP.
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+		GameID:    req.GameID,
 	})
 	if err != nil {
 		http.Error(w, "failed to create device link", http.StatusInternalServerError)
@@ -194,7 +219,7 @@ func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		txQueries := h.Queries.WithTx(tx)
 
 		if _, err := txQueries.CreateAdapterToken(ctx, db.CreateAdapterTokenParams{
-			TokenHash: hash, PlayerID: link.PlayerID.String, Label: "Minecraft mod",
+			TokenHash: hash, PlayerID: link.PlayerID.String, Label: link.GameID + " mod", GameID: link.GameID,
 		}); err != nil {
 			http.Error(w, "failed to issue token", http.StatusInternalServerError)
 			return

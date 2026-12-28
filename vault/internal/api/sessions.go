@@ -98,7 +98,11 @@ func subcategoryAccepted(rule db.ImportRule, subcategory string) bool {
 func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 
 	storedRows, err := h.Queries.ListItemsByOwnerAndVaultState(ctx, db.ListItemsByOwnerAndVaultStateParams{OwnerID: playerID, VaultState: "Stored"})
 	if err != nil {
@@ -160,13 +164,17 @@ func writeSessionAbandonedConflict(w http.ResponseWriter, sessionID string) {
 // items with no recovery path (issue #63).
 func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	var req struct {
 		GameID  string   `json:"gameId"`
 		ItemIDs []string `json:"itemIds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GameID == "" || len(req.ItemIDs) == 0 {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !allowGame(w, caller, req.GameID) {
 		return
 	}
 	// A repeated id would be written twice into item_ids_json and spawned
@@ -443,7 +451,8 @@ func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.Check
 func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sessionID := chi.URLParam(r, "id")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	session, err := h.Queries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -454,9 +463,13 @@ func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No per-session token is issued (see the spec's deviation note), so this
-	// owner check is the whole authorization story for session routes.
+	// owner check and the game check below are the whole authorization story
+	// for session routes.
 	if session.PlayerID != playerID {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if !allowGame(w, caller, session.GameID) {
 		return
 	}
 	items, err := h.loadSessionItems(ctx, session)
@@ -774,6 +787,9 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load session", http.StatusInternalServerError)
 		return
 	}
+	if !allowGame(w, auth.CallerFrom(r, h.Sessions), session.GameID) {
+		return
+	}
 	if err := validateSessionItemStates(session, states); err != nil {
 		if errors.Is(err, errItemNotInSession) || errors.Is(err, errDuplicateSessionItem) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -838,17 +854,20 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
 
-	_, err = txQueries.ClaimCheckoutSession(ctx, db.ClaimCheckoutSessionParams{
+	caller := auth.CallerFrom(r, h.Sessions)
+	session, err := txQueries.ClaimCheckoutSession(ctx, db.ClaimCheckoutSessionParams{
 		ClaimID:  sql.NullString{String: req.ClaimID, Valid: true},
 		ID:       chi.URLParam(r, "id"),
-		PlayerID: auth.PlayerID(r, h.Sessions),
+		PlayerID: caller.PlayerID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err := h.requireOwnedActiveSession(r, txQueries)
+		session, err := h.requireOwnedActiveSession(r, txQueries)
 		switch {
 		case err == nil:
 			// Ours and Active, so the claim_id is what didn't match.
-			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			if allowGame(w, caller, session.GameID) {
+				http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			}
 		case errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned):
 			http.Error(w, "session not found or not active", http.StatusNotFound)
 		default:
@@ -858,6 +877,10 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		http.Error(w, "failed to claim session", http.StatusInternalServerError)
+		return
+	}
+	// The deferred rollback undoes the claim of a session of another game.
+	if !allowGame(w, caller, session.GameID) {
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -944,7 +967,8 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	txQueries := h.Queries.WithTx(tx)
 
 	sessionID := chi.URLParam(r, "id")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	session, err := txQueries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -961,6 +985,9 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		// existing refusal to confirm another player's session id even
 		// exists.
 		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if !allowGame(w, caller, session.GameID) {
 		return
 	}
 	late := false
@@ -1082,8 +1109,12 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 
 func (h *SessionsHandler) Active(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	gameID := r.URL.Query().Get("gameId")
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	session, err := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{PlayerID: playerID, GameID: gameID})
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "no active session", http.StatusNotFound)
