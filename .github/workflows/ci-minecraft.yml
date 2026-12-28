@@ -146,8 +146,13 @@ jobs:
       - name: Play
         working-directory: adapters/minecraft
         timeout-minutes: 15
+        env:
+          MMOCPG_SERVER_TEST: "true"
         run: |
-          timeout --kill-after=15 840 xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew runClientGameTest --no-daemon
+          set -o pipefail
+          timeout --kill-after=15 840 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./gradlew runClientGameTest --no-daemon 2>&1 | tee "$WORK/client.log"
+          grep -qF 'ROUND TRIP complete' "$WORK/client.log" || { echo "::error::The round trip did not run"; exit 1; }
       - name: Check that no log shows the secret
         if: ${{ !cancelled() }}
         run: |

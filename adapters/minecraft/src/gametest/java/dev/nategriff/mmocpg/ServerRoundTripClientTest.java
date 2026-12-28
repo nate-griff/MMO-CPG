@@ -37,7 +37,8 @@ import java.util.function.BooleanSupplier;
  * in the middle of an import and of a claim, and nothing may be lost or doubled.
  *
  * <p>The server is the built jar in its own process, and the vault is a real one.
- * CI starts both behind scripts/servertest/harness.py, without which this fails.
+ * CI starts both behind scripts/servertest/harness.py and sets MMOCPG_SERVER_TEST.
+ * Without that this does nothing, so that other client game tests can run alone.
  */
 @SuppressWarnings("UnstableApiUsage")
 public class ServerRoundTripClientTest implements FabricClientGameTest {
@@ -54,6 +55,10 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
 
     @Override
     public void runTest(ClientGameTestContext context) {
+        if (!"true".equals(System.getenv("MMOCPG_SERVER_TEST"))) {
+            System.out.println("ROUND TRIP not run: MMOCPG_SERVER_TEST is not set");
+            return;
+        }
         this.context = context;
         try {
             step("connect", this::connect);
@@ -66,6 +71,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
             check(vault().contains("bearer=0"), "the client made vault calls of its own");
             check(!Files.exists(FabricLoader.getInstance().getConfigDir().resolve("mmocpg").resolve("adapter-token.json")),
                 "the client got a token of its own");
+            System.out.println("ROUND TRIP complete");
         } finally {
             leave();
         }
