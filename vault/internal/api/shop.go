@@ -128,7 +128,7 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load shop listing", http.StatusInternalServerError)
 		return
 	}
-	items, err := txQueries.ListStoredItemsByOwnerAndSubcategory(r.Context(), db.ListStoredItemsByOwnerAndSubcategoryParams{OwnerID: playerID, Subcategory: req.Subcategory})
+	items, err := txQueries.ListStoredItemsByOwnerAndSubcategory(r.Context(), db.ListStoredItemsByOwnerAndSubcategoryParams{OwnerID: playerID, Subcategory: req.Subcategory, OriginGame: gameID})
 	if err != nil {
 		http.Error(w, "failed to load stored items", http.StatusInternalServerError)
 		return
