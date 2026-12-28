@@ -119,7 +119,7 @@ import java.util.concurrent.TimeoutException;
  * Go handlers read it as exactly that:
  *
  * <ul>
- *   <li>{@code Heartbeat} with {@code {"items": []}} — {@code validateSessionItemStates}
+ *   <li>{@code Heartbeat} with {@code "items": []} — {@code validateSessionItemStates}
  *       passes trivially, {@code applyLiveState} is a no-op loop, and
  *       {@code UpdateCheckoutSessionHeartbeat} still bumps {@code last_heartbeat_at}.
  *       A content-free "still alive" ping, which is all this needs.</li>
@@ -275,11 +275,16 @@ public class CheckoutSessionKeeper {
                 activeId = session.id();
                 if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(activeId) != null
                         || PendingReconcileTracker.INSTANCE.isClaimUnresolved(activeId)) {
-                    client.heartbeat(activeId, List.of());
+                    client.heartbeat(activeId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(activeId));
                 }
             } catch (VaultApiClient.VaultApiException e) {
-                if (e.statusCode != HTTP_NOT_FOUND) {
+                // A refused heartbeat must not hold up the reports of other
+                // sessions. A failed lookup must: the active one is unknown.
+                if (activeId == null && e.statusCode != HTTP_NOT_FOUND) {
                     throw e;
+                }
+                if (activeId != null) {
+                    MmoCpgMod.LOGGER.debug("checkout session heartbeat failed", e);
                 }
             }
             deliverLateReports(client, activeId);
