@@ -133,6 +133,25 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
+    public async Task ARefusalDuringTheSaveWaitsUntilItIsOnDisk()
+    {
+        await this.Box();
+        this.vault.Faults = name => name == "SellDirect" ? Fault.Offline : Fault.None;
+        await this.game.Sleep(); // saved, but the sale never reached the vault
+        this.vault.Faults = _ => Fault.None;
+        this.vault.Shop.Clear();
+
+        this.game.Adapter!.OnSaving();
+        await this.game.Adapter.SyncAsync();
+        this.game.Adapter.Tick();
+        Assert.Equal(0, this.game.CountOf(Parsnip));
+
+        this.game.Adapter.OnSaved();
+        this.game.Adapter.Tick();
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+    }
+
+    [Fact]
     public async Task AStackCanBeTakenBackBeforeSleep()
     {
         await this.Box();
