@@ -482,11 +482,11 @@ class InventoryScannerTest {
         VaultApiClient.ImportItem scanned = new VaultApiClient.ImportItem(
             "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(sharp, unbreaking));
 
-        org.junit.jupiter.api.Assertions.assertTrue(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+        org.junit.jupiter.api.Assertions.assertTrue(StackRules.sameStack(scanned, new VaultApiClient.ImportItem(
             "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(unbreaking, sharp))));
-        org.junit.jupiter.api.Assertions.assertFalse(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+        org.junit.jupiter.api.Assertions.assertFalse(StackRules.sameStack(scanned, new VaultApiClient.ImportItem(
             "minecraft:diamond_sword", 1, 99L, 1561L, java.util.List.of(sharp, unbreaking))));
-        org.junit.jupiter.api.Assertions.assertFalse(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+        org.junit.jupiter.api.Assertions.assertFalse(StackRules.sameStack(scanned, new VaultApiClient.ImportItem(
             "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(sharp))));
     }
 
@@ -495,12 +495,12 @@ class InventoryScannerTest {
     @Test
     void aPlainDamagedOrRepairedStackLosesNothing() {
         ItemStack sword = new ItemStack(Items.IRON_SWORD, 1);
-        assertNull(InventoryScanner.dataNotKept(sword));
+        assertNull(StackRules.dataNotKept(sword));
 
         sword.set(DataComponents.DAMAGE, 12);
         sword.set(DataComponents.REPAIR_COST, 3);
 
-        assertNull(InventoryScanner.dataNotKept(sword));
+        assertNull(StackRules.dataNotKept(sword));
     }
 
     @Test
@@ -508,6 +508,6 @@ class InventoryScannerTest {
         ItemStack sword = new ItemStack(Items.IRON_SWORD, 1);
         sword.set(DataComponents.CUSTOM_NAME, Component.literal("Sting"));
 
-        assertEquals("custom name", InventoryScanner.dataNotKept(sword));
+        assertEquals("custom name", StackRules.dataNotKept(sword));
     }
 }

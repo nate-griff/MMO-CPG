@@ -8,10 +8,13 @@
 		"nate-griff"
 	],
 	"license": "LGPL-3.0-only",
-	"environment": "client",
+	"environment": "*",
 	"entrypoints": {
 		"client": [
 			"dev.nategriff.mmocpg.MmoCpgMod"
+		],
+		"server": [
+			"dev.nategriff.mmocpg.server.MmoCpgServer"
 		]
 	},
 	"mixins": [
