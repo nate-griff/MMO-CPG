@@ -16,4 +16,10 @@ public sealed class ModConfig
     /// off (PLAT-1). Which mods belong here is not decided, so it starts empty.
     /// </summary>
     public List<string> RefuseBesideMods { get; set; } = new();
+
+    /// <summary>
+    /// Watches play and writes a PASS or FAIL report of the hand-run checks. On
+    /// while the mod is a test build.
+    /// </summary>
+    public bool Checker { get; set; } = true;
 }
