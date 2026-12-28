@@ -79,7 +79,15 @@ jobs:
             PRERELEASE_FLAG="--prerelease"
           fi
 
-          gh release create "$TAG" --title "$TAG" --generate-notes $PRERELEASE_FLAG
+          # Hand-written notes if docs/releases/<tag>.md exists, else GitHub's.
+          NOTES_FILE="docs/releases/${TAG}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            NOTES=(--notes-file "$NOTES_FILE")
+          else
+            NOTES=(--generate-notes)
+          fi
+
+          gh release create "$TAG" --title "$TAG" "${NOTES[@]}" $PRERELEASE_FLAG
 
           # Upload only the real distributable jar, not the -sources.jar.
           for jar in adapters/minecraft/build/libs/mmo-cpg-minecraft-*.jar; do
