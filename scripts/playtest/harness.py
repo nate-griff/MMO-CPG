@@ -22,7 +22,8 @@ PLAYER = "playtest-player"
 DASHBOARD_TOKEN = "playtest-dashboard-token"  # throwaway, only ever valid on this runner
 ADMIN_TOKEN_FILE = sys.argv[2] if len(sys.argv) > 2 else None
 # One-shot faults: each applies to the next matching request only.
-FAULTS = ("delay-claim", "delay-preview", "blank-claim", "fail-reconcile")
+FAULTS = ("delay-claim", "delay-preview", "blank-claim", "fail-reconcile",
+          "delay-create", "delay-reconcile", "delay-link")
 state = {"crash_armed": False, "dead": False, "faults": set()}
 
 
@@ -123,10 +124,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.take("fail-reconcile", "/reconcile"):
             return self.reply(500, b"injected failure", "text/plain")
         # Under the mod's 10 s request timeout.
-        if self.take("delay-claim", "/claim") or self.take("delay-preview", "/import/preview"):
+        if (self.take("delay-claim", "/claim") or self.take("delay-preview", "/import/preview")
+                or self.take("delay-create", "/api/sessions") or self.take("delay-reconcile", "/reconcile")
+                or self.take("delay-link", "/link/start")):
             time.sleep(9)
         req = urllib.request.Request(VAULT + self.path, data=body, method=self.command)
-        for name in ("Authorization", "Content-Type"):
+        for name in ("Authorization", "Content-Type", "Cookie"):
             if self.headers.get(name):
                 req.add_header(name, self.headers[name])
         try:

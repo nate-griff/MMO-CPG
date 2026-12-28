@@ -95,6 +95,8 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("a running claim blocks Import and Sell", () -> claimBlocksOthers(command));
                 scenario("a running import blocks Sell", () -> importBlocksSell(command));
                 scenario("a failed session close is kept and can be retried", () -> failedClose(command));
+                scenario("a slow vault does not stall the buttons", () -> slowVault(command));
+                scenario("unlinking from the dashboard offers a fresh link", () -> unlinkAndRelink());
                 scenario("an unconfirmed claim gives nothing", () -> blankClaim(command));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
@@ -402,6 +404,55 @@ public class VaultPlaytest implements FabricClientGameTest {
         closeScreen();
     }
 
+    private void slowVault(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        importEverything("slow");
+        openVault();
+        press("Checkout");
+        await("the vault list", () -> checkboxCount() > 0);
+        context.waitTicks(5);
+        AbstractWidget box = context.computeOnClient(mc -> checkboxes(mc).get(0));
+        click(box);
+        harness("delay-create");
+        press("Start Checkout (");
+        // press() has already waited a few ticks. A blocked game would have
+        // sat in the click until the vault answered and be showing Claim.
+        check("Start Checkout returned before the vault answered", widget("Starting...") != null);
+        await("the Claim button", () -> widgetActive("Claim"));
+        harness("delay-reconcile");
+        press("Claim");
+        await("the diamonds", () -> count("minecraft:diamond") == 3);
+        await("the closing notice", () -> widget("Closing session...") != null);
+        check("the session was still open while the game kept running", !sessionClosed());
+        await("the vault session to close", this::sessionClosed);
+        settle(2);
+        closeScreen();
+    }
+
+    private void unlinkAndRelink() {
+        harness("reset");
+        post("/api/players/me/adapter-tokens/revoke", "");
+        // The wallet poll is the next request the mod makes with its token.
+        settle(8);
+        openVault();
+        check("the unlinked mod offers to link again",
+            widget("Link this game to your vault") != null && widget("Import") == null);
+        shot("unlinked");
+        harness("delay-link");
+        press("Link this game to your vault");
+        check("asking for a code returned before the vault answered", !widgetActive("Link this game to your vault"));
+        await("a link code", () -> widgetActive("Copy code"));
+        press("Copy code");
+        String code = context.computeOnClient(mc -> mc.keyboardHandler.getClipboard()).trim();
+        post("/api/players/me/link-device", "{\"code\":\"" + code + "\"}");
+        settle(8);
+        closeScreen();
+        openVault();
+        check("the mod is linked again", widget("Import") != null);
+        closeScreen();
+    }
+
     private void blankClaim(Consumer<String> command) {
         harness("reset");
         stock(command, "minecraft:diamond 3");
@@ -680,9 +731,11 @@ public class VaultPlaytest implements FabricClientGameTest {
         send(HttpRequest.newBuilder(URI.create(BASE + "/__harness/" + action)).GET());
     }
 
+    /** As the player on the dashboard: account routes refuse a mod token. */
     private void post(String path, String body) {
+        String session = send(HttpRequest.newBuilder(URI.create(BASE + "/__harness/admin-session")).GET()).trim();
         send(HttpRequest.newBuilder(URI.create(BASE + path))
-            .header("Authorization", "Bearer playtest-dashboard-token")
+            .header("Cookie", "session=" + session)
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body)));
     }

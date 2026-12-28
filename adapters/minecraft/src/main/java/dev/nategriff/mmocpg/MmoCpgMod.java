@@ -18,6 +18,9 @@ public class MmoCpgMod implements ClientModInitializer {
         VaultConfig.Settings settings = VaultConfig.load(configDir);
         LinkManager linkManager = new LinkManager(configDir, settings.baseUrl(), settings.useNamespacedCommands());
         linkManager.loadSavedToken();
+        if (VaultAddress.sendsUnencrypted(settings.baseUrl())) {
+            LOGGER.warn("The vault address uses http:// to another machine, so the link token is sent unencrypted.");
+        }
         // Started once, for the life of the process: keeps a claimed session
         // whose close failed open for a retry, and hands an unclaimed session's
         // items back if the player quits.

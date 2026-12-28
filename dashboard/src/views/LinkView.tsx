@@ -1,10 +1,26 @@
 import { useState } from "react";
-import { linkDevice } from "../api";
+import { linkDevice, unlinkAllGames } from "../api";
 
 export default function LinkView() {
   const [code, setCode] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  async function handleUnlink() {
+    if (!window.confirm("Unlink every game linked to your vault? Each one will need a new code.")) {
+      return;
+    }
+    setSubmitting(true);
+    setStatus(null);
+    try {
+      const count = await unlinkAllGames();
+      setStatus(`Unlinked ${count} ${count === 1 ? "link" : "links"}.`);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Unlink failed");
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -31,6 +47,10 @@ export default function LinkView() {
           Link
         </button>
       </form>
+      <p>Lost a computer, or shared its files? Unlinking makes every linked game ask for a new code.</p>
+      <button type="button" onClick={handleUnlink} disabled={submitting}>
+        Unlink all games
+      </button>
       {status && <p>{status}</p>}
     </div>
   );
