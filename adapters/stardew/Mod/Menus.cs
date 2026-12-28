@@ -50,6 +50,7 @@ internal sealed partial class Menus
         {
             ("Box the stack I'm holding (sells after sleep)", this.adapter.SellHeld),
             ($"Sell box ({this.adapter.SellBox.Count})", () => this.ShowSellBox(0)),
+            ("Buy", () => this.ShowShop(0)),
             ("Order delivery of what I bought", this.Order),
             ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)})", this.adapter.OpenParcels),
             ("Link to my vault", this.Link),
@@ -73,6 +74,35 @@ internal sealed partial class Menus
             choices.Add(("More", () => this.ShowSellBox(from + PerPage)));
         }
         this.Ask(box.Count == 0 ? "The sell box is empty." : "Sell box", choices);
+    }
+
+    private void ShowShop(int from)
+    {
+        var listings = this.adapter.Shop.Where(l => l.NativeItemId is not null && l.BuyPrice > 0).ToList();
+        var choices = new List<(string Label, Action Chosen)>();
+        foreach (var listing in listings.Skip(from).Take(PerPage))
+        {
+            choices.Add(($"{SmapiGame.NameOf(listing.NativeItemId!)}: {listing.BuyPrice} coins each", () => this.ShowQuantities(listing)));
+        }
+        if (from + PerPage < listings.Count)
+        {
+            choices.Add(("More", () => this.ShowShop(from + PerPage)));
+        }
+        this.Ask(listings.Count == 0 ? "The price list has not arrived yet." : "Buy what?", choices);
+    }
+
+    private void ShowQuantities(ShopListing listing)
+    {
+        var choices = new[] { 1, 5, 25, 100 }
+            .Select(n => ($"{n} for {n * listing.BuyPrice} coins", (Action)(() => this.Buy(listing.Subcategory, n))))
+            .ToList();
+        this.Ask($"How many {SmapiGame.NameOf(listing.NativeItemId!)}?", choices);
+    }
+
+    private void Buy(string subcategory, int quantity)
+    {
+        var buying = this.adapter.Buy(subcategory, quantity);
+        this.run(_ => buying);
     }
 
     private void Order()
