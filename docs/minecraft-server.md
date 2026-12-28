@@ -35,13 +35,13 @@ If the secret may have leaked, change it under **Game servers** (players stay li
 
 - An approved server can do anything to a player's vault that their own mod could, even while they are offline. Approve only servers you trust. A player can remove one on the dashboard at any time.
 - The vault cannot check what a server or a player's own mod reports. Whoever hands out items on the server hands out items in the vault, so register only servers whose operators you trust with that.
-- Players in creative or spectator mode cannot import or sell from their inventory.
+- Players in creative or spectator mode cannot import, claim or sell from their inventory.
 - Check [Minecraft's usage terms](https://github.com/nate-griff/MMO-CPG/issues/120) before you open a server to the public.
 
 ## Backups and crashes
 
 - **Restoring a world or player backup can bring back items that are in the vault by now.** After a restore, compare what players carry with their vaults.
-- The server keeps its open claims in `<world>/mmocpg/claims.json`, and the rest in each player's data file. Keep them with the world. If `claims.json` is damaged, the server offers no vault until it is repaired or removed.
+- The server keeps its open claims in `<world>/mmocpg/claims.json`, and the rest in each player's data file. Keep them with the world. A buy or sell that the vault never answered is kept in memory only, so check your balance after a server restart. If `claims.json` is damaged, the server offers no vault until it is repaired or removed.
 - After a crash, open imports and claims are settled when the player joins again. Where the server cannot tell whether an item arrived, the vault locks it, and an admin decides under **Locked items**.
 - Minecraft saves chunks and players separately. A stack taken from a chest and imported just before a crash can be back in the chest afterwards.
 
