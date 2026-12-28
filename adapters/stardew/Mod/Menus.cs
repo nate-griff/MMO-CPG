@@ -67,7 +67,7 @@ internal sealed partial class Menus
             var stack = $"{entry.Quantity} x {SmapiGame.NameOf(entry.NativeItemId)}";
             choices.Add(this.adapter.CanTakeBack(entry.Key)
                 ? ($"Take back {stack}", () => this.adapter.TakeBack(entry.Key))
-                : ($"{stack} (waiting for the vault)", () => { }));
+                : ($"{stack} ({(this.adapter.WaitsForAnotherVault(entry.Key) ? "boxed for another vault or account" : "waiting for the vault")})", () => { }));
         }
         if (from + PerPage < box.Count)
         {
