@@ -82,7 +82,7 @@ Then add your Discord user ID to `ADMIN_DISCORD_IDS` and restart. See [Admin Das
 3. Database changes apply **automatically at startup**, each exactly once. Migrations are tracked by number, not content, so a change to something an earlier release already shipped arrives as a *new* migration rather than an edit to the old one — an edited old migration would never run on a database that has already applied it.
 4. To roll back, restore your backup and run the previous version. Don't count on reversing migrations in place.
 
-Each tagged release also builds a vault image (`ghcr.io/nate-griff/mmo-cpg-vault:<version>`), but that package isn't public yet, so build from source, as the default `docker-compose.yml` does.
+Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<version>` for every tagged release; the `latest` tag only moves on full releases, never on alpha, beta, or release-candidate tags. The default `docker-compose.yml` builds from source rather than pulling the image.
 
 ### Upgrade notes
 
