@@ -59,6 +59,27 @@ export class AdminUnauthenticatedError extends Error {
   }
 }
 
+// AdminEditConflictError marks a 409 from one of the full-replace PUTs below:
+// someone else saved the same list after this admin loaded it, and the vault
+// changed nothing. Its message is the vault's own, which says to reload. It's a
+// separate class so the panels can offer a reload next to that message.
+export class AdminEditConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AdminEditConflictError";
+  }
+}
+
+// VersionedRows is a list as the vault held it when it was read, plus the ETag
+// that identifies that version. Passing the ETag back on save is what lets the
+// vault notice someone else's edits in between. It's null only if the response
+// had no ETag (say, a proxy stripped it), in which case the save goes out
+// without If-Match and overwrites whatever is stored.
+export interface VersionedRows<T> {
+  rows: T[];
+  etag: string | null;
+}
+
 // adminFetch issues a credentialed same-origin request to the admin router.
 // This bundle is only ever served BY that same admin router (see
 // dashboard/admin.html + src/admin-main.tsx, and
@@ -87,6 +108,25 @@ async function errorMessage(res: Response, fallback: string): Promise<string> {
   return message || fallback;
 }
 
+async function getVersionedRows<T>(path: string, name: string): Promise<VersionedRows<T>> {
+  const res = checkAdminResponse(await adminFetch(path));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET ${name} failed: ${res.status}`));
+  return { rows: (await res.json()) as T[], etag: res.headers.get("ETag") };
+}
+
+// putVersionedRows replaces the whole list and resolves to the saved version's
+// ETag, for the next save.
+async function putVersionedRows<T>(path: string, name: string, rows: T[], etag: string | null): Promise<string | null> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (etag !== null) headers["If-Match"] = etag;
+  const res = checkAdminResponse(await adminFetch(path, { method: "PUT", headers, body: JSON.stringify(rows) }));
+  if (res.status === 409) {
+    throw new AdminEditConflictError(await errorMessage(res, "Someone else changed this list. Reload it and try again."));
+  }
+  if (!res.ok) throw new Error(await errorMessage(res, `PUT ${name} failed: ${res.status}`));
+  return res.headers.get("ETag");
+}
+
 export async function getEconomyConfig(): Promise<EconomyConfig> {
   const res = checkAdminResponse(await adminFetch("/admin/economy-config"));
   if (!res.ok) throw new Error(await errorMessage(res, `GET economy-config failed: ${res.status}`));
@@ -105,38 +145,28 @@ export async function putEconomyConfig(config: EconomyConfig): Promise<EconomyCo
   return res.json();
 }
 
-export async function getAdminShopListings(gameId: string): Promise<ShopListing[]> {
-  const res = checkAdminResponse(await adminFetch(`/admin/shop/${gameId}`));
-  if (!res.ok) throw new Error(await errorMessage(res, `GET admin shop failed: ${res.status}`));
-  return res.json();
+export function getAdminShopListings(gameId: string): Promise<VersionedRows<ShopListing>> {
+  return getVersionedRows(`/admin/shop/${gameId}`, "admin shop");
 }
 
-export async function putAdminShopListings(gameId: string, listings: ShopListing[]): Promise<void> {
-  const res = checkAdminResponse(
-    await adminFetch(`/admin/shop/${gameId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(listings),
-    }),
-  );
-  if (!res.ok) throw new Error(await errorMessage(res, `PUT admin shop failed: ${res.status}`));
+export function putAdminShopListings(
+  gameId: string,
+  listings: ShopListing[],
+  etag: string | null,
+): Promise<string | null> {
+  return putVersionedRows(`/admin/shop/${gameId}`, "admin shop", listings, etag);
 }
 
-export async function getGameItemMappings(gameId: string): Promise<GameItemMapping[]> {
-  const res = checkAdminResponse(await adminFetch(`/admin/game-item-mappings/${gameId}`));
-  if (!res.ok) throw new Error(await errorMessage(res, `GET game-item-mappings failed: ${res.status}`));
-  return res.json();
+export function getGameItemMappings(gameId: string): Promise<VersionedRows<GameItemMapping>> {
+  return getVersionedRows(`/admin/game-item-mappings/${gameId}`, "game-item-mappings");
 }
 
-export async function putGameItemMappings(gameId: string, mappings: GameItemMapping[]): Promise<void> {
-  const res = checkAdminResponse(
-    await adminFetch(`/admin/game-item-mappings/${gameId}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(mappings),
-    }),
-  );
-  if (!res.ok) throw new Error(await errorMessage(res, `PUT game-item-mappings failed: ${res.status}`));
+export function putGameItemMappings(
+  gameId: string,
+  mappings: GameItemMapping[],
+  etag: string | null,
+): Promise<string | null> {
+  return putVersionedRows(`/admin/game-item-mappings/${gameId}`, "game-item-mappings", mappings, etag);
 }
 
 export async function getLockedItems(): Promise<LockedItem[]> {
