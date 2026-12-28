@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -33,26 +34,65 @@ type eligibilityResult struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// evaluateEligibility applies Architecture's ImportRule default: a category
-// with no seeded rule row is denied, not allowed (see the spec's "ImportRule
-// default clarified" note). rules must be one game's rules — the caller scopes
-// them with ListImportRulesByGameID, and import_rules is UNIQUE(game_id,
-// category), so at most one row here can match a given item.
-func evaluateEligibility(item models.CanonicalItem, rules []db.ImportRule) eligibilityResult {
+// evaluateEligibility decides whether item may be checked out into gameID.
+//
+// An item only goes back into the game it came from: coins are the only value
+// that crosses between games.
+//
+// Otherwise it applies Architecture's ImportRule default: a category with no
+// seeded rule row is denied, not allowed (see the spec's "ImportRule default
+// clarified" note). rules must be gameID's rules — the caller scopes them with
+// ListImportRulesByGameID, and import_rules is UNIQUE(game_id, category), so at
+// most one row here can match a given item.
+func evaluateEligibility(item models.CanonicalItem, gameID string, rules []db.ImportRule) eligibilityResult {
+	refused := func(reason string) eligibilityResult {
+		return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: reason}
+	}
+	if item.OriginGame != gameID {
+		return refused("from another game")
+	}
 	for _, rule := range rules {
 		if rule.Category != item.Category {
 			continue
 		}
 		if rule.Allowed == 0 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+			return refused("category not accepted")
+		}
+		if !subcategoryAccepted(rule, item.Subcategory) {
+			return refused("subcategory not accepted")
 		}
 		if rule.MaxTier.Valid && item.Tier > rule.MaxTier.Int64 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "tier too high"}
+			return refused("tier too high")
 		}
 		return eligibilityResult{ItemID: item.ID, Eligible: true}
 	}
 	// Fell through every rule without a category match: denied by default.
-	return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+	return refused("category not accepted")
+}
+
+// subcategoryAccepted applies a rule's subcategory allow and deny lists. A
+// list that is not set restricts nothing. A list that is set but cannot be
+// read denies, so that a bad row never widens what a game accepts.
+func subcategoryAccepted(rule db.ImportRule, subcategory string) bool {
+	listed := func(list sql.NullString) (found, ok bool) {
+		var names []string
+		if err := json.Unmarshal([]byte(list.String), &names); err != nil {
+			log.Printf("import rule %s: unreadable subcategory list: %v", rule.ID, err)
+			return false, false
+		}
+		return slices.Contains(names, subcategory), true
+	}
+	if rule.SubcategoryAllowlistJson.Valid {
+		if found, ok := listed(rule.SubcategoryAllowlistJson); !ok || !found {
+			return false
+		}
+	}
+	if rule.SubcategoryDenylistJson.Valid {
+		if found, ok := listed(rule.SubcategoryDenylistJson); !ok || found {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +118,7 @@ func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]eligibilityResult, 0, len(items))
 	for _, item := range items {
-		results = append(results, evaluateEligibility(item, rules))
+		results = append(results, evaluateEligibility(item, gameID, rules))
 	}
 	writeJSON(w, results)
 }
@@ -176,7 +216,7 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to convert item", http.StatusInternalServerError)
 			return
 		}
-		if !evaluateEligibility(item, rules).Eligible {
+		if !evaluateEligibility(item, req.GameID, rules).Eligible {
 			http.Error(w, "one or more items are not eligible", http.StatusBadRequest)
 			return
 		}
@@ -678,18 +718,6 @@ func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queri
 	return session, nil
 }
 
-// decodeLiveItemStates reads Heartbeat's {"items": [...]} body. Reconcile
-// decodes its own, because it also takes a claimId.
-func decodeLiveItemStates(r *http.Request) ([]liveItemState, error) {
-	var req struct {
-		Items []liveItemState `json:"items"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return nil, err
-	}
-	return req.Items, nil
-}
-
 // writeSessionStateError maps the shared failure modes of Heartbeat/Reconcile
 // onto status codes.
 func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
@@ -710,13 +738,24 @@ func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
 // updated items but not the timestamp would leave a live session looking
 // abandoned (items force-Locked), and the reverse would keep a dead session
 // looking healthy forever.
+//
+// Once a session is claimed, only the claiming client's reports change its
+// items. A heartbeat with another claimId is refused with a 409. One with no
+// claimId still keeps the session alive, because adapters that predate this
+// field send none for sessions they do hold, but its items are ignored: they
+// could only lower what the vault has on record, and the claiming client's final
+// report settles them anyway. An unclaimed session ignores claimId.
 func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	states, err := decodeLiveItemStates(r)
-	if err != nil {
+	var req struct {
+		Items   []liveItemState `json:"items"`
+		ClaimID string          `json:"claimId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	states := req.Items
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -743,6 +782,13 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
 	}
+	if session.ClaimID.Valid && session.ClaimID.String != req.ClaimID {
+		if req.ClaimID != "" {
+			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			return
+		}
+		states = nil
+	}
 	if err := applyLiveState(ctx, txQueries, states); err != nil {
 		writeSessionStateError(w, err, "failed to apply item state")
 		return
@@ -762,7 +808,7 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // to send something like a random UUID (36).
 const maxClaimIDLength = 64
 
-// sessionClaimedMessage is the plain-text 409 body for both Claim and
+// sessionClaimedMessage is the plain-text 409 body for Claim, Heartbeat and
 // Reconcile when a different client holds the session.
 const sessionClaimedMessage = "session was claimed by another game client"
 
