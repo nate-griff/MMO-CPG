@@ -1,12 +1,14 @@
 # Copies the repository wiki into docs/wiki/ on the wiki-sync branch, so that
 # tools which can read the repository but not the wiki can use it. It only ever
 # pushes to wiki-sync; bringing the copy into main is an ordinary reviewed PR.
+# It also records which wiki commit the copy came from, in docs/wiki-source.
+# To refresh the copy, push a change to .github/wiki-refresh on wiki-sync.
 name: Wiki sync
 
 on:
   push:
     branches: [wiki-sync]
-    paths: [".github/workflows/wiki-sync.yml"]
+    paths: [".github/workflows/wiki-sync.yml", ".github/wiki-refresh"]
   workflow_dispatch:
 
 permissions:
@@ -26,12 +28,14 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
           git -c "http.extraheader=AUTHORIZATION: basic $auth" \
             clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.wiki.git" /tmp/wiki
+          git -C /tmp/wiki rev-parse HEAD > docs.wiki-source.tmp
           rm -rf docs/wiki
           mkdir -p docs/wiki
           (cd /tmp/wiki && find . -path ./.git -prune -o -type f -print0 | xargs -0 -I{} cp --parents {} "$GITHUB_WORKSPACE/docs/wiki/")
+          mv docs.wiki-source.tmp docs/wiki-source
       - name: Commit and push if anything changed
         run: |
-          git add docs/wiki
+          git add docs/wiki docs/wiki-source
           if git diff --cached --quiet; then
             echo "Wiki copy is already current."
             exit 0

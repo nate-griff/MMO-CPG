@@ -1,0 +1,29 @@
+# Publishes the pages in docs/wiki/ to the repository wiki, for tools that can
+# push to the repository but not to the wiki. It runs only when the repository
+# owner pushes to the wiki-publish branch, never for pull requests or forks.
+# How to use it: docs/wiki-publishing.md.
+name: Wiki publish
+
+on:
+  push:
+    branches: [wiki-publish]
+
+permissions:
+  contents: write # needed to push to the wiki
+
+concurrency:
+  group: wiki-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'nate-griff/MMO-CPG' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - name: Publish docs/wiki to the wiki
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/publish-wiki.sh "https://github.com/${GITHUB_REPOSITORY}.wiki.git"
