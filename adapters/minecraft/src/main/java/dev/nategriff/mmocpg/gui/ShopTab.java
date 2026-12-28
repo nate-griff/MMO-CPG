@@ -2126,7 +2126,8 @@ public class ShopTab implements VaultTab {
      *   <li><b>An ordinary 400</b> ("not sellable") should be rare, because
      *       {@link #sellListedFromInventory} only passes on stacks the loaded
      *       listings buy, but a listing can change after it was loaded. That
-     *       stack is lost, and the run continues.</li>
+     *       stack is lost, and the run continues without the other stacks of
+     *       the same item.</li>
      *   <li><b>Anything else</b> (a network blip, a non-400 error) is a sign
      *       the vault itself may be unhealthy, so the run stops there rather
      *       than risking the same loss again on every remaining stack.</li>
@@ -2332,8 +2333,14 @@ public class ShopTab implements VaultTab {
                     lossNotes.add(stack.item().nativeItemId() + " (" + finalFailureReason + ")");
                     if (finalOrdinaryRefusal) {
                         // An ordinary per-item refusal: this stack is lost, but
-                        // the run continues — see the comment above.
-                        dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                        // the run continues — see the comment above. Other
+                        // stacks of the same item would be refused as well, so
+                        // they stay where they are.
+                        String refused = stack.item().nativeItemId();
+                        List<InventoryScanner.ScannedStack> rest = scanned.subList(index + 1, scanned.size()).stream()
+                            .filter(other -> !refused.equals(other.item().nativeItemId()))
+                            .toList();
+                        dispatchInventorySellStack(client, rest, 0, remover, button,
                             soldCount, skippedCount, lostCount + 1, lossNotes, onComplete);
                     } else {
                         // Anything else means the vault itself may be unhealthy,

@@ -984,6 +984,25 @@ class ShopTabTest {
         assertNull(result.abortReason());
     }
 
+    /** The vault's verdict is about the item, so asking again would only lose another stack. */
+    @Test
+    void aRefusedItemsOtherStacksAreLeftAlone() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5),
+            stack(2, SWORD_ITEM, 1),
+            stack(3, COAL_ITEM, 5)
+        ), removed, inventorySellButton());
+
+        assertEquals(List.of(0, 1, 3), removed.attemptedSlots);
+        assertEquals(2, result.soldCount());
+        assertEquals(1, result.lostCount());
+        assertNull(result.abortReason());
+    }
+
     /**
      * The other side of that rule: anything that is <em>not</em> an ordinary
      * 400 is the vault being unwell, so the run stops rather than retrying it
