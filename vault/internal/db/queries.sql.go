@@ -1215,6 +1215,40 @@ func (q *Queries) ListLockedItems(ctx context.Context) ([]ListLockedItemsRow, er
 	return items, nil
 }
 
+const listOtherGamesShopListings = `-- name: ListOtherGamesShopListings :many
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id != ? ORDER BY subcategory, game_id
+`
+
+func (q *Queries) ListOtherGamesShopListings(ctx context.Context, gameID string) ([]ShopListing, error) {
+	rows, err := q.db.QueryContext(ctx, listOtherGamesShopListings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShopListing
+	for rows.Next() {
+		var i ShopListing
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Subcategory,
+			&i.SellPrice,
+			&i.BuyPrice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShopListings = `-- name: ListShopListings :many
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
 `
