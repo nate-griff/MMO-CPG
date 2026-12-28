@@ -157,3 +157,22 @@ func TestHoldNeedsAPlayer(t *testing.T) {
 		t.Errorf("expected 401, got %d", rec.Code)
 	}
 }
+
+func TestRepeatedHoldLocksOnce(t *testing.T) {
+	router, queries, cookie := newHoldFixture(t)
+	body := map[string]any{"gameId": "minecraft", "items": []map[string]any{{"nativeItemId": "minecraft:coal", "quantity": 5}}}
+
+	first := postKeyed(t, router, cookie, holdPath, testKey, body)
+	second := postKeyed(t, router, cookie, holdPath, testKey, body)
+
+	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+		t.Fatalf("expected 200 twice, got %d then %d: %s", first.Code, second.Code, second.Body.String())
+	}
+	locked, err := queries.ListLockedItems(t.Context())
+	if err != nil {
+		t.Fatalf("ListLockedItems: %v", err)
+	}
+	if len(locked) != 1 {
+		t.Errorf("expected one held item after a repeat, got %d", len(locked))
+	}
+}

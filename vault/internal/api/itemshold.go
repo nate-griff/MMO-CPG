@@ -47,6 +47,10 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 		log.Printf("hold items for player %s: %v", playerID, err)
 		http.Error(w, "failed to hold item", http.StatusInternalServerError)
 	}
+	key, ok := readRequestKey(w, r, req)
+	if !ok {
+		return
+	}
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -55,6 +59,9 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
+	if key.replay(ctx, w, txQueries, playerID) {
+		return
+	}
 
 	owned, err := txQueries.ListItemsByOwner(ctx, playerID)
 	if err != nil {
@@ -116,6 +123,14 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 		}
 		held = append(held, heldItem)
 	}
+	response := map[string]any{"held": held, "rejected": rejected}
+	// As for an import, only a request that changed something is remembered.
+	if len(held) > 0 {
+		if err := key.record(ctx, txQueries, playerID, response); err != nil {
+			fail(err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		fail(err)
 		return
@@ -123,5 +138,5 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 	for _, item := range held {
 		log.Printf("holding item %s for player %s: its removal from %s was not confirmed", item.ID, playerID, req.GameID)
 	}
-	writeJSON(w, map[string]any{"held": held, "rejected": rejected})
+	writeJSON(w, response)
 }

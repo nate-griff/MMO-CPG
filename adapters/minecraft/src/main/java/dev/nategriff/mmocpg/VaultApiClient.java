@@ -484,11 +484,12 @@ public class VaultApiClient {
      * Records an item as Locked: it may have left the game, but the mod could
      * not confirm it. It cannot be used or sold, and pays nothing, until an
      * admin returns or discards it. A vault too old to have this route answers
-     * 404. Not safe to send twice, since each call locks another item.
+     * 404. Sent under a request key, so a retry after a lost answer does not
+     * lock a second item.
      */
     public HoldResult holdItem(ImportItem item) throws IOException, InterruptedException {
-        return request("POST", "/api/players/me/items/import/hold",
-            Map.of("gameId", "minecraft", "items", List.of(item)), HoldResult.class);
+        return keyedRequest("/api/players/me/items/import/hold",
+            Map.of("gameId", "minecraft", "items", List.of(item)), HoldResult.class, newRequestKey());
     }
 
     /**
