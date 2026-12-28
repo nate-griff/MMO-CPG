@@ -73,9 +73,7 @@ A **Locked** item is one the vault deliberately took out of circulation because 
 
 Sends items from your Minecraft inventory into the vault. Opening the tab scans your inventory and shows one row per stack, each with a checkbox — everything is selected by default, but you can deselect anything you'd rather keep in-world. Click **Send Selected** to import just what's checked. Stacks are sent one at a time, and the game stays responsive while they go.
 
-> **Read this before clicking Send Selected.** For each stack, the mod first **removes it from your inventory** and checks that it's really gone, and only *then* asks the vault to accept it. The vault only accepts items in its catalog (currently 211 item types — tools, weapons, armor, and a set of materials and building blocks; well under everything Minecraft has), and only while you have free vault slots. **If the vault turns a stack down after it has been removed, that stack is lost**, and the status line says so ("…removed from your inventory, but the vault did not accept it… this item may be lost"). The tab does not yet tell you in advance which stacks the vault will accept, so **untick anything that isn't a tool, weapon, armor piece, or common material/block you actually want in the vault**, and check your free vault slots first. This is tracked in [issue #118](https://github.com/nate-griff/MMO-CPG/issues/118).
->
-> The order is deliberate: removing first means a failure can only ever cost you an item, never duplicate one. If the mod can't confirm a stack left your inventory, it doesn't send anything to the vault for it.
+> The vault is asked what it will accept before anything is removed, and refused stacks stay in your inventory. A stack carrying something the vault does not store (a custom name, armor trim, contents and so on) is greyed out and left alone. Only damage and vanilla enchantments are kept.
 
 ### Checkout
 
@@ -84,23 +82,23 @@ Two things happen on this tab, depending on whether you already have an active c
 - **No active session:** pick which vault items you want to bring into this world (checkboxes again, same pattern as Import — ineligible items are shown greyed out with the reason why), then **Start Checkout**. This calls the same session-creation flow the web dashboard uses — you don't need to visit the dashboard at all for a normal checkout.
 - **Active session:** a **Claim** button appears. Clicking it spawns the session's items directly into your inventory via a server-side `/give`, then closes the checkout out on the vault side ("Claimed — vault session closed").
 
+Claim gives only what fits in your inventory. A stack too big even for an empty inventory is given in part, and the rest stays in your vault. An item that is sent but does not show up within about 16 seconds is Locked until an admin returns or discards it.
+
 You can also start a checkout from the web dashboard and claim it in-game (or vice versa, for the parts of the flow that support it) — either way ends at the same Claim step. **Claim a dashboard-started checkout within about an hour:** if nothing in the game has claimed it by then, the vault treats it as abandoned and puts the items back in your vault as `Stored` (nothing is lost).
 
-**If the game closes or crashes mid-claim.** The mod records that a claim is under way on disk, so after a restart the session shows a disabled **Claim in progress...** button instead of a fresh **Claim** — so it doesn't re-send the `/give`s and hand you the items twice (with the exceptions listed under [Known limitations](#known-limitations)). If the items were given but the vault wasn't told, you'll see **Retry closing session** instead; press it to finish telling the vault. Its outcomes:
+**If the game closes or crashes mid-claim.** The mod records that a claim is under way on disk, so after a restart the session shows a disabled **Claim in progress...** button instead of a fresh **Claim** — so it doesn't re-send the `/give`s and hand you the items twice. If the items were given but the vault wasn't told, you'll see **Retry closing session** instead; press it to finish telling the vault. Its outcomes:
 
 - **Claimed — vault session closed** — done.
 - **Nothing to retry — already closed** — the vault had already closed the session on its own (for example, it hadn't heard from the game for a while). Nothing more to do.
 - **Session no longer exists** — the vault has no record of that session any more (for example, its database was reset). Nothing more to do.
 - Any other error (a network problem, a vault restart) leaves the button in place so you can try again.
 
-Don't leave a **Retry closing session** button sitting unresolved for a long time across game restarts — see [Known limitations](#known-limitations).
-
 ### Shop
 
 Buy and sell an allowlisted set of resources for vault coins. The default list is about 160 resources — ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items — priced from a table the maintainer tuned (see [Economy](Economy)). A vault operator can retune every price and the list itself from the [Admin Dashboard](Admin-Dashboard).
 
 - A quantity toggle (**x1 / x16 / x64**) applies to every Buy/Sell button on the list.
-- **Sell from Inventory** sells matching items straight out of your current inventory, without a separate Import step first. As with Import, the mod removes the items from your inventory first and then asks the vault to credit you, so if that vault call fails you can lose the items without being paid — see [Known limitations](#known-limitations).
+- **Sell from Inventory** sells the stacks in your inventory that the shop buys. It leaves worn armor, anything the shop does not buy, and any stack with a name, trim or other data the vault does not store.
 - The listing scrolls (mouse wheel) if there are more resources than fit on screen at once.
 - Buying needs a free vault slot for each new stack, and enough coins; selling needs the item to be in your vault (or, in Inventory mode, in your inventory).
 
@@ -123,19 +121,20 @@ Phase 1 is a **client mod only** — there's no separate server-side plugin to i
 
 While a claimed session is live, the mod checks in with the vault regularly. If the vault hears nothing for about **5 minutes**, it assumes the worst: the session is marked abandoned and its items become **Locked** — kept out of circulation rather than guessing and risking a duplicate. A vault restart doesn't count against you; for about 5 minutes after it starts, the vault gives live sessions a grace period before judging them silent.
 
-A checkout that has *never checked in* from a game is different: after about an hour the vault assumes nothing was ever handed to a game, so it simply returns the items to `Stored`. (That assumption has one known hole — a claim interrupted in a session's first minute; see [Known limitations](#known-limitations).)
+A checkout that has *never checked in* from a game is different: after about an hour the vault assumes nothing was ever handed to a game, so it simply returns the items to `Stored`.
 
-**There is no in-app way to unlock a Locked item yet.** Recovering one currently means the vault's operator fixing it directly in the database; the proper reconciliation design is still open (see [Decisions](Decisions) #C). If you're on someone else's vault, ask its operator.
+Items are also Locked when the mod sends them into the game and never sees them arrive. A vault admin returns or discards Locked items under **Locked items** on the admin site.
 
 ## Known limitations
 
 Phase 1 is a working, tested round trip, but these are real edges — worth knowing before you trust it with items you'd be upset to lose:
 
-- **Import can destroy stacks the vault rejects.** See the warning under [Import](#import) and [issue #118](https://github.com/nate-griff/MMO-CPG/issues/118).
 - **A failed vault call after removal loses the items.** Import and Sell from Inventory remove the items first, then call the vault. If the vault is unreachable at that moment (or the call is interrupted), the items are gone with no record on the vault side, and nothing retries it. Loss rather than duplication is the deliberate direction, but it is still loss. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104))
 - **Don't leave "Retry closing session" hanging.** The mod forgets a failed-close retry after 30 minutes. If you leave one unresolved that long and then restart the game while the session is still open, a plain **Claim** can reappear and re-send items you already received. Press Retry promptly. ([#116](https://github.com/nate-griff/MMO-CPG/issues/116))
 - **A crash in the first minute of a fresh checkout can duplicate items.** If the game closes mid-claim within roughly a minute of the checkout starting, the vault hasn't yet seen a check-in from it, so an hour later it returns the items to your vault even though you already received them in-world. Until this is fixed, avoid force-closing the game during a claim, and if it happens, don't sell or re-check-out those items — tell your vault's operator. ([#119](https://github.com/nate-griff/MMO-CPG/issues/119))
-- **Locked items need an operator** to release (above).
+- **Locked items need a vault admin** to release (above).
+- **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
+- **Update every install.** A mod older than the claim step does not take part in the claim lock.
 - **It isn't cheat-proof.** Beyond the trust model above, the mod's crash-recovery file lives on your own machine and can be edited by a player who knows what it is; a server-side vault check is what closes that ([Roadmap](Roadmap) Phase 1.5). ([#89](https://github.com/nate-griff/MMO-CPG/issues/89))
 
 ## Troubleshooting
@@ -143,7 +142,7 @@ Phase 1 is a working, tested round trip, but these are real edges — worth know
 - **"Failed to load..." / "vault API error" messages anywhere in the screen** — the mod can't reach your vault. Double check the vault is actually running and reachable at whatever address is set under **Vault Settings** (title screen) or `baseUrl` in `vault-config.json` (see [Pointing it at a non-default vault](#pointing-it-at-a-non-default-vault) above).
 - **"Sent claim command... but nothing happened"** — almost always a permissions issue. See [Multiplayer and server-side caveats](#multiplayer-and-server-side-caveats).
 - **"No active checkout"** on the Checkout tab — you don't have anything checked out yet. Either start one right there in the tab, or from the web dashboard.
-- **An item didn't import** — the vault only accepts items in its catalog, and only while you have free vault slots. The Import tab's status line tells you why a given stack was refused — but note that by then the stack has already left your inventory (see the warning under [Import](#import)).
+- **An item didn't import** — the vault only accepts items in its catalog, and only while you have free vault slots. The Import tab's status line tells you why a given stack was refused.
 - **The Claim button says "Claim in progress..." and won't click** — the game closed or crashed during a claim, and the mod is protecting you from claiming twice. See [Checkout](#checkout).
 - **A "Retry closing session" button won't go away** — press it. If the vault answers "Nothing to retry" or "Session no longer exists", it's finished; if it's a network error, check the vault is reachable and try again.
 - **The vault refuses to start after an upgrade** (operators) — see the upgrade notes on [Self-Hosting](Self-Hosting#upgrading).

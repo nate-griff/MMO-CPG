@@ -195,7 +195,7 @@ GameItemMapping {
 }
 ```
 
-The tier of an imported item is computed **vault-side at import time** (never by the adapter) as `min(10, baseTier + floor(sum(enchantmentLevels) / 2))`, with each enchantment's contribution clamped so the total can never overshoot the cap; the clamped levels are also what's recorded in the item's `tags`, so the stored record always matches what was scored. Minecraft's shipped seed has 211 mappings: tools/weapons/armor follow the real tech ladder, and 161 materials/blocks are tiered from their sell price by a documented log formula (see the migration comments in the repo, `vault/internal/migrations/sql/`).
+The tier of an imported item is computed **vault-side at import time** (never by the adapter) as `min(10, baseTier + floor(sum(enchantmentLevels) / 2))`, with each enchantment's contribution clamped so the total can never overshoot the cap; the real levels are recorded in the item's `tags`; only the tier calculation is capped. Minecraft's shipped seed has 211 mappings: tools/weapons/armor follow the real tech ladder, and 161 materials/blocks are tiered from their sell price by a documented log formula (see the migration comments in the repo, `vault/internal/migrations/sql/`).
 
 ## 4. Checkout flow (the core loop)
 
@@ -207,9 +207,9 @@ The tier of an imported item is computed **vault-side at import time** (never by
 6. On logout, the adapter sends a final reconciliation: what's left, in what state. Vault updates the canonical records and flips them back to `Stored` (or `Consumed`/`Locked` as appropriate).
 7. **Crash/abandon case:** if heartbeats stop without a clean reconciliation, the vault does **not** guess. A background sweeper (every 60 seconds) judges each `Active` session by two independent rules:
    - **A session that has heartbeated at least once** and then goes quiet for **5 minutes** is marked `Abandoned` and its items flip to `Locked` — not back to `Stored`, and not left `CheckedOut`. They were live in a game the vault lost contact with, so their true state is unknown; locked items are excluded from any new checkout until a manual reconciliation step runs. Losing convenience temporarily is an acceptable trade for never risking a dupe.
-   - **A session that has never heartbeated** — in Phase 1, typically a checkout started from the dashboard and never claimed in a game — is only judged stale after **1 hour**, and on the assumption that it never handed anything to a live game, its items go straight back to `Stored` instead of `Locked`. That assumption has a known gap: the Minecraft mod's first heartbeat can arrive up to a minute after a session starts, and its claim path doesn't send one first, so a claim that is interrupted in a session's first minute is still "never heartbeated" — tracked as [#119](https://github.com/nate-griff/MMO-CPG/issues/119).
+   - **A session that has never heartbeated** — in Phase 1, typically a checkout started from the dashboard and never claimed in a game — is only judged stale after **1 hour**, and on the assumption that it never handed anything to a live game, its items go straight back to `Stored` instead of `Locked`. The mod claims the session before its first give, which counts as a heartbeat.
 
-   A vault restart doesn't manufacture false positives: the vault can't tell "the game died" from "the vault was down", so for one heartbeat window after each start it measures silence from its own start time. Phase 1 ships no admin unlock tooling — a `Locked` item is released by direct database access. This reconciliation UX is an open design item — flagged in [Decisions](Decisions) #C.
+   A vault restart doesn't manufacture false positives: the vault can't tell "the game died" from "the vault was down", so for one heartbeat window after each start it measures silence from its own start time. An admin returns or discards a `Locked` item on the admin site. An item an adapter reports as `unconfirmed` on reconcile is also Locked. This reconciliation UX is an open design item — flagged in [Decisions](Decisions) #C.
 
    The client side has a matching duty: an adapter must remember a claim that has started (surviving a crash and restart) so it can never hand the same session's items out twice, and must be able to finish telling the vault afterwards. The Minecraft adapter does both — see [Minecraft Adapter](Minecraft-Adapter#checkout).
 
@@ -251,6 +251,7 @@ POST   /api/players/me/link-device               # dashboard confirms a mod's co
 GET    /api/players/me                           # current player profile
 GET    /api/players/me/items                     # owned CanonicalItems
 POST   /api/players/me/items/import              # adapter reports native items; vault mints CanonicalItems
+POST   /api/players/me/items/import/preview      # which stacks the vault would accept, before any are removed
 GET    /api/players/me/wallet                    # coin balance
 GET    /api/players/me/vault-capacity            # slots used / total
 POST   /api/players/me/vault-capacity/purchase   # buy more slots with coins
@@ -258,6 +259,7 @@ GET    /api/players/me/sessions/active           # the player's active checkout 
 POST   /api/games/{gameId}/eligibility           # which items would a game accept, and why not
 POST   /api/sessions                             # create a CheckoutSession
 GET    /api/sessions/{id}                        # session + items
+POST   /api/sessions/{id}/claim                  # adapter claims the session before its first give
 POST   /api/sessions/{id}/heartbeat              # adapter reports live item state
 POST   /api/sessions/{id}/reconcile              # adapter reports final state, closes the session
 POST   /api/shop/{gameId}/buy                    # spend coins on a listed resource
@@ -278,6 +280,8 @@ GET  /admin/game-item-mappings/{gameId}          # a game's item catalog (GameIt
 PUT  /admin/game-item-mappings/{gameId}          # replace it
 GET  /admin/shop/{gameId}                        # a game's ShopListing rows
 PUT  /admin/shop/{gameId}                        # replace them
+GET  /admin/locked-items                         # items the vault could not account for
+POST /admin/locked-items/{id}/resolve            # return to the vault, or discard
 ```
 
 Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. There is no version check, so two admins editing the same list at once means the last save wins — see [Admin Dashboard](Admin-Dashboard#editing-safely).

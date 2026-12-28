@@ -75,6 +75,8 @@ Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<versio
 
 ### Upgrade notes
 
+**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it.
+
 **Going to `v0.1.2-rc.2` or later: the vault fails to start with `CHECK constraint failed`.** Migration `00005` adds non-negativity constraints to the shop table by rebuilding it, and the rebuild aborts — rolling back cleanly and leaving the database untouched — if any existing row already violates them. If the vault won't start and its log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a shop listing has a negative price. That could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when it started rejecting negative prices, so it's a narrow window — but possible on an instance that ran `v0.1.2-beta` or `v0.1.2-rc.1`. Stop the vault and find the offending row(s) in the database file:
 
 ```sql
