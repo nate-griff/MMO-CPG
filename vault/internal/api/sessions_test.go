@@ -1471,11 +1471,9 @@ func TestCheckoutToAnotherGameIsRefused(t *testing.T) {
 	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 5); err != nil {
 		t.Fatalf("seeding item: %v", err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO import_rules (id, game_id, category, allowed) VALUES ('rule-stardew', 'stardew', 'Material', 1)`); err != nil {
-		t.Fatalf("seeding rule: %v", err)
-	}
 	cookie := seedSession(t, sessions, player.ID)
 
+	// The migrations give stardew a rule that accepts Material.
 	rec := postSessionJSON(t, router, cookie, "/api/sessions", map[string]any{"gameId": "stardew", "itemIds": []string{"item-1"}})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
