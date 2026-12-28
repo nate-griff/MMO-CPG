@@ -30,7 +30,7 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 | Check out | `POST /api/games/{gameId}/eligibility`, `POST /api/sessions` `{gameId, itemIds}` | One active session per player and game; a second gets 409 |
 | Read a session | `GET /api/players/me/sessions/active?gameId=`, `GET /api/sessions/{id}` | Items the game has no catalog entry for are left out |
 | Claim | `POST /api/sessions/{id}/claim` `{claimId}` | 200 `{claimed: true}`; 409 if another client holds it; 404 if not active |
-| Heartbeat | `POST /api/sessions/{id}/heartbeat` `{items[]}` | Every 60 seconds |
+| Heartbeat | `POST /api/sessions/{id}/heartbeat` `{claimId, items[]}` | Every 60 seconds. Once the session is claimed, 409 for another `claimId`; without one it keeps the session alive but `items` is ignored |
 | Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session. Also accepted late from the client that claimed it, while items are still locked |
 | Shop | `GET /api/shop/{gameId}`, `POST .../buy`, `.../sell`, `.../sell-direct` | Buy and sell act on the vault; sell-direct acts on goods taken out of the game |
 

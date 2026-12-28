@@ -240,7 +240,9 @@ class CheckoutSessionKeeperTest {
             assertEquals(1, heartbeats.get(),
                 "a session merely awaiting a failed-reconcile retry must keep being heartbeated -- issue #60's "
                     + "retry button must stay live, not get abandoned out from under the player");
-            assertEquals("{\"items\":[]}", heartbeatBody.get());
+            assertTrue(heartbeatBody.get().contains("\"items\":[]"), heartbeatBody.get());
+            assertTrue(heartbeatBody.get().contains(
+                "\"claimId\":\"" + PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID) + "\""), heartbeatBody.get());
         } finally {
             // Static singleton -- must not leak this session's record into
             // any other test.
@@ -308,6 +310,39 @@ class CheckoutSessionKeeperTest {
 
             assertEquals(1, late.get());
             assertEquals(0, newer.get(), "the unclaimed active session is left alone");
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    @Test
+    void aRefusedHeartbeatDoesNotHoldUpALateReport(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, "{\"id\":\"sess-newer\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        AtomicInteger heartbeats = countAt("/api/sessions/sess-newer/heartbeat", 409, "session was claimed by another game client");
+        AtomicInteger late = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        recordGivenItem();
+        PendingReconcileTracker.INSTANCE.markClaimUnresolved("sess-newer");
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(1, heartbeats.get());
+            assertEquals(1, late.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear("sess-newer");
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    /** Without knowing which session is active, nothing is closed. */
+    @Test
+    void aFailedLookupSendsNoLateReport(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 500, "boom");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        recordGivenItem();
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(0, reconciles.get());
         } finally {
             PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
         }

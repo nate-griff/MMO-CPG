@@ -407,8 +407,13 @@ public class VaultApiClient {
         return request("GET", "/api/players/me/sessions/active?gameId=" + gameId, null, SessionResponse.class);
     }
 
-    public void heartbeat(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states), Void.class);
+    /**
+     * Keeps a session alive. If it was claimed with a different {@code claimId},
+     * the vault answers 409 and changes nothing. An unclaimed session, and a
+     * vault older than this field, ignore it.
+     */
+    public void heartbeat(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     /**
