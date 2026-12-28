@@ -214,6 +214,35 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
+  it("still reports the purchase when only the refresh after it fails", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 100 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ slots: 30, used: 0, balance: 50 }) }),
+      )
+      .mockImplementationOnce(() => Promise.resolve({ ok: false, status: 500, text: async () => "" }));
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /Buy \+5 slots \(50 coins\)/ }));
+
+    expect(await screen.findByText(/slots bought/i)).toBeInTheDocument();
+    expect(screen.getByText("Coins: 50")).toBeInTheDocument();
+    expect(screen.getByText("Vault: 0/30 slots")).toBeInTheDocument();
+  });
+
   it("shows the rejection message when a purchase fails", async () => {
     const user = userEvent.setup();
     globalThis.fetch = vi
@@ -264,9 +293,16 @@ describe("App", () => {
       .mockImplementationOnce(() =>
         Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 93 }) }),
       )
-      // The buy also triggers an items refetch (onItemsChanged) — no wallet
-      // fetch is added, but an items one is, per this issue's fix.
-      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }));
+      // The buy also triggers an items and capacity refetch (onItemsChanged) —
+      // no wallet fetch is added.
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 1, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      );
     globalThis.fetch = fetchMock;
 
     render(<App />);
@@ -277,7 +313,7 @@ describe("App", () => {
     await user.click(await screen.findByRole("button", { name: /buy 1 coal/i }));
 
     expect(await screen.findByText("Coins: 93")).toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 
   it("updates the visible balance after a shop sell", async () => {
@@ -304,8 +340,15 @@ describe("App", () => {
       .mockImplementationOnce(() =>
         Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 13 }) }),
       )
-      // The sell also triggers an items refetch (onItemsChanged).
-      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }));
+      // The sell also triggers an items and capacity refetch (onItemsChanged).
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      );
 
     render(<App />);
 
@@ -364,6 +407,13 @@ describe("App", () => {
             },
           ],
         }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 1, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
       );
     globalThis.fetch = fetchMock;
 
@@ -382,7 +432,8 @@ describe("App", () => {
     // without a page reload.
     expect(await screen.findByText("Coal")).toBeInTheDocument();
     expect(screen.queryByText("No items yet.")).not.toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(await screen.findByText("Vault: 1/25 slots")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 
   it("refetches items after a checkout so the Items tab reflects the new vault state", async () => {
@@ -424,6 +475,13 @@ describe("App", () => {
       )
       .mockImplementationOnce(() =>
         Promise.resolve({ ok: true, status: 200, json: async () => [checkedOutItem] }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 1, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
       );
     globalThis.fetch = fetchMock;
 
@@ -438,7 +496,7 @@ describe("App", () => {
 
     expect(await screen.findByText("CheckedOut")).toBeInTheDocument();
     expect(screen.queryByText("Stored")).not.toBeInTheDocument();
-    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
   });
 
   it("drops back to the login screen when an authenticated call 401s after a successful initial load", async () => {

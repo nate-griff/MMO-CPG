@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { getGameItemMappings, putGameItemMappings, type GameItemMapping } from "../../adminApi";
+import { AdminEditConflictError, getGameItemMappings, putGameItemMappings, type GameItemMapping } from "../../adminApi";
 
 // CATEGORY_DATALIST_ID is the id shared between the category <input>s and
 // the <datalist> that suggests known values -- there's no backend enum to
@@ -38,11 +38,28 @@ function validateRow(row: GameItemMapping): RowErrors {
     errors.baseTier = "Base tier must be a number.";
   } else if (row.baseTier < 1 || row.baseTier > 10) {
     errors.baseTier = "Base tier must be between 1 and 10.";
+  } else if (!Number.isInteger(row.baseTier)) {
+    errors.baseTier = "Base tier must be a whole number.";
   }
   if (row.maxDurability != null && (!Number.isFinite(row.maxDurability) || row.maxDurability < 1)) {
     errors.maxDurability = "Max durability must be a positive number.";
+  } else if (row.maxDurability != null && !Number.isInteger(row.maxDurability)) {
+    errors.maxDurability = "Max durability must be a whole number.";
   }
   return errors;
+}
+
+// trimRow drops stray spaces around the text fields before a save. The vault
+// matches these names exactly, so an untrimmed one maps to nothing.
+function trimRow(row: GameItemMapping): GameItemMapping {
+  return {
+    ...row,
+    nativeItemId: row.nativeItemId.trim(),
+    category: row.category.trim(),
+    subcategory: row.subcategory.trim(),
+    material: row.material?.trim(),
+    element: row.element?.trim(),
+  };
 }
 
 export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
@@ -51,6 +68,9 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The version of the list these rows started from, sent back on save.
+  const [etag, setEtag] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<number, RowErrors>>({});
 
   const categoryOptions = useMemo(
@@ -60,7 +80,10 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
 
   useEffect(() => {
     getGameItemMappings(gameId)
-      .then(setRows)
+      .then((loaded) => {
+        setRows(loaded.rows);
+        setEtag(loaded.etag);
+      })
       .catch((err) => setLoadError(err instanceof Error ? err.message : "Failed to load item catalog"))
       .finally(() => setLoading(false));
   }, [gameId]);
@@ -76,10 +99,31 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
   function removeRow(index: number) {
     if (!window.confirm("Remove this item mapping? This won't take effect until you save.")) return;
     setRows((prev) => prev.filter((_, i) => i !== index));
+    // Errors are keyed by position, so they'd now point at the wrong rows. The
+    // next save checks every row again.
+    setRowErrors({});
   }
 
   function addRow() {
     setRows((prev) => [...prev, emptyRow()]);
+  }
+
+  // Only offered after a conflict. It replaces the admin's unsaved edits, so it
+  // never runs on its own: they stay on screen until the admin chooses this.
+  async function handleReload() {
+    setSaving(true);
+    try {
+      const loaded = await getGameItemMappings(gameId);
+      setRows(loaded.rows);
+      setEtag(loaded.etag);
+      setRowErrors({});
+      setConflict(false);
+      setStatus("Loaded the latest item catalog.");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Reload failed");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleSave() {
@@ -97,9 +141,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     setSaving(true);
     setStatus(null);
     try {
-      await putGameItemMappings(gameId, rows);
+      setEtag(await putGameItemMappings(gameId, rows.map(trimRow), etag));
+      setConflict(false);
       setStatus("Item catalog saved.");
     } catch (err) {
+      if (err instanceof AdminEditConflictError) setConflict(true);
       setStatus(err instanceof Error ? err.message : "Save failed");
     } finally {
       setSaving(false);
@@ -210,6 +256,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
         Save item catalog
       </button>
       {status && <p>{status}</p>}
+      {conflict && (
+        <button type="button" onClick={handleReload} disabled={saving}>
+          Discard my changes and reload
+        </button>
+      )}
     </section>
   );
 }

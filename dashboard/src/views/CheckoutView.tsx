@@ -17,8 +17,8 @@ const GAME_ID = "minecraft"; // only game in Phase 1 — see spec Scope
  * @param onItemsChanged called after a successful checkout so App can
  *              re-fetch `items` — a checkout flips affected items from
  *              Stored to CheckedOut server-side, and without this the items
- *              list (and this view's own eligibility list, on next load)
- *              would silently show stale state.
+ *              list would silently show stale state. This view drops the
+ *              checked-out rows from its own list itself.
  */
 export default function CheckoutView({
   items,
@@ -55,10 +55,14 @@ export default function CheckoutView({
   }
 
   async function handleCheckout() {
+    const itemIds = new Set(selected);
     setSubmitting(true);
     setStatus(null);
     try {
-      await createSession(GAME_ID, Array.from(selected));
+      await createSession(GAME_ID, Array.from(itemIds));
+      // These are out of the vault now, so offering them again could only fail.
+      setResults((prev) => prev.filter((r) => !itemIds.has(r.itemId)));
+      setSelected((prev) => new Set(Array.from(prev).filter((id) => !itemIds.has(id))));
       setStatus("Checkout started — claim it in Minecraft.");
       onItemsChanged?.();
     } catch (err) {
