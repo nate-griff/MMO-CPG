@@ -2,6 +2,8 @@
 
 Phased, not dated — this is a solo/hobby project at MVP stage, so sequence matters more than deadlines. Each phase should produce something concretely demonstrable before moving on. Game sequencing is locked (see [Decisions](Decisions) #6 and [Games](Games)); everything not yet scheduled is a "when," not an "if." Half-numbered phases (0.5, 5.5) are later insertions between originally-planned phases — they don't renumber anything, so existing phase numbers stay stable references.
 
+**Next up (2026-12-28):** the Phase 1 release (`v0.1.2`), then [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements), the blueprint for what an adapter needs. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) may run at the same time, since its design is already well established.
+
 ## ✅ Phase 0 — Foundation
 
 See [docs/superpowers/specs/2026-07-30-phase0-implementation-design.md](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-07-30-phase0-implementation-design.md) in the repo for the concrete build design (stack, repo layout, API surface, issue mapping).
@@ -41,7 +43,7 @@ See [Economy](Economy) for the full design; this is deliberately scoped narrowly
 
 ## Phase 1.1 — Formalizing adapter technical requirements
 
-Half-numbered insertion (see the note at the top of this page) between Phase 1 and Phase 1.5 — added once Phase 1's real bug history made clear that decisions like transport/hosting, crash-safe persistence, and thread-safety were being made ad hoc per-adapter rather than specified once. Produces documentation only; no structural fixes land in this phase.
+Half-numbered insertion (see the note at the top of this page) between Phase 1 and Phase 1.5 — added once Phase 1's real bug history made clear that decisions like transport/hosting, crash-safe persistence, and thread-safety were being made ad hoc per-adapter rather than specified once. Produces documentation only; no structural fixes land in this phase. It starts after the Phase 1 release, and Phase 1.5 may run alongside it.
 
 - Technical (non-wiki) requirements documentation: an overview/index doc plus a per-category deep dive for each concern area Phase 1 actually surfaced — networking & hosting, crash-safe persistence, threading/async patterns, auth & linking security, and resilience to vanilla behavior being overridden by common server-side plugins/mods. Ties back to the [Games](Games) wiki page's citizenship tiers, so a builder can read straight through to what their target tier requires.
 - An audit issue cataloging every place Minecraft's own Phase 1 implementation currently falls short of the finished checklist (e.g. today's hard-pinned HTTP/1.1 client). Cataloging only — filed as a punch list, not fixed here; fixes land as ordinary Phase 1/1.5 issues afterward.
@@ -49,6 +51,8 @@ Half-numbered insertion (see the note at the top of this page) between Phase 1 a
 **Done when:** the requirements documentation (overview + every category doc) is written and merged, and the Minecraft gap-audit issue exists. Phase 2 (Stardew Valley) should not begin its adapter implementation before this lands, so the second adapter is built against the checklist from day one instead of rediscovering Phase 1's lessons independently.
 
 ## Phase 1.5 — Minecraft: server-side vault deployment
+
+May run alongside Phase 1.1.
 
 Fabric **server-side** companion mod (`adapters/minecraft-server/mod`) for a self-hosted Minecraft dedicated server, making the existing Phase 1 client mod server-authoritative instead of client-trusted. This closes a trust gap Phase 1's singleplayer mode can't: nothing stops a player on their own singleplayer world from switching to creative mode, self-granting a stack of diamond blocks, and selling them through the Phase 1 shop, because a purely client-embedded integration has no way to verify the state it's reporting is honest. A live, server-authoritative instance fixes that — the server is the source of truth for what a player actually has, not the client.
 
@@ -98,18 +102,19 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 
 **Done when:** coins from ore sold in Minecraft buy materials or consumables in Fallout 4, with quest-locked or faction-specific items correctly excluded by the import rules, and coins can be converted to caps (and spent) in-game.
 
-## Phase 5 — Hardening + open-sourcing
+## Phase 5 — Hardening
+
+Open-sourcing is no longer part of this phase: the repository has been public since 2026-12-28, with CONTRIBUTING.md and issue templates in place.
 
 - Crash/abandon-session reconciliation (the `Locked` state from [Architecture](Architecture)) — hardened using real data from Phase 3's server-side testing, not just designed on paper.
 - Self-hosting docs written for a stranger, not for you (assume zero context).
-- Open the private repo publicly; add CONTRIBUTING.md, issue templates.
 - Stand up the Discord server for community/communication once there's something worth discussing.
 
 **Done when:** someone who isn't you can clone the repo, self-host an instance, and get at least one adapter running without asking you a question.
 
 ## Phase 5.5 — Distributed Community Hosting
 
-Needs a real, public community to exist first (Phase 5 open-sourcing), which is why this sits right after it rather than earlier. Goal: let the project run an official "cannon" server without the solo maintainer paying for or hosting all of it alone, by letting community members host pieces of the infrastructure. See [Architecture](Architecture) §5 for how this differs from — and doesn't reopen — the no-federation stance in [Decisions](Decisions) #3/#12.
+Needs a real community to exist first, which is why this sits after Phase 5 rather than earlier. Goal: let the project run an official "cannon" server without the solo maintainer paying for or hosting all of it alone, by letting community members host pieces of the infrastructure. See [Architecture](Architecture) §5 for how this differs from — and doesn't reopen — the no-federation stance in [Decisions](Decisions) #3/#12.
 
 - A preconfigured server binary/package/container (game server + required mods, pinned to the official MMO CPG configuration) that community members can run on their own hardware.
 - A proxy layer so a community-hosted server's real IP isn't exposed to players — see [Decisions](Decisions) #G for the open technical question.

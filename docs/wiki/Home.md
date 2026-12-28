@@ -8,7 +8,7 @@ This wiki is the canonical home for the project's design. Read in this order:
 
 1. **[Vision](Vision)** — the pitch, the four architectural layers, what's actually unsolved, and explicit non-goals.
 2. **[Architecture](Architecture)** — requirements, component diagram, canonical item schema, checkout flow, self-hosting model, and trade-offs made along the way.
-3. **[Roadmap](Roadmap)** — phased plan from repo scaffold through a working two-game demo to open-sourcing and expansion.
+3. **[Roadmap](Roadmap)** — phased plan from repo scaffold through a working two-game demo to hardening and expansion.
 4. **[Decisions](Decisions)** — what's been decided, what's still open, and what's been deliberately deferred.
 5. **[Games](Games)** — candidate games for adapters: control model, session model, item depth, price, legal risk, plus the citizenship-tier framework and where each game stands (implemented, in development, planned, TBD, or excluded).
 6. **[Economy](Economy)** — the vault currency, storage capacity, resource shop, and (long-term) auction house.
