@@ -5,11 +5,13 @@ on:
     branches: [main]
     paths:
       - "adapters/minecraft/**"
+      - "scripts/servertest/**"
       - ".github/workflows/ci-minecraft.yml"
   push:
     branches: [main]
     paths:
       - "adapters/minecraft/**"
+      - "scripts/servertest/**"
       - ".github/workflows/ci-minecraft.yml"
 
 permissions:
@@ -80,3 +82,98 @@ jobs:
             failed=1
           fi
           exit $failed
+
+  # A player without operator rights on a dedicated server with the built jar, against
+  # the vault built from this commit. Every secret here is made up in the job.
+  server-round-trip:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WORK: /tmp/servertest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: vault/go.mod
+          cache-dependency-path: vault/go.sum
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Virtual display and software renderer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-vulkan-drivers libgl1-mesa-dri
+      - name: Start a vault with a test player and a game server
+        run: |
+          mkdir -p "$WORK"
+          (cd vault && go build -o "$WORK/vault" ./cmd/vault && go build -o "$WORK/testseed" ./cmd/testseed)
+          DISCORD_CLIENT_ID=unused DISCORD_CLIENT_SECRET=unused BASE_URL=http://localhost:8080 \
+          ADMIN_BASE_URL=http://localhost:8081 PORT=8082 DB_PATH="$WORK/vault.db" \
+            nohup "$WORK/vault" > "$WORK/vault.log" 2>&1 &
+          for _ in $(seq 60); do curl -sf http://localhost:8082/healthz && break; sleep 1; done
+          "$WORK/testseed" "$WORK/vault.db" > "$WORK/seed"
+          sed -n 1p "$WORK/seed" > "$WORK/session"
+      - name: Set up a dedicated server with the built jar
+        working-directory: adapters/minecraft
+        timeout-minutes: 10
+        run: |
+          mkdir -p run/productionServer/config/mmocpg
+          # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server.
+          echo "eula=true" > run/productionServer/eula.txt
+          # The test's client has no Minecraft account, so nobody's identity is checked.
+          printf 'online-mode=false\nlevel-type=minecraft\\:flat\ndifficulty=peaceful\n' \
+            > run/productionServer/server.properties
+          echo "{\"vaultUrl\":\"http://localhost:8080\",\"secret\":\"$(sed -n 3p "$WORK/seed")\",\"allowOfflineMode\":true}" \
+            > run/productionServer/config/mmocpg/server.json
+          # One start through Gradle, to learn the command. After that the harness runs it.
+          ./gradlew runProductionServer > "$WORK/first-start.log" 2>&1 &
+          gradle=$!
+          for _ in $(seq 400); do
+            grep -qF 'Done (' "$WORK/first-start.log" && break
+            kill -0 "$gradle" 2>/dev/null || break
+            sleep 1
+          done
+          pid=$(pgrep -f -- '-Dfabric.addMods=' | head -n 1) || { cat "$WORK/first-start.log"; exit 1; }
+          cat "/proc/$pid/cmdline" > "$WORK/server-command"
+          kill -TERM "$pid"
+          wait "$gradle" || true
+          nohup python3 ../../scripts/servertest/harness.py http://127.0.0.1:8082 "$WORK/vault.db" "$WORK/session" \
+            "$WORK/server-command" run/productionServer "$WORK/server.log" > "$WORK/harness.log" 2>&1 &
+          for _ in $(seq 180); do curl -sf http://localhost:8080/__test/state && break; sleep 1; done
+          curl -sf http://localhost:8080/__test/state > /dev/null || { cat "$WORK/harness.log" "$WORK/server.log"; exit 1; }
+      - name: Play
+        working-directory: adapters/minecraft
+        timeout-minutes: 15
+        env:
+          MMOCPG_SERVER_TEST: "true"
+        run: |
+          set -o pipefail
+          timeout --kill-after=15 840 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./gradlew runClientGameTest --no-daemon 2>&1 | tee "$WORK/client.log"
+          grep -qF 'ROUND TRIP complete' "$WORK/client.log" || { echo "::error::The round trip did not run"; exit 1; }
+      - name: Check that no log shows the secret
+        if: ${{ !cancelled() }}
+        run: |
+          secret=$(sed -n 3p "$WORK/seed")
+          test -n "$secret"
+          if grep -rlF "$secret" "$WORK"/*.log; then
+            echo "::error::A log shows the vault secret"
+            exit 1
+          fi
+      - name: Show the logs
+        if: ${{ !cancelled() }}
+        run: |
+          for log in first-start server harness vault; do
+            echo "--- $log"; tail -n 150 "$WORK/$log.log" || true
+          done
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: server-round-trip
+          retention-days: 7
+          path: |
+            /tmp/servertest/*.log
+            adapters/minecraft/build/run/clientGameTest/screenshots
+            adapters/minecraft/build/run/clientGameTest/logs/latest.log

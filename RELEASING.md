@@ -80,7 +80,19 @@ By default the player port is published on every interface and the vault reads n
 - **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.
 - **Admin surface:** Compose already publishes it on this machine only. To expose it, see the section above.
 
+## Self-hosting: a Minecraft server
+
+The released jar is for players and for dedicated servers alike. How to register a server with the vault and set it up is in [docs/minecraft-server.md](docs/minecraft-server.md).
+
 ## Upgrade notes
+
+### Upgrading past v0.1.2: update the vault first, then servers and players
+
+- **Order.** A server with the new mod needs a vault with the `/api/server` routes. With an older vault, players cannot link and nothing is moved. Older mods keep working with the new vault.
+- **Links now belong to one game.** Existing links become Minecraft links, so nobody has to link again.
+- **Players need the new mod to use the server's vault.** An older mod does not know that the server can do the work, and still needs operator rights there.
+- **Put the jar on a server only when you mean to.** Older versions of the mod were ignored by a dedicated server. This one is loaded, and without `config/mmocpg/server.json` it does nothing.
+- **Stacks may take more slots.** The vault now records who vouched for an item, and stacks join only with the same answer. Items a server imports do not join those a player's own mod imported, or those bought in the shop.
 
 ### Upgrading past v0.1.2-rc.2: update the vault before the mod
 
