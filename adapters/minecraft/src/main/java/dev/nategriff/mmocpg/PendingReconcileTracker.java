@@ -38,9 +38,10 @@ import java.util.concurrent.locks.ReentrantLock;
  *       renders a disabled "Claim in progress..." button, and {@code
  *       CheckoutSessionKeeper.heartbeatTick} stops heartbeating that
  *       session, so the vault's abandon sweeper can reclaim it if this
- *       process never finishes the claim. What the sweeper then does with
- *       the items depends on whether the session ever heartbeated (issue
- *       #119).</li>
+ *       process never finishes the claim. {@code CheckoutTab} sends one
+ *       heartbeat before the first {@code /give} (issue #119), so a claim
+ *       that handed anything out has its items Locked, not returned to
+ *       Stored.</li>
  *   <li><b>Failed reconcile</b> ({@link #recordFailure}, {@link
  *       #pendingClaimedStates}, {@link #clear}; issue #60): the {@code
  *       /give}s were sent but the closing reconcile call failed. The entry
@@ -101,9 +102,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *       sit in the file forever. See that constant for what the prune
  *       assumes, and for the known gaps that assumption leaves: a
  *       failed-reconcile entry can be pruned while its session is still
- *       {@code Active} (issue #116), and a session that never heartbeated is
- *       only reclaimed by the vault after an hour, longer than the prune
- *       (issue #119).</li>
+ *       {@code Active} (issue #116). A claim sends a heartbeat before its first
+ *       {@code /give} (issue #119), so a claim that handed anything out is
+ *       reclaimed on the vault's short heartbeat timeout, not after an hour.</li>
  *   <li><b>Failure handling.</b> A missing file (the ordinary case) or an
  *       empty one loads as nothing, silently. Every other failure degrades
  *       rather than stopping the mod from working, and is logged at {@code
@@ -173,9 +174,9 @@ public final class PendingReconcileTracker {
      * CheckoutSessionKeeper.heartbeatTick} stops heartbeating a session
      * while {@link #isClaimInFlight} reports it in flight (see that
      * method's own javadoc) rather than pinning it {@code Active}
-     * indefinitely. (That holds only for a session that has heartbeated at
-     * least once: the vault waits an hour before reclaiming one that never
-     * has, and returns its items to {@code Stored} — issue #119.) Not tied
+     * indefinitely. (A session that never heartbeated is one whose claim
+     * failed before any {@code /give}, so the vault returning its items to
+     * {@code Stored} after an hour is correct — issue #119.) Not tied
      * precisely to that 5-minute figure on purpose: a wide margin costs nothing (a stale file entry is harmless clutter, not
      * a correctness problem) and avoids ever pruning something a slow but
      * still-legitimate retry needs.

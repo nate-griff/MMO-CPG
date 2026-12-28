@@ -39,9 +39,11 @@ import (
 //     out before launching the game must not be judged by rule 1's short
 //     window (that was B2: it permanently Locked a perfectly normal
 //     dashboard checkout's items 5 minutes after checkout, with no
-//     admin-unlock tooling to recover them). Because a session that matches
-//     this rule provably never handed anything to a live game, its items
-//     are returned straight to Stored instead of Locked - see sweepSession.
+//     admin-unlock tooling to recover them). A session that matches this rule
+//     is taken never to have handed anything to a live game, so its items are
+//     returned straight to Stored instead of Locked - see sweepSession. That
+//     holds only because an adapter must heartbeat before it hands out the
+//     first item of a claim, and give nothing if that heartbeat fails (#119).
 //
 // Only heartbeatCutoff is clamped to this process's own start time
 // (Should-fix #1; see graceAdjustedCutoff). neverHeartbeatCutoff is not: the
