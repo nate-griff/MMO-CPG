@@ -72,14 +72,18 @@ export default function App() {
     return () => setUnauthorizedHandler(() => {});
   }, []);
 
-  // Re-fetches items after a mutation elsewhere (Shop Sell/Buy, Checkout)
-  // changes what's in the vault server-side. A failed refresh shouldn't
-  // crash the view that triggered it — the mutation itself already
-  // succeeded — so this only logs on failure rather than throwing.
+  // Re-fetches items, and the slot count trades change with them, after a
+  // mutation elsewhere (Shop Sell/Buy, Checkout) changes what's in the vault
+  // server-side. A failed refresh shouldn't crash the view that triggered it —
+  // the mutation itself already succeeded — so this only logs on failure
+  // rather than throwing.
   function refreshItems() {
     getMyItems()
       .then(setItems)
       .catch((err) => console.error("Failed to refresh items:", err));
+    getVaultCapacity()
+      .then(setCapacity)
+      .catch((err) => console.error("Failed to refresh vault capacity:", err));
   }
 
   // Only persist once the player is actually logged in — no point recording a
