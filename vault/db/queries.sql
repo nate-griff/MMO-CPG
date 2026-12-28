@@ -481,3 +481,71 @@ WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL;
 -- name: RevokeServerGrantsForServer :exec
 UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
 WHERE server_id = ? AND revoked_at IS NULL;
+
+-- name: CreateServerGrant :exec
+INSERT INTO server_grants (server_id, player_id, subject_id, subject_name) VALUES (?, ?, ?, ?);
+
+-- name: GetServerGrantForSubject :one
+SELECT g.player_id, p.username
+FROM server_grants g
+JOIN players p ON p.id = g.player_id
+WHERE g.server_id = ? AND g.subject_id = ? AND g.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days');
+
+-- name: ListServerGrantsForPlayer :many
+SELECT g.server_id, s.name AS server_name, s.game_id, g.subject_id, g.subject_name, g.created_at, g.last_used_at
+FROM server_grants g
+JOIN game_servers s ON s.id = g.server_id
+WHERE g.player_id = ? AND g.revoked_at IS NULL AND s.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days')
+ORDER BY g.created_at, g.server_id;
+
+-- name: RevokeServerGrantsForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE player_id = ? AND revoked_at IS NULL;
+
+-- name: RevokeServerGrantForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL;
+
+-- name: RevokeServerGrantForSubject :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND subject_id = ? AND revoked_at IS NULL;
+
+-- name: CreateServerLinkCode :one
+INSERT INTO server_link_codes (code, server_id, subject_id, subject_name, expires_at)
+VALUES (?, ?, ?, ?, ?)
+RETURNING *;
+
+-- A server can look up only the codes it asked for itself.
+-- name: GetServerLinkCode :one
+SELECT * FROM server_link_codes WHERE code = ? AND server_id = ?;
+
+-- What a player is about to approve.
+-- name: GetPendingServerLinkCode :one
+SELECT c.server_id, s.name AS server_name, s.game_id, c.subject_id, c.subject_name
+FROM server_link_codes c
+JOIN game_servers s ON s.id = c.server_id
+WHERE c.code = ? AND c.status = 'Pending' AND c.expires_at > CURRENT_TIMESTAMP
+  AND s.revoked_at IS NULL;
+
+-- Names the server and the game account as well as the code, so that nothing is
+-- approved but what the player was shown. A revoked server gets no approvals.
+-- name: ConfirmServerLinkCode :one
+UPDATE server_link_codes SET player_id = sqlc.arg(player_id), status = 'Confirmed'
+WHERE code = sqlc.arg(code) AND server_id = sqlc.arg(server_id) AND subject_id = sqlc.arg(subject_id)
+  AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+  AND EXISTS (
+    SELECT 1 FROM game_servers s
+    WHERE s.id = server_link_codes.server_id AND s.revoked_at IS NULL
+  )
+RETURNING *;
+
+-- name: ClaimServerLinkCode :execrows
+UPDATE server_link_codes SET status = 'Claimed'
+WHERE code = ? AND status = 'Confirmed';
+
+-- The server_link_codes half of the sweep that ExpireStaleDeviceLinks does.
+-- name: ExpireStaleServerLinkCodes :execrows
+UPDATE server_link_codes SET status = 'Expired'
+WHERE status IN ('Pending', 'Confirmed') AND expires_at < sqlc.arg(now);

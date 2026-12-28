@@ -70,6 +70,19 @@ func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink,
 	return i, err
 }
 
+const claimServerLinkCode = `-- name: ClaimServerLinkCode :execrows
+UPDATE server_link_codes SET status = 'Claimed'
+WHERE code = ? AND status = 'Confirmed'
+`
+
+func (q *Queries) ClaimServerLinkCode(ctx context.Context, code string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimServerLinkCode, code)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const confirmDeviceLink = `-- name: ConfirmDeviceLink :one
 UPDATE device_links SET player_id = ?1, status = 'Confirmed'
 WHERE code = ?2 AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
@@ -91,6 +104,47 @@ func (q *Queries) ConfirmDeviceLink(ctx context.Context, arg ConfirmDeviceLinkPa
 		&i.CreatedAt,
 		&i.ExpiresAt,
 		&i.GameID,
+	)
+	return i, err
+}
+
+const confirmServerLinkCode = `-- name: ConfirmServerLinkCode :one
+UPDATE server_link_codes SET player_id = ?1, status = 'Confirmed'
+WHERE code = ?2 AND server_id = ?3 AND subject_id = ?4
+  AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+  AND EXISTS (
+    SELECT 1 FROM game_servers s
+    WHERE s.id = server_link_codes.server_id AND s.revoked_at IS NULL
+  )
+RETURNING code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at
+`
+
+type ConfirmServerLinkCodeParams struct {
+	PlayerID  sql.NullString `json:"player_id"`
+	Code      string         `json:"code"`
+	ServerID  string         `json:"server_id"`
+	SubjectID string         `json:"subject_id"`
+}
+
+// Names the server and the game account as well as the code, so that nothing is
+// approved but what the player was shown. A revoked server gets no approvals.
+func (q *Queries) ConfirmServerLinkCode(ctx context.Context, arg ConfirmServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, confirmServerLinkCode,
+		arg.PlayerID,
+		arg.Code,
+		arg.ServerID,
+		arg.SubjectID,
+	)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
 	)
 	return i, err
 }
@@ -382,6 +436,63 @@ func (q *Queries) CreateRequestKey(ctx context.Context, arg CreateRequestKeyPara
 	return err
 }
 
+const createServerGrant = `-- name: CreateServerGrant :exec
+INSERT INTO server_grants (server_id, player_id, subject_id, subject_name) VALUES (?, ?, ?, ?)
+`
+
+type CreateServerGrantParams struct {
+	ServerID    string `json:"server_id"`
+	PlayerID    string `json:"player_id"`
+	SubjectID   string `json:"subject_id"`
+	SubjectName string `json:"subject_name"`
+}
+
+func (q *Queries) CreateServerGrant(ctx context.Context, arg CreateServerGrantParams) error {
+	_, err := q.db.ExecContext(ctx, createServerGrant,
+		arg.ServerID,
+		arg.PlayerID,
+		arg.SubjectID,
+		arg.SubjectName,
+	)
+	return err
+}
+
+const createServerLinkCode = `-- name: CreateServerLinkCode :one
+INSERT INTO server_link_codes (code, server_id, subject_id, subject_name, expires_at)
+VALUES (?, ?, ?, ?, ?)
+RETURNING code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at
+`
+
+type CreateServerLinkCodeParams struct {
+	Code        string    `json:"code"`
+	ServerID    string    `json:"server_id"`
+	SubjectID   string    `json:"subject_id"`
+	SubjectName string    `json:"subject_name"`
+	ExpiresAt   time.Time `json:"expires_at"`
+}
+
+func (q *Queries) CreateServerLinkCode(ctx context.Context, arg CreateServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, createServerLinkCode,
+		arg.Code,
+		arg.ServerID,
+		arg.SubjectID,
+		arg.SubjectName,
+		arg.ExpiresAt,
+	)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const createShopListing = `-- name: CreateShopListing :one
 INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
 VALUES (?, ?, ?, ?, ?, ?) RETURNING id, game_id, category, subcategory, sell_price, buy_price
@@ -585,6 +696,20 @@ WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
 // read step at all.
 func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (int64, error) {
 	result, err := q.db.ExecContext(ctx, expireStaleDeviceLinks, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const expireStaleServerLinkCodes = `-- name: ExpireStaleServerLinkCodes :execrows
+UPDATE server_link_codes SET status = 'Expired'
+WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
+`
+
+// The server_link_codes half of the sweep that ExpireStaleDeviceLinks does.
+func (q *Queries) ExpireStaleServerLinkCodes(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireStaleServerLinkCodes, now)
 	if err != nil {
 		return 0, err
 	}
@@ -807,6 +932,36 @@ func (q *Queries) GetGameServerBySecretHash(ctx context.Context, secretHash stri
 	return i, err
 }
 
+const getPendingServerLinkCode = `-- name: GetPendingServerLinkCode :one
+SELECT c.server_id, s.name AS server_name, s.game_id, c.subject_id, c.subject_name
+FROM server_link_codes c
+JOIN game_servers s ON s.id = c.server_id
+WHERE c.code = ? AND c.status = 'Pending' AND c.expires_at > CURRENT_TIMESTAMP
+  AND s.revoked_at IS NULL
+`
+
+type GetPendingServerLinkCodeRow struct {
+	ServerID    string `json:"server_id"`
+	ServerName  string `json:"server_name"`
+	GameID      string `json:"game_id"`
+	SubjectID   string `json:"subject_id"`
+	SubjectName string `json:"subject_name"`
+}
+
+// What a player is about to approve.
+func (q *Queries) GetPendingServerLinkCode(ctx context.Context, code string) (GetPendingServerLinkCodeRow, error) {
+	row := q.db.QueryRowContext(ctx, getPendingServerLinkCode, code)
+	var i GetPendingServerLinkCodeRow
+	err := row.Scan(
+		&i.ServerID,
+		&i.ServerName,
+		&i.GameID,
+		&i.SubjectID,
+		&i.SubjectName,
+	)
+	return i, err
+}
+
 const getPlayerByDiscordID = `-- name: GetPlayerByDiscordID :one
 SELECT id, discord_id, username, avatar_url, created_at FROM players WHERE discord_id = ?
 `
@@ -882,6 +1037,57 @@ func (q *Queries) GetServerGrantForPlayer(ctx context.Context, arg GetServerGran
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getServerGrantForSubject = `-- name: GetServerGrantForSubject :one
+SELECT g.player_id, p.username
+FROM server_grants g
+JOIN players p ON p.id = g.player_id
+WHERE g.server_id = ? AND g.subject_id = ? AND g.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days')
+`
+
+type GetServerGrantForSubjectParams struct {
+	ServerID  string `json:"server_id"`
+	SubjectID string `json:"subject_id"`
+}
+
+type GetServerGrantForSubjectRow struct {
+	PlayerID string `json:"player_id"`
+	Username string `json:"username"`
+}
+
+func (q *Queries) GetServerGrantForSubject(ctx context.Context, arg GetServerGrantForSubjectParams) (GetServerGrantForSubjectRow, error) {
+	row := q.db.QueryRowContext(ctx, getServerGrantForSubject, arg.ServerID, arg.SubjectID)
+	var i GetServerGrantForSubjectRow
+	err := row.Scan(&i.PlayerID, &i.Username)
+	return i, err
+}
+
+const getServerLinkCode = `-- name: GetServerLinkCode :one
+SELECT code, server_id, subject_id, subject_name, player_id, status, created_at, expires_at FROM server_link_codes WHERE code = ? AND server_id = ?
+`
+
+type GetServerLinkCodeParams struct {
+	Code     string `json:"code"`
+	ServerID string `json:"server_id"`
+}
+
+// A server can look up only the codes it asked for itself.
+func (q *Queries) GetServerLinkCode(ctx context.Context, arg GetServerLinkCodeParams) (ServerLinkCode, error) {
+	row := q.db.QueryRowContext(ctx, getServerLinkCode, arg.Code, arg.ServerID)
+	var i ServerLinkCode
+	err := row.Scan(
+		&i.Code,
+		&i.ServerID,
+		&i.SubjectID,
+		&i.SubjectName,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
 	)
 	return i, err
 }
@@ -1400,6 +1606,56 @@ func (q *Queries) ListOtherGamesShopListings(ctx context.Context, gameID string)
 	return items, nil
 }
 
+const listServerGrantsForPlayer = `-- name: ListServerGrantsForPlayer :many
+SELECT g.server_id, s.name AS server_name, s.game_id, g.subject_id, g.subject_name, g.created_at, g.last_used_at
+FROM server_grants g
+JOIN game_servers s ON s.id = g.server_id
+WHERE g.player_id = ? AND g.revoked_at IS NULL AND s.revoked_at IS NULL
+  AND COALESCE(g.last_used_at, g.created_at) > datetime('now', '-90 days')
+ORDER BY g.created_at, g.server_id
+`
+
+type ListServerGrantsForPlayerRow struct {
+	ServerID    string       `json:"server_id"`
+	ServerName  string       `json:"server_name"`
+	GameID      string       `json:"game_id"`
+	SubjectID   string       `json:"subject_id"`
+	SubjectName string       `json:"subject_name"`
+	CreatedAt   time.Time    `json:"created_at"`
+	LastUsedAt  sql.NullTime `json:"last_used_at"`
+}
+
+func (q *Queries) ListServerGrantsForPlayer(ctx context.Context, playerID string) ([]ListServerGrantsForPlayerRow, error) {
+	rows, err := q.db.QueryContext(ctx, listServerGrantsForPlayer, playerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListServerGrantsForPlayerRow
+	for rows.Next() {
+		var i ListServerGrantsForPlayerRow
+		if err := rows.Scan(
+			&i.ServerID,
+			&i.ServerName,
+			&i.GameID,
+			&i.SubjectID,
+			&i.SubjectName,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShopListings = `-- name: ListShopListings :many
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
 `
@@ -1767,6 +2023,55 @@ WHERE id = ? AND revoked_at IS NULL
 
 func (q *Queries) RevokeGameServer(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.ExecContext(ctx, revokeGameServer, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantForPlayer = `-- name: RevokeServerGrantForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND player_id = ? AND revoked_at IS NULL
+`
+
+type RevokeServerGrantForPlayerParams struct {
+	ServerID string `json:"server_id"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) RevokeServerGrantForPlayer(ctx context.Context, arg RevokeServerGrantForPlayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantForPlayer, arg.ServerID, arg.PlayerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantForSubject = `-- name: RevokeServerGrantForSubject :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE server_id = ? AND subject_id = ? AND revoked_at IS NULL
+`
+
+type RevokeServerGrantForSubjectParams struct {
+	ServerID  string `json:"server_id"`
+	SubjectID string `json:"subject_id"`
+}
+
+func (q *Queries) RevokeServerGrantForSubject(ctx context.Context, arg RevokeServerGrantForSubjectParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantForSubject, arg.ServerID, arg.SubjectID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const revokeServerGrantsForPlayer = `-- name: RevokeServerGrantsForPlayer :execrows
+UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP
+WHERE player_id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeServerGrantsForPlayer(ctx context.Context, playerID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeServerGrantsForPlayer, playerID)
 	if err != nil {
 		return 0, err
 	}

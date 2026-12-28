@@ -168,3 +168,43 @@ func TestStartDeviceLinkSweeperRunsOnIntervalAndStopsOnCancel(t *testing.T) {
 		t.Fatal("sweeper did not return after its context was cancelled")
 	}
 }
+
+// The codes game servers show live in a table of their own, and the same sweep
+// covers them.
+func TestExpireStaleDeviceLinksCoversServerCodes(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	if _, err := q.CreateGameServer(t.Context(), db.CreateGameServerParams{
+		ID: "s1", Name: "Survival", GameID: "minecraft", SecretHash: "hash",
+	}); err != nil {
+		t.Fatalf("CreateGameServer: %v", err)
+	}
+	now := time.Now().UTC()
+	want := map[string]string{"pending": "Expired", "confirmed": "Expired", "claimed": "Claimed", "live": "Pending"}
+	for _, code := range []struct {
+		name, status string
+		expiresAt    time.Time
+	}{
+		{"pending", "Pending", now.Add(-20 * time.Minute)},
+		{"confirmed", "Confirmed", now.Add(-20 * time.Minute)},
+		{"claimed", "Claimed", now.Add(-20 * time.Minute)},
+		{"live", "Pending", now.Add(10 * time.Minute)},
+	} {
+		if _, err := sqlDB.Exec(
+			`INSERT INTO server_link_codes (code, server_id, subject_id, subject_name, status, expires_at) VALUES (?, 's1', 'u', 'Steve', ?, ?)`,
+			code.name, code.status, code.expiresAt,
+		); err != nil {
+			t.Fatalf("seeding code: %v", err)
+		}
+	}
+
+	count, err := ExpireStaleDeviceLinks(t.Context(), q)
+	if err != nil || count != 2 {
+		t.Fatalf("expected 2 codes expired, got %d, %v", count, err)
+	}
+	for code, status := range want {
+		link, err := q.GetServerLinkCode(t.Context(), db.GetServerLinkCodeParams{Code: code, ServerID: "s1"})
+		if err != nil || link.Status != status {
+			t.Errorf("%s: status %q, %v; want %q", code, link.Status, err, status)
+		}
+	}
+}

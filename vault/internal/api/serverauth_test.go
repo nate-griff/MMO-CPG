@@ -155,6 +155,9 @@ func TestServerCannotUseDashboardRoutes(t *testing.T) {
 	} {
 		wantStatus(t, path, asServer(router, "POST", path, `{"code":"x"}`, secret, "player-1"), http.StatusUnauthorized)
 	}
+	wantStatus(t, "preview", asServer(router, "POST", "/api/players/me/link-device/preview", `{"code":"x"}`, secret, "player-1"), http.StatusUnauthorized)
+	wantStatus(t, "links", asServer(router, "GET", "/api/players/me/links", "", secret, "player-1"), http.StatusUnauthorized)
+	wantStatus(t, "remove link", asServer(router, "DELETE", "/api/players/me/links/s1", "", secret, "player-1"), http.StatusUnauthorized)
 }
 
 func TestServerIsHeldToItsOwnGame(t *testing.T) {
