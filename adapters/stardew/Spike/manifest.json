@@ -1,0 +1,9 @@
+{
+  "Name": "MMO CPG save checks (throwaway)",
+  "Author": "nate-griff",
+  "Version": "0.0.1",
+  "Description": "Logs how saving behaves. For a throwaway farm only.",
+  "UniqueID": "nate-griff.MmoCpgSpike",
+  "EntryDll": "MmoCpg.StardewSpike.dll",
+  "MinimumApiVersion": "4.4.0"
+}
