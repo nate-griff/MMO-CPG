@@ -81,8 +81,10 @@ public sealed partial class StardewAdapter
         }
         else
         {
-            this.farm = this.LoadFarm(farmId, data);
+            var loaded = this.LoadFarm(farmId, data);
+            // Before anything can be sent, so that the checker knows what the save holds.
             this.checker?.Loaded(farmId, data);
+            this.farm = loaded;
             return;
         }
         this.game.Tell(this.inactiveReason);
@@ -108,9 +110,10 @@ public sealed partial class StardewAdapter
         {
             return;
         }
+        // Before anything can be sent, for the same reason.
+        this.checker?.Saved();
         current.Box.CompleteSave();
         current.Delivery.CompleteSave();
-        this.checker?.Saved();
     }
 
     /// <summary>Returns a task that sends back what no save holds.</summary>

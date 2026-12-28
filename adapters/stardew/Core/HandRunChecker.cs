@@ -127,7 +127,8 @@ public sealed class HandRunChecker
         this.state.Counts[current] = this.savingCounts;
 
         var parcels = Sessions(this.saving);
-        foreach (var (session, order) in this.state.Orders.Where(o => o.Value.Farm == current && !o.Value.Saved).ToList())
+        // An order from a thrown-away day can linger until the vault takes it back.
+        foreach (var (session, order) in this.state.Orders.Where(o => o.Value.Farm == current && !o.Value.Saved && !o.Value.Left).ToList())
         {
             if (parcels.Contains(session))
             {
