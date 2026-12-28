@@ -873,10 +873,107 @@ class CheckoutTabTest {
         for (int i = 0; i < 5; i++) {
             tab.mouseScrolled(0, 0, 0, -1);
         }
-        tab.startCheckout(client);
+        startAndDrain();
 
         assertEquals(1, createRequests.size());
         assertTrue(createRequests.getFirst().contains("item0"), createRequests.toString());
+    }
+
+    // ------------------------------------------------------------------
+    // No button may call the vault on the render thread.
+    // ------------------------------------------------------------------
+
+    private void startAndDrain() {
+        tab.startCheckout(client);
+        background.runNext();
+        renderThread.runNext();
+    }
+
+    /** Drains the closing reconcile and then its render-thread continuation. */
+    private void drainClose() {
+        background.runNext();
+        renderThread.runNext();
+    }
+
+    @Test
+    void startingACheckoutReturnsBeforeTheVaultIsCalled() {
+        sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
+        Button button = startButton();
+        layoutTwoEligibleAndOneNot();
+        tab.useStartButtonForTests(button);
+        tab.setSelected("a", true);
+
+        tab.startCheckout(client);
+
+        assertTrue(createRequests.isEmpty(), "the render thread must not have called the vault");
+        assertFalse(button.active, "a second press must be blocked while the first is under way");
+
+        tab.startCheckout(client);
+        tab.setSelected("b", true);
+        assertEquals(1, background.pendingCount(), "only one create may be queued");
+        assertFalse(button.active, "ticking a row must not re-arm the button");
+
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(1, createRequests.size());
+        assertTrue(tab.claimAvailable());
+    }
+
+    @Test
+    void aStartThatLandsAfterTheTabWasRebuiltLeavesTheNewViewAlone() {
+        activeSessionServer(404, "no active session");
+        sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
+        layoutTwoEligibleAndOneNot();
+        tab.setSelected("a", true);
+
+        tab.startCheckout(client);
+        tab.discard();
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(1, createRequests.size());
+        assertFalse(tab.claimAvailable(), "a stale result must not draw over a rebuilt tab");
+    }
+
+    @Test
+    void finishingAClaimClosesTheSessionOffTheRenderThread() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+
+        assertTrue(reconcileRequests.isEmpty(), "the render thread must not have called the vault");
+        assertFalse(button.active);
+        assertEquals("a claim", InventoryBusy.running(), "the claim is not over until the session is closed");
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
+            "what was given must be on record before the call, in case the game exits during it");
+
+        drainClose();
+
+        assertEquals(1, reconcileRequests.size());
+        assertNull(InventoryBusy.running());
+        assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        assertEquals("Claimed — vault session closed", button.getMessage().getString());
+    }
+
+    @Test
+    void retryingACloseReturnsBeforeTheVaultIsCalled() {
+        primeActiveSessionDetail();
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("row-1", null, 0L)));
+        Button button = claimButtonForTests();
+
+        tab.retryReconcile(client, button);
+
+        assertTrue(reconcileRequests.isEmpty(), "the render thread must not have called the vault");
+        assertFalse(button.active, "a second press must be blocked while the first is under way");
+
+        drainClose();
+
+        assertEquals(1, reconcileRequests.size());
     }
 
     // ------------------------------------------------------------------
@@ -891,7 +988,7 @@ class CheckoutTabTest {
         tab.useStartButtonForTests(button);
         tab.setSelected("a", true);
 
-        assertTrue(tab.startCheckout(client), "a create the vault accepted must hand over to the claim view");
+        startAndDrain();
 
         assertEquals(1, createRequests.size());
         String body = createRequests.getFirst();
@@ -918,7 +1015,7 @@ class CheckoutTabTest {
         tab.setSelected("a", true);
         tab.setSelected("b", true);
 
-        assertFalse(tab.startCheckout(client));
+        startAndDrain();
 
         assertTrue(tab.showingSelection(), "the rows stay up so the player can retry");
         assertEquals(2, tab.selectedCount(), "and their ticks survive");
@@ -933,7 +1030,7 @@ class CheckoutTabTest {
         layoutTwoEligibleAndOneNot();
         tab.setSelected("a", true);
 
-        assertFalse(tab.startCheckout(client));
+        startAndDrain();
 
         assertTrue(tab.showingSelection());
         assertEquals(1, tab.selectedCount());
@@ -946,8 +1043,9 @@ class CheckoutTabTest {
         sessionsServer(200, sessionItemJson("a", "minecraft:diamond_sword"));
         layoutTwoEligibleAndOneNot();
 
-        assertFalse(tab.startCheckout(client));
+        tab.startCheckout(client);
 
+        assertEquals(0, background.pendingCount(), "nothing may be queued for the vault");
         assertTrue(createRequests.isEmpty(), "an empty selection must not fall back to checking out everything");
         assertTrue(tab.showingSelection());
     }
@@ -975,7 +1073,7 @@ class CheckoutTabTest {
         tab.useStartButtonForTests(button);
         tab.setSelected("a", true);
 
-        assertFalse(tab.startCheckout(client));
+        startAndDrain();
 
         assertEquals(1, createRequests.size());
         assertFalse(button.active, "the items are already checked out; a second create must be impossible");
@@ -1405,6 +1503,7 @@ class CheckoutTabTest {
         assertEquals(List.of("{\"claimId\":\"" + claimId + "\"}"), claims);
         assertEquals(1, holding.callCount, "the gives follow an accepted claim");
         holding.release(confirmAll(holding.lastDispatches));
+        drainClose();
         assertEquals(1, reconcileRequests.size());
         assertTrue(reconcileRequests.getFirst().contains(claimId), reconcileRequests.getFirst());
     }
@@ -1531,6 +1630,7 @@ class CheckoutTabTest {
         };
 
         tab.dispatchClaim(items, enchantments, false, client, emptyInventory, claimButtonForTests());
+        drainClose();
 
         assertEquals(1, sent.size());
         assertEquals("give @s minecraft:coal 2304", sent.getFirst().command());
@@ -1588,6 +1688,7 @@ class CheckoutTabTest {
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
+        drainClose();
 
         assertTrue(tab.statusMessage().contains("Another game window"), tab.statusMessage());
         assertFalse(tab.statusMessage().contains("abandoned"), tab.statusMessage());
@@ -1639,6 +1740,7 @@ class CheckoutTabTest {
         RoomLimitedDispatcher oneSlot = new RoomLimitedDispatcher(1, 0);
 
         tab.dispatchClaim(items, enchantments, false, client, oneSlot, claimButtonForTests());
+        drainClose();
 
         assertEquals(List.of("row-a"), oneSlot.givenIds);
         assertEquals(1, reconcileRequests.size());
@@ -1674,6 +1776,7 @@ class CheckoutTabTest {
         RoomLimitedDispatcher twoSlots = new RoomLimitedDispatcher(2, 0);
 
         tab.dispatchClaim(items, enchantments, false, client, twoSlots, claimButtonForTests());
+        drainClose();
 
         assertEquals(List.of("row-1", "row-2", "row-4"), twoSlots.givenIds);
     }
@@ -1687,6 +1790,7 @@ class CheckoutTabTest {
         RoomLimitedDispatcher partStack = new RoomLimitedDispatcher(0, 15);
 
         tab.dispatchClaim(items, enchantments, false, client, partStack, claimButtonForTests());
+        drainClose();
 
         assertEquals(List.of("row-1"), partStack.givenIds);
     }
@@ -1723,6 +1827,7 @@ class CheckoutTabTest {
 
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         assertEquals(1, reconcileRequests.size());
         String body = reconcileRequests.getFirst();
@@ -1745,6 +1850,7 @@ class CheckoutTabTest {
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-a"), button);
+        drainClose();
 
         assertEquals(1, reconcileRequests.size());
         String body = reconcileRequests.getFirst();
@@ -1770,6 +1876,7 @@ class CheckoutTabTest {
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-plain"), button);
+        drainClose();
 
         String body = reconcileRequests.getFirst();
         assertTrue(body.contains(consumed("row-plain")), body);
@@ -1788,6 +1895,7 @@ class CheckoutTabTest {
 
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         String body = reconcileRequests.getFirst();
         assertTrue(body.contains("row-1"), body);
@@ -1816,6 +1924,7 @@ class CheckoutTabTest {
         };
 
         tab.dispatchClaim(items, enchantments, false, client, onlyOneUnitConfirms, button);
+        drainClose();
 
         String body = reconcileRequests.getFirst();
         boolean row1 = body.contains(consumed("row-1"));
@@ -1867,6 +1976,7 @@ class CheckoutTabTest {
         // complete normally, and the dispatcher must never have been invoked
         // a second time for it.
         holding.release(confirmAll(holding.lastDispatches));
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(), "only the original claim may ever reach reconcile");
         assertTrue(reconcileRequests.getFirst().contains("row-1"));
@@ -1893,6 +2003,7 @@ class CheckoutTabTest {
         reconcileResponseStatus = 500;
 
         tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-a"), button);
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(), "the failed attempt still reached reconcile exactly once");
         String firstBody = reconcileRequests.getFirst();
@@ -1911,6 +2022,7 @@ class CheckoutTabTest {
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
+        drainClose();
 
         assertEquals(2, reconcileRequests.size(), "the retry must reach reconcile again, and only reconcile");
         String retryBody = reconcileRequests.get(1);
@@ -1969,6 +2081,7 @@ class CheckoutTabTest {
 
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
             "the initial failed reconcile must have recorded a pending retry");
@@ -1978,6 +2091,7 @@ class CheckoutTabTest {
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
+        drainClose();
 
         assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
         assertFalse(retryButton.active, "a 409 (Abandoned) can never be retried into success -- the button must lock");
@@ -2026,6 +2140,7 @@ class CheckoutTabTest {
 
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
             "the initial failed reconcile must have recorded a pending retry");
@@ -2035,6 +2150,7 @@ class CheckoutTabTest {
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
+        drainClose();
 
         assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
         assertTrue(retryButton.active,
@@ -2068,6 +2184,7 @@ class CheckoutTabTest {
 
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
             "the initial failed reconcile must have recorded a pending retry");
@@ -2076,6 +2193,7 @@ class CheckoutTabTest {
         Button retryButton = claimButtonForTests();
 
         tab.retryReconcile(client, retryButton);
+        drainClose();
 
         assertEquals(2, reconcileRequests.size(), "the retry must still have reached reconcile exactly once more");
         assertFalse(retryButton.active, "a genuinely gone (404) session can never be retried into success -- the button must lock");
@@ -2156,6 +2274,7 @@ class CheckoutTabTest {
         // exactly once, once its confirmation finally settles -- proving the
         // refusal above did not corrupt or double up the original run.
         holding.release(confirmAll(holding.lastDispatches));
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(), "only the original instance's claim may ever reach reconcile");
         assertTrue(reconcileRequests.getFirst().contains("row-1"));
@@ -2187,6 +2306,7 @@ class CheckoutTabTest {
         // finishClaim's unconditional cleanup -- within this one call.
         tab.dispatchClaim(items, enchantments, false, client,
             (dispatches, onConfirmedDeltas) -> onConfirmedDeltas.accept(confirmAll(dispatches)), button);
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(), "the first claim must have completed and reconciled");
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID),
@@ -2210,6 +2330,8 @@ class CheckoutTabTest {
         };
 
         laterTab.dispatchClaim(items, enchantments, false, client, laterDispatcher, laterButton);
+        laterBackground.runNext();
+        laterRenderThread.runNext();
 
         assertEquals(1, laterDispatchCount.get(),
             "a later claim, once the earlier one has genuinely finished, must not be incorrectly refused");
@@ -2278,6 +2400,7 @@ class CheckoutTabTest {
         // Only now does the ORIGINAL claim's confirmation settle -- after
         // sessionDetail is already null.
         holding.release(confirmAll(holding.lastDispatches));
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(),
             "finishClaim must still reconcile off the sessionId captured at dispatch even though sessionDetail "
@@ -2319,6 +2442,7 @@ class CheckoutTabTest {
         assertFalse(tab.claimAvailable());
 
         holding.release(confirmAll(holding.lastDispatches));
+        drainClose();
 
         assertEquals(1, reconcileRequests.size(), "the reconcile attempt itself must still have been made");
         List<VaultApiClient.LiveItemState> pending = PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID);

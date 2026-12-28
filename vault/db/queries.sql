@@ -72,8 +72,23 @@ RETURNING *;
 -- name: CreateAdapterToken :one
 INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING *;
 
+-- A token stops working when it is revoked, or after 90 days without a
+-- request. Every accepted request touches last_used_at, so a game that is
+-- still being played never has to link again.
 -- name: GetAdapterTokenByHash :one
-SELECT * FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL;
+SELECT * FROM adapter_tokens
+WHERE token_hash = ? AND revoked_at IS NULL
+  AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days');
+
+-- name: RevokeAdapterTokensForPlayer :execrows
+UPDATE adapter_tokens SET revoked_at = CURRENT_TIMESTAMP
+WHERE player_id = ? AND revoked_at IS NULL;
+
+-- A confirmed code that no game has collected yet would still turn into a
+-- token, so revoking has to close those too.
+-- name: ExpireDeviceLinksForPlayer :exec
+UPDATE device_links SET status = 'Expired'
+WHERE player_id = ? AND status = 'Confirmed';
 
 -- name: TouchAdapterToken :exec
 UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?;

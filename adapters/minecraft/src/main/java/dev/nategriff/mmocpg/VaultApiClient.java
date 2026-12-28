@@ -159,7 +159,15 @@ public class VaultApiClient {
      */
     private final HttpClient http;
 
+    private final Runnable onUnauthorized;
+
     public VaultApiClient(String baseUrl, String bearerToken) {
+        this(baseUrl, bearerToken, () -> { });
+    }
+
+    /** @param onUnauthorized run when the vault answers 401 to a request that carried the token */
+    public VaultApiClient(String baseUrl, String bearerToken, Runnable onUnauthorized) {
+        this.onUnauthorized = onUnauthorized;
         this.baseUrl = baseUrl;
         this.bearerToken = bearerToken;
         this.http = baseUrl != null && baseUrl.startsWith("https://") ? HTTP_2 : HTTP_1_1;
@@ -260,6 +268,9 @@ public class VaultApiClient {
         }
         MmoCpgMod.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
 
+        if (resp.statusCode() == 401 && bearerToken != null) {
+            onUnauthorized.run();
+        }
         if (resp.statusCode() >= 400) {
             throw new VaultApiException(resp.statusCode(), resp.body());
         }

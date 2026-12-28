@@ -297,7 +297,7 @@ import java.util.function.Supplier;
  * <h2>Why {@link #build} no longer blocks the render thread (issue #46, second pass)</h2>
  *
  * <p>{@link #build} used to make its vault calls — the active-session lookup,
- * then either {@link #loadSessionDetail} or the two-call {@link #fetchRows}
+ * then either the session read or the two-call {@link #fetchRows}
  * — synchronously, on the render thread, the same "accepted Phase 1
  * tradeoff" {@link MyVaultTab} and {@link ShopTab}'s listing fetch made. That
  * stopped being acceptable once a live re-test confirmed {@code
@@ -323,24 +323,11 @@ import java.util.function.Supplier;
  * {@link #addClaimButton} are all reused exactly as they were, just called
  * from a render-thread continuation instead of from {@link #build} directly.
  *
- * <p>Deliberately <em>not</em> touched: {@link #startCheckout} (the Start
- * Checkout button) and {@link #claim} (the Claim button), including the
- * {@link #loadSessionDetail} call {@code startCheckout} makes to read a
- * freshly created session back. Both still run synchronously on the render
- * thread, exactly as before. That is a scope decision, not an oversight —
- * see issue #46's brief: those two sit next to the real item-giving safety
- * invariants this class's javadoc spends most of its length on (the
- * {@code /give} command, the world-save-before-reconcile ordering, the
- * always-disable-after-claim rule), and folding them into this same pass
- * would risk changing behaviour those invariants depend on rather than only
- * fixing the freeze. They are marked out of scope for a reason, and are left
- * for a separate, careful pass of their own. This is also why {@link
- * #fetchSessionDetailOutcome} below is a deliberately independent copy of
- * {@link #loadSessionDetail}'s logic rather than a shared helper: {@code
- * startCheckout} still calls {@link #loadSessionDetail} directly, and
- * factoring the two together would couple a change meant only for {@link
- * #build}'s path into the one method this pass is explicitly not supposed to
- * touch.
+ * <p>The button presses follow the same split: {@link #startCheckout}, {@link
+ * #retryReconcile}, the claim call and the closing reconcile at the end of a
+ * claim all run on {@link #fetchExecutor}. That executor has one thread, which
+ * is what lets a rebuilt tab trust its own lookup: it is queued behind
+ * whatever call was already under way.
  *
  * <h2>Why a rebuild mid-fetch cannot corrupt what is shown</h2>
  *
@@ -459,6 +446,8 @@ public class CheckoutTab implements VaultTab {
 
     /** Label the start button wears once a session has actually been created. */
     private static final String STARTED_LABEL = "Checkout started";
+    private static final String CLOSING_LABEL = "Closing session...";
+    private static final String RETRY_LABEL = "Retry closing session";
 
     /**
      * What an ineligible row says when the vault gave no reason at all, and
@@ -674,6 +663,9 @@ public class CheckoutTab implements VaultTab {
      */
     private boolean checkoutStarted;
 
+    /** True from the Start Checkout press until the vault has answered, so a second press does nothing. */
+    private boolean startInFlight;
+
     /** The row checkboxes currently on screen, so a scroll can take them off it again. */
     private final List<Checkbox> rowCheckboxes = new ArrayList<>();
 
@@ -867,20 +859,10 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * Off-render-thread twin of {@link #loadSessionDetail}: the same vault
-     * call and the same three-way outcome, but returned as an {@link
-     * Outcome} instead of written straight to {@link #sessionDetail}/{@link
-     * #statusMessage}, so {@link #fetchOutcome} can call it from {@link
-     * #fetchExecutor}'s background thread.
-     *
-     * <p>Deliberately independent of {@link #loadSessionDetail} rather than
-     * sharing a helper with it — see the class javadoc's "Why {@link #build}
-     * no longer blocks the render thread" section for why: {@link
-     * #loadSessionDetail} is also called from {@link #startCheckout}, which
-     * this pass leaves running synchronously on the render thread on purpose,
-     * and coupling the two would risk a change meant only for {@link
-     * #build}'s path leaking into the one this pass is explicitly not
-     * supposed to touch.
+     * Reads a session's items and describes what it holds. Used for the session
+     * {@link #build} finds and for the one {@link #startCheckout} has just
+     * created: a create response carries only the id, game and status, so both
+     * have to read the session back before there is anything to claim.
      */
     private static Outcome fetchSessionDetailOutcome(VaultApiClient client, String sessionId) {
         VaultApiClient.SessionResponse detail;
@@ -1004,54 +986,6 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * Loads a session's items and describes what it holds in the status line.
-     * Still called synchronously, on the render thread, from {@link
-     * #startCheckout}'s button-click handler — see the class javadoc's "Why
-     * {@link #build} no longer blocks the render thread" section for why this
-     * one is deliberately left as-is rather than folded into {@link
-     * #fetchSessionDetailOutcome}'s async twin.
-     *
-     * <p>Factored out of the old synchronous {@link #build} because {@link
-     * #startCheckout} needs exactly the same thing: the create response
-     * carries only {@code {"id", "gameId", "status"}}, the same item-less
-     * envelope the active-session lookup returns, so a freshly created
-     * session has to be read back through {@code GET /api/sessions/{id}}
-     * before there is anything to claim. Sharing this with what {@link
-     * #build} used to do directly is what made the post-create view
-     * genuinely the same view a rebuild would produce, rather than a second
-     * one that had to be kept in step by hand — {@link
-     * #fetchSessionDetailOutcome} now plays that same role for {@link
-     * #build}'s own (async) path.
-     *
-     * @return whether the session is claimable, i.e. whether the caller should
-     *         put a Claim button on the screen
-     */
-    private boolean loadSessionDetail(VaultApiClient client, String sessionId) {
-        try {
-            sessionDetail = client.getSession(sessionId);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            sessionDetail = null;
-            statusMessage = "Failed to load session details (interrupted).";
-            return false;
-        } catch (Exception e) {
-            sessionDetail = null;
-            statusMessage = "Failed to load session details: " + e.getMessage();
-            return false;
-        }
-
-        List<VaultApiClient.SessionItem> items = sessionItems();
-        if (items.isEmpty()) {
-            // An empty tab is indistinguishable from a broken one during the
-            // manual checkpoint, so say which this is.
-            statusMessage = "Active session, but it holds no items.";
-            return false;
-        }
-        statusMessage = "Active session with " + items.size() + " item(s).";
-        return true;
-    }
-
-    /**
      * Puts up whichever button matches this session's state: the ordinary
      * Claim button; a "Retry closing session" button (issue #60) when
      * {@link PendingReconcileTracker} says this session's items were already
@@ -1061,12 +995,11 @@ public class CheckoutTab implements VaultTab {
      * genuinely still in flight, possibly dispatched by a
      * <em>different</em> {@code CheckoutTab} instance than this one (see
      * {@link #claimRunInFlight}'s javadoc and the class javadoc's "close/
-     * reopen" section). The two {@link PendingReconcileTracker} checks are
-     * mutually exclusive by construction — {@link #finishClaim} clears the
-     * in-flight marker at the exact same point it either records a failure
-     * or clears any pending one, so a session is never both at once — but
-     * are ordered failure-first anyway since it is the more specific, more
-     * actionable state for the player. Folding both checks in here rather
+     * reopen" section). Both are set while the
+     * closing reconcile is under way (see {@link #finishClaim}), and after a
+     * game that exited during it; the failure record is checked first because
+     * it offers the one action that is safe either way.
+     * Folding both checks in here rather
      * than at each call site means every caller (currently just {@link
      * #applyOutcome}) gets the swap for free, and a freshly created session
      * from {@link #onStartPressed} — whose id cannot possibly have either
@@ -1114,7 +1047,7 @@ public class CheckoutTab implements VaultTab {
      * #claim}, so pressing it can never re-send a {@code /give}.
      */
     private void addRetryReconcileButton(VaultScreen screen) {
-        screen.addRenderableWidget(Button.builder(Component.literal("Retry closing session"), this::retryReconcile)
+        screen.addRenderableWidget(Button.builder(Component.literal(RETRY_LABEL), this::retryReconcile)
             .bounds(
                 screen.width / 2 - BUTTON_WIDTH / 2,
                 screen.height / 2 + BUTTON_Y_OFFSET,
@@ -1489,9 +1422,9 @@ public class CheckoutTab implements VaultTab {
         if (button == null) {
             return;
         }
-        button.setMessage(Component.literal(
-            checkoutStarted ? STARTED_LABEL : "Start Checkout (" + selectedIds.size() + ")"));
-        button.active = !checkoutStarted && !selectedIds.isEmpty();
+        String idle = startInFlight ? "Starting..." : "Start Checkout (" + selectedIds.size() + ")";
+        button.setMessage(Component.literal(checkoutStarted ? STARTED_LABEL : idle));
+        button.active = !checkoutStarted && !startInFlight && !selectedIds.isEmpty();
     }
 
     /** The rows the window currently puts on screen. */
@@ -1553,99 +1486,106 @@ public class CheckoutTab implements VaultTab {
         return true;
     }
 
-    /**
-     * Resolves the screen and, when a checkout actually started, swaps the
-     * selection UI for the Claim button in place.
-     *
-     * <p>Doing the swap here rather than telling the player to switch tabs and
-     * back is the point of issue #21: the round trip is supposed to be
-     * completable from one screen. Because {@link #startCheckout} goes through
-     * the same {@link #loadSessionDetail} {@link #build} does, what the player
-     * lands on is the same view a rebuild would have produced anyway — the
-     * transition is a shortcut past a tab switch, not a second implementation of
-     * the claim view.
-     */
     private void onStartPressed(Button button) {
         VaultScreen currentScreen = this.screen;
-        if (currentScreen == null) {
-            return;
+        if (currentScreen != null) {
+            startCheckout(currentScreen.client());
         }
-        if (!startCheckout(currentScreen.client())) {
-            return;
-        }
-        clearSelectionWidgets(currentScreen);
-        addClaimButton(currentScreen);
     }
 
     /**
      * Creates the session from the current selection and reads it back so the
-     * claim view can take over.
+     * claim view can take over in place. The vault calls run on {@link
+     * #fetchExecutor}; {@link #applyStart} shows the result.
      *
      * <p>Package-private, taking the client rather than reading it off the
-     * screen, so {@code CheckoutTabTest} can drive it against a fake vault —
-     * same seam {@link ImportTab#importSelected} takes.
-     *
-     * <p>Three outcomes, and they need different handling:
-     * <ul>
-     *   <li><b>The create failed.</b> Nothing left the vault, so the selection
-     *       stays exactly as it was and the button stays live: this is the
-     *       expected outcome when the eligibility snapshot went stale between the
-     *       fetch and the click (the vault re-validates every id inside its own
-     *       transaction and 400s the lot), and re-pressing is a perfectly good
-     *       response. Discarding the ticks and re-fetching would make the player
-     *       redo the selection to find out whether anything changed.</li>
-     *   <li><b>The create succeeded and the detail read back.</b> Hand over to
-     *       the claim view.</li>
-     *   <li><b>The create succeeded but the detail did not.</b> The items are
-     *       checked out regardless — the create is committed server-side — so the
-     *       button locks even though there is nothing to claim yet. Pressing it
-     *       again could only attempt a second checkout of ids that are no longer
-     *       {@code Stored}. Reopening the tab re-runs {@link #build}, which finds
-     *       the session through the ordinary active-session lookup, so the
-     *       recovery path is one the player already knows.</li>
-     * </ul>
-     *
-     * @return whether the caller should now show the Claim button
+     * screen, so {@code CheckoutTabTest} can drive it against a fake vault.
      */
-    boolean startCheckout(VaultApiClient client) {
+    void startCheckout(VaultApiClient client) {
+        if (startInFlight) {
+            return;
+        }
         List<String> itemIds = selectedItemIds();
         if (itemIds.isEmpty()) {
             // Not reachable by pressing — the button is disabled at zero — but
             // the call must still be inert rather than falling back to
             // checking out the whole list.
             statusMessage = "Nothing ticked — choose the items you want to check out.";
-            return false;
+            return;
         }
 
+        int myGeneration = buildGeneration;
+        startInFlight = true;
+        statusMessage = "Starting checkout...";
+        refreshStartButton();
+        fetchExecutor.execute(() -> {
+            StartOutcome outcome = createSession(client, itemIds);
+            renderThreadExecutor.execute(() -> applyStart(myGeneration, outcome));
+        });
+    }
+
+    /**
+     * What a Start Checkout press led to. {@code created} with no {@code
+     * sessionDetail} means the vault took the items out but the session could
+     * not be read back.
+     */
+    private record StartOutcome(
+        boolean created, VaultApiClient.SessionResponse sessionDetail, String statusMessage
+    ) {}
+
+    private static StartOutcome createSession(VaultApiClient client, List<String> itemIds) {
         VaultApiClient.SessionResponse created;
         try {
             created = client.createSession(GAME_ID, itemIds);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            statusMessage = "Failed to start checkout (interrupted).";
-            return false;
+            return new StartOutcome(false, null, "Failed to start checkout (interrupted).");
         } catch (Exception e) {
-            statusMessage = "Failed to start checkout: " + e.getMessage();
-            return false;
+            return new StartOutcome(false, null, "Failed to start checkout: " + e.getMessage());
         }
-
-        // Past this point the vault has committed the checkout, so no failure
-        // below may leave the button armed for a second attempt.
-        checkoutStarted = true;
-        refreshStartButton();
 
         // Gson hands back null for an empty body and leaves any absent field
         // null, so the id is not assumed present just because the call returned.
         if (created == null || created.id() == null || created.id().isEmpty()) {
-            statusMessage = "Checkout started, but the vault returned no session id — reopen this tab to claim it.";
-            return false;
+            return new StartOutcome(true, null,
+                "Checkout started, but the vault returned no session id — reopen this tab to claim it.");
         }
-        if (!loadSessionDetail(client, created.id())) {
-            statusMessage = statusMessage + " Checkout started — reopen this tab to claim it.";
-            return false;
+        Outcome detail = fetchSessionDetailOutcome(client, created.id());
+        if (!detail.claimable()) {
+            return new StartOutcome(true, null,
+                detail.statusMessage() + " Checkout started — reopen this tab to claim it.");
         }
+        return new StartOutcome(true, detail.sessionDetail(), detail.statusMessage());
+    }
+
+    /**
+     * Runs on the render thread. A failed create leaves the selection and the
+     * button as they were, so pressing again is the retry. A create that
+     * worked locks the button whether or not the session could be read back:
+     * the items are checked out either way.
+     *
+     * <p>A result for a tab that has been rebuilt since the press is dropped.
+     * The rebuild's own lookup is queued behind the create on the same
+     * executor, so it finds the session if there is one.
+     */
+    private void applyStart(int myGeneration, StartOutcome outcome) {
+        startInFlight = false;
+        if (myGeneration != buildGeneration) {
+            return;
+        }
+        statusMessage = outcome.statusMessage();
+        checkoutStarted = outcome.created();
+        refreshStartButton();
+        if (outcome.sessionDetail() == null) {
+            return;
+        }
+        sessionDetail = outcome.sessionDetail();
         showingSelection = false;
-        return true;
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen != null) {
+            clearSelectionWidgets(currentScreen);
+            addClaimButton(currentScreen);
+        }
     }
 
     /**
@@ -2374,10 +2314,10 @@ public class CheckoutTab implements VaultTab {
      * {@link #claimRunInFlight} and {@link
      * PendingReconcileTracker#clearClaimInFlight}. Apart from {@link
      * #abortClaim}, for a claim that sent no give, this is the only place
-     * that clears either: whatever happened above, the whole operation this
-     * run represents (every give sent, the confirmation settled, {@link
-     * #closeSession} attempted) has genuinely finished by the time this
-     * method returns, which is exactly what both guards' contracts require.
+     * that clears either. The closing call runs on {@link #fetchExecutor}, and the
+     * guards are released only once it has answered: until then the operation
+     * this run represents (every give sent, the confirmation settled, {@link
+     * #closeSession} attempted) is not finished.
      *
      * <p>{@code sessionId} is the value {@link #dispatchClaim} captured at
      * the top of its own run — <em>not</em> re-read from {@link
@@ -2499,57 +2439,44 @@ public class CheckoutTab implements VaultTab {
         // no-op here — the vault's Reconcile handler treats "reported nothing" as
         // "return everything in the session to Stored, then close it," which is
         // exactly the right outcome when nothing was actually confirmed for the player.
-        boolean closed = closeSession(client, sessionId, claimedStates, status).success();
-        // Issue #60: a reconcile that fails here leaves the session Active with
-        // the player already holding confirmed items — a rebuild (tab switch, or a
-        // full screen close/reopen) must not offer a fresh, enabled Claim button
-        // that would resend every /give above. Recorded only when sent > 0: if
-        // nothing was actually sent, there is nothing a re-claim could
-        // duplicate, so there is nothing worth tracking. See
-        // PendingReconcileTracker's class javadoc for the full design.
         //
-        // B4: guarded on sessionId (the value dispatchClaim captured at the
-        // top of this run), not sessionDetail != null. Before this fix, a
-        // tab-switch-triggered refresh failure landing mid-run (applyOutcome
-        // nulling sessionDetail while this run was still waiting on its own
-        // confirmation) made this guard false, which skipped recordFailure
-        // entirely -- on top of closeSession above having already skipped
-        // its own reconcile attempt for the exact same reason. The net
-        // effect was silent: no reconcile attempted, no failure recorded, no
-        // warning shown (closeSession returns before appending one), and
-        // clearClaimInFlight below still removes the in-flight marker
-        // unconditionally -- leaving the session Active, the tracker empty,
-        // and a rebuild's addClaimButton free to offer a fresh, enabled
-        // Claim button for items already given out once. sessionId is never
-        // null here in practice (dispatchClaim refuses to reach this point
-        // without one), so this is not merely a cosmetic rename.
-        if (sent > 0 && sessionId != null) {
-            if (closed) {
-                PendingReconcileTracker.INSTANCE.clear(sessionId);
-            } else {
-                PendingReconcileTracker.INSTANCE.recordFailure(sessionId, claimedStates);
-            }
-        } else if (!closed) {
-            // Nothing was given, but the session is still claimed.
-            PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
+        // Issue #60: while the session is open with items already given out, a
+        // rebuild must not offer a Claim button that would give them again.
+        // What was given goes on record before the vault is called, not after
+        // it fails, because the call runs in the background and the game can
+        // be closed or disconnected while it is under way. Recorded only when
+        // sent > 0: with nothing sent there is nothing a re-claim could
+        // duplicate.
+        boolean recorded = sent > 0 && sessionId != null;
+        if (recorded) {
+            PendingReconcileTracker.INSTANCE.recordFailure(sessionId, claimedStates);
         }
         button.active = false;
-        button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
-        statusMessage = status.toString();
-        // Must clear regardless of everything above: this run — every give
-        // sent, the confirmation settled, closeSession attempted — has
-        // genuinely finished. See claimRunInFlight's own javadoc.
-        claimRunInFlight = false;
-        claimRunningInAnyTab = false;
-        // Issue #83 close/reopen follow-up: the cross-instance counterpart,
-        // cleared unconditionally at the same point and for the same reason.
-        // Runs after the recordFailure/clear pair above, not before, so a
-        // failed reconcile leaves sessionId present in the failure map and
-        // (as of this line) absent from the in-flight set at the same time —
-        // read together by addClaimButton as "failed, offer a retry," never
-        // as "still in flight." See PendingReconcileTracker.clearClaimInFlight's
-        // own javadoc for the full composition argument.
-        PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
+        button.setMessage(Component.literal(CLOSING_LABEL));
+        statusMessage = status + " Closing the vault session...";
+
+        // B4: sessionId is the value dispatchClaim captured, never re-read from
+        // sessionDetail, which a tab switch can null while this run is pending.
+        fetchExecutor.execute(() -> {
+            boolean closed = closeSession(client, sessionId, claimedStates, status).success();
+            if (closed && recorded) {
+                PendingReconcileTracker.INSTANCE.clear(sessionId);
+            } else if (!closed && !recorded) {
+                // Nothing was given, but the session is still claimed.
+                PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
+            }
+            renderThreadExecutor.execute(() -> {
+                button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
+                statusMessage = status.toString();
+                // The run — every give sent, the confirmation settled,
+                // closeSession attempted — has genuinely finished. Both guards
+                // are released here and not before, so nothing else moves
+                // items while the session is still being closed.
+                claimRunInFlight = false;
+                claimRunningInAnyTab = false;
+                PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
+            });
+        });
     }
 
     /**
@@ -2836,58 +2763,56 @@ public class CheckoutTab implements VaultTab {
             return;
         }
 
-        StringBuilder status = new StringBuilder("Retrying vault sync for previously claimed items.");
-        CloseSessionResult result = closeSession(client, sessionId, claimedStates, status);
-        Integer vaultStatusCode = result.vaultStatusCode();
+        if (claimRunningInAnyTab) {
+            statusMessage = InventoryBusy.waitMessage("a claim");
+            return;
+        }
+
+        button.active = false;
+        button.setMessage(Component.literal(CLOSING_LABEL));
+        String opening = "Retrying vault sync for previously claimed items.";
+        statusMessage = opening;
+        fetchExecutor.execute(() -> {
+            StringBuilder status = new StringBuilder(opening);
+            CloseSessionResult result = closeSession(client, sessionId, claimedStates, status);
+            // Cleared here rather than on the render thread, so it is on disk
+            // even if the game closes before the result is shown.
+            if (result.success() || result.isAbandoned() || result.isGone()) {
+                PendingReconcileTracker.INSTANCE.clear(sessionId);
+            }
+            renderThreadExecutor.execute(() -> applyRetry(button, result, status));
+        });
+    }
+
+    /** Runs on the render thread once {@link #retryReconcile}'s call has answered. */
+    private void applyRetry(Button button, CloseSessionResult result, StringBuilder status) {
         if (result.success()) {
-            PendingReconcileTracker.INSTANCE.clear(sessionId);
-            button.active = false;
             button.setMessage(Component.literal("Claimed — vault session closed"));
-        } else if (vaultStatusCode != null && vaultStatusCode == 409 && result.isAbandonedConflict()) {
+        } else if (result.isAbandoned()) {
             // #106: the vault's abandon sweeper has already reclaimed this
-            // session (Task 3 Should-fix #4's distinct 409) — its items are
-            // Locked or back in Stored, so no further retry could ever
-            // reconcile it. Replace closeSession's generic "(warning: ...
-            // vault API error 409: ...)" text with one clear, honest sentence
-            // instead of leaving the raw error alongside it.
-            //
-            // Task 14: confirmed via the 409's response body, not just its
-            // status code — the vault's writeSessionStateError also answers
-            // 409 for an unrelated, non-terminal item-state conflict (see
-            // isAbandonedConflictBody), and that case must NOT take this
-            // branch; it falls through to the generic transient bucket below
-            // instead.
-            PendingReconcileTracker.INSTANCE.clear(sessionId);
-            button.active = false;
+            // session — its items are Locked or back in Stored, so no further
+            // retry could ever reconcile it. Task 14: told apart from the
+            // vault's other, transient 409 by the response body.
             button.setMessage(Component.literal("Nothing to retry — already closed"));
             status.setLength(0);
             status.append("This session was already closed by the vault (abandoned) — there is nothing left to retry.");
-        } else if (vaultStatusCode != null && vaultStatusCode == 404) {
-            // #106: a 404 now means the session record itself is genuinely
-            // gone — Task 3's remapping moved "already Reconciled" and
-            // "Abandoned" to the 200/409 branches above, so this can no
-            // longer mean either of those. Retrying against a session that
-            // does not exist can never succeed, so this is the other
-            // terminal case: clear the pending entry and lock the button on
-            // one clear message instead of an infinite "Retry" loop.
-            PendingReconcileTracker.INSTANCE.clear(sessionId);
-            button.active = false;
+        } else if (result.isGone()) {
+            // #106: the session record itself no longer exists.
             button.setMessage(Component.literal("Session no longer exists"));
             status.setLength(0);
             status.append("This session no longer exists in the vault — it cannot be retried.");
-        } else if (result.isClaimedElsewhere()) {
-            // The record stays: it is what keeps a Claim button from being
-            // offered for items this player already has.
-            status.setLength(0);
-            status.append("Another game window has claimed this checkout session, so only that one can close it.");
+        } else {
+            // Any other outcome is transient: the pending entry stays and the
+            // button comes back, so the player can press it again.
+            button.active = true;
+            button.setMessage(Component.literal(RETRY_LABEL));
+            if (result.isClaimedElsewhere()) {
+                // The record stays: it is what keeps a Claim button from being
+                // offered for items this player already has.
+                status.setLength(0);
+                status.append("Another game window has claimed this checkout session, so only that one can close it.");
+            }
         }
-        // Any other outcome (a 409 that is NOT the genuine Abandoned case —
-        // Task 14 — a non-404/409 HTTP error, or a transport-level failure
-        // with no status code at all) is left exactly as before: the pending
-        // entry stays, the button stays active, and status
-        // carries closeSession's generic warning — this is the genuinely
-        // transient case the player should be free to press "Retry" again
-        // for.
         statusMessage = status.toString();
     }
 
@@ -3162,6 +3087,15 @@ public class CheckoutTab implements VaultTab {
         boolean success, Integer vaultStatusCode, boolean isAbandonedConflict, boolean isClaimedElsewhere
     ) {
         private static final CloseSessionResult SUCCESS = new CloseSessionResult(true, null, false, false);
+
+        /** The vault's sweeper got there first; {@code isAbandonedConflict} is only ever set on a 409. */
+        boolean isAbandoned() {
+            return isAbandonedConflict;
+        }
+
+        boolean isGone() {
+            return vaultStatusCode != null && vaultStatusCode == 404;
+        }
 
         private static CloseSessionResult failure(Integer vaultStatusCode) {
             return new CloseSessionResult(false, vaultStatusCode, false, false);
