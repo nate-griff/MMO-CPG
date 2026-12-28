@@ -34,7 +34,7 @@ public class MmoCpgMod implements ClientModInitializer {
         // VaultScreen must reuse this poller rather than run a second one.
         WalletHud walletHud = new WalletHud(linkManager);
         walletHud.start();
-        // After the keeper, which asks at a disconnect whether the server did the vault work.
+        // On a server that runs this mod, everything above leaves the vault to it.
         ServerGateway.start();
         ModKeybindings.register(linkManager, walletHud);
         VaultCommand.register(linkManager, walletHud);

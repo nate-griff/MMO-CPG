@@ -14,7 +14,13 @@ public final class ServerMode implements AutoCloseable {
     public final List<CustomPacketPayload> sent = new ArrayList<>();
     public final List<Runnable> timers = new ArrayList<>();
     boolean open = true;
+    Object connection = new Object();
     public final ServerGateway gateway = new ServerGateway(new ServerGateway.Channel() {
+        @Override
+        public Object connection() {
+            return connection;
+        }
+
         @Override
         public boolean isOpen() {
             return open;
@@ -72,7 +78,8 @@ public final class ServerMode implements AutoCloseable {
 
     public void leave() {
         open = false;
-        gateway.disconnected();
+        connection = null;
+        gateway.tick();
     }
 
     @Override
