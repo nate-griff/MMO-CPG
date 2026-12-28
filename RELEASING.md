@@ -67,7 +67,7 @@ Skip any one of these three and the admin surface simply stays unreachable outsi
 
 ### Upgrading past v0.1.2-rc.2: update the vault before the mod
 
-The new mod previews an import and claims a checkout session in the vault before it moves any item. A vault without those endpoints answers 404, so the new mod imports and gives nothing until the vault is updated. Older mods keep working against the new vault, but they do not take part in the claim lock, so two game windows on an old mod can still give the same items. On start the vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
+The new mod previews an import and claims a checkout session in the vault before it moves any item. A vault without those endpoints does not confirm either one, so the new mod imports and gives nothing until the vault is updated. Older mods keep working against the new vault, but they do not take part in the claim lock, so two game windows on an old mod can still give the same items. On start the vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
 
 ### v0.1.2-rc.2: vault fails to start with a `CHECK constraint failed` error
 
