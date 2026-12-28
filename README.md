@@ -35,4 +35,4 @@ Vault coins are an in-project score with no monetary value. They cannot be bough
 
 ## License
 
-The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The Minecraft adapter is licensed under [LGPL-3.0](adapters/minecraft/LICENSE).
+The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The adapters are licensed under LGPL-3.0 ([Minecraft](adapters/minecraft/LICENSE), [Stardew Valley](adapters/stardew/LICENSE)).

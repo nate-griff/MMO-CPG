@@ -1276,3 +1276,31 @@ func TestBuyInAFullVaultOnlyStacks(t *testing.T) {
 		t.Errorf("expected no new row, found %d rows", n)
 	}
 }
+
+// A sale in one game never takes items that came from another.
+func TestSellTakesOnlyThisGamesItems(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	cookie := seedSession(t, sessions, player.ID)
+	if _, err := sqlDB.Exec(`INSERT INTO canonical_items
+		(id, owner_id, category, subcategory, tier, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state)
+		VALUES ('item-1', ?, 'Material', 'Potato', 1, '{}', 5, 'minecraft', 'minecraft:potato', '[]', 'Stored')`, player.ID); err != nil {
+		t.Fatalf("seeding item: %v", err)
+	}
+	if _, err := sqlDB.Exec(`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
+		VALUES ('listing-stardew', 'stardew', 'Material', 'Potato', 2, 6)`); err != nil {
+		t.Fatalf("seeding listing: %v", err)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/shop/stardew/sell", map[string]any{"subcategory": "Potato", "quantity": 1})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, queries, "item-1"); item.Quantity != 5 {
+		t.Fatalf("expected the item to be untouched, got quantity %d", item.Quantity)
+	}
+	if balance := walletBalance(t, queries, player.ID); balance != 0 {
+		t.Fatalf("expected nothing paid, got %d", balance)
+	}
+}

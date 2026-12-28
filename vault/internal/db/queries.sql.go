@@ -887,7 +887,7 @@ const getStoredItemByOwnerAndShape = `-- name: GetStoredItemByOwnerAndShape :one
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
     AND COALESCE(material, '') = COALESCE(?, '')
-    AND stats_json = ? AND tags_json = ? AND vouched_by = ?
+    AND stats_json = ? AND tags_json = ? AND origin_game = ? AND vouched_by = ?
     AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1
 `
@@ -900,6 +900,7 @@ type GetStoredItemByOwnerAndShapeParams struct {
 	Material    sql.NullString `json:"material"`
 	StatsJson   string         `json:"stats_json"`
 	TagsJson    string         `json:"tags_json"`
+	OriginGame  string         `json:"origin_game"`
 	VouchedBy   string         `json:"vouched_by"`
 }
 
@@ -908,7 +909,9 @@ type GetStoredItemByOwnerAndShapeParams struct {
 // stackable-in-Minecraft item onto. Unlike GetStoredItemByOwnerAndOrigin
 // (shop purchases, which are byte-identical by construction), an imported
 // item carries real per-unit data and must be compared for genuine equality
-// before two rows can be safely merged. That includes who vouched for it.
+// before two rows can be safely merged. Rows from different games are never
+// merged, because a row checks out only to the game it came from,
+// and neither are rows that different callers vouched for.
 func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStoredItemByOwnerAndShapeParams) (CanonicalItem, error) {
 	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndShape,
 		arg.OwnerID,
@@ -918,6 +921,7 @@ func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStore
 		arg.Material,
 		arg.StatsJson,
 		arg.TagsJson,
+		arg.OriginGame,
 		arg.VouchedBy,
 	)
 	var i CanonicalItem
@@ -1249,6 +1253,40 @@ func (q *Queries) ListLockedItems(ctx context.Context) ([]ListLockedItemsRow, er
 	return items, nil
 }
 
+const listOtherGamesShopListings = `-- name: ListOtherGamesShopListings :many
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id != ? ORDER BY subcategory, game_id
+`
+
+func (q *Queries) ListOtherGamesShopListings(ctx context.Context, gameID string) ([]ShopListing, error) {
+	rows, err := q.db.QueryContext(ctx, listOtherGamesShopListings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShopListing
+	for rows.Next() {
+		var i ShopListing
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Subcategory,
+			&i.SellPrice,
+			&i.BuyPrice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShopListings = `-- name: ListShopListings :many
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
 `
@@ -1359,13 +1397,14 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActi
 
 const listStoredItemsByOwnerAndSubcategory = `-- name: ListStoredItemsByOwnerAndSubcategory :many
 SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
-WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+WHERE owner_id = ? AND subcategory = ? AND origin_game = ? AND vault_state = 'Stored'
 ORDER BY created_at
 `
 
 type ListStoredItemsByOwnerAndSubcategoryParams struct {
 	OwnerID     string `json:"owner_id"`
 	Subcategory string `json:"subcategory"`
+	OriginGame  string `json:"origin_game"`
 }
 
 // ListStoredItemsByOwnerAndSubcategory is GetStoredItemByOwnerAndSubcategory's
@@ -1376,9 +1415,10 @@ type ListStoredItemsByOwnerAndSubcategoryParams struct {
 // row. Sell sums every row here rather than trusting a single row to cover
 // the whole request. Same ORDER BY created_at (oldest first) as the :one
 // query above, so callers that debit oldest-first get the same row picked
-// first as the single-row lookup would have picked.
+// first as the single-row lookup would have picked. Only rows from the game
+// being sold in are listed: a sale never takes another game's items.
 func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg ListStoredItemsByOwnerAndSubcategoryParams) ([]CanonicalItem, error) {
-	rows, err := q.db.QueryContext(ctx, listStoredItemsByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory)
+	rows, err := q.db.QueryContext(ctx, listStoredItemsByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory, arg.OriginGame)
 	if err != nil {
 		return nil, err
 	}
