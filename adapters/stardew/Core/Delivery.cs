@@ -35,6 +35,19 @@ public enum DeliveryNews
     Cancelled,
 }
 
+/// <summary>Why a parcel is still sealed.</summary>
+public enum SealedReason
+{
+    /// <summary>The vault has not confirmed it yet. This passes by itself.</summary>
+    WaitingForVault,
+    /// <summary>This computer has no record of ordering it for this farm.</summary>
+    NoRecord,
+    /// <summary>It was ordered with a vault or account that is not linked now.</summary>
+    OtherVault,
+    /// <summary>The delivery records file cannot be read.</summary>
+    UnreadableRecords,
+}
+
 /// <summary>
 /// The deliveries of one loaded farm. The vault records the goods as gone only
 /// once the save holds them, and a parcel opens only after that.
@@ -112,6 +125,36 @@ public sealed class DeliveryMachine
     }
 
     public bool TryTakeNews(out DeliveryNews item) => this.news.TryDequeue(out item);
+
+    /// <summary>Why a parcel is sealed, or null when none is. A reason that needs the player comes first.</summary>
+    public SealedReason? WhySealed()
+    {
+        List<ParcelData> sealedOnes;
+        lock (this.gate)
+        {
+            sealedOnes = this.parcels.Where(p => p.Sealed).ToList();
+        }
+        if (sealedOnes.Count == 0)
+        {
+            return null;
+        }
+        if (!this.store.CanRead)
+        {
+            return SealedReason.UnreadableRecords;
+        }
+        foreach (var parcel in sealedOnes)
+        {
+            if (this.store.Find(parcel.SessionId) is not { } record || record.FarmId != this.farmId)
+            {
+                return SealedReason.NoRecord;
+            }
+            if (!record.Vault.Matches(this.linked()))
+            {
+                return SealedReason.OtherVault;
+            }
+        }
+        return SealedReason.WaitingForVault;
+    }
 
     /// <summary>
     /// Checks items out and claims them. When a checkout is already open, from

@@ -29,6 +29,18 @@ public sealed class DeliveryStore
 
     public DeliveryStore(string path) => this.path = path;
 
+    /// <summary>False when the file is there but cannot be read, so nothing new can be recorded.</summary>
+    public bool CanRead
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.Read() is not null;
+            }
+        }
+    }
+
     public DeliveryRecord? Find(string sessionId) => this.All().FirstOrDefault(r => r.SessionId == sessionId);
 
     /// <summary>Every record. Empty when the file cannot be read.</summary>

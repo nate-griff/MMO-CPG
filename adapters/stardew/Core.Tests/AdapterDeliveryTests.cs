@@ -103,6 +103,60 @@ public sealed class AdapterDeliveryTests : IDisposable
         Assert.Equal(5, this.game.CountOf(Parsnip));
     }
 
+    [Theory]
+    [InlineData(null, "no record")]
+    [InlineData("not json", "deliveries.json")]
+    public async Task AParcelWithoutAReadableRecordSaysWhyItIsSealed(string? records, string said)
+    {
+        await this.Order();
+        this.game.CrashWhileSaving(written: true);
+        if (records is null)
+        {
+            File.Delete(this.game.DeliveriesPath); // as on a second computer
+        }
+        else
+        {
+            File.WriteAllText(this.game.DeliveriesPath, records);
+        }
+
+        await this.game.Load("Farm_1");
+        await this.game.Tick();
+
+        Assert.Single(this.game.Messages, m => m.Contains(said));
+        this.Open();
+        Assert.Equal(0, this.game.CountOf(Parsnip));
+        Assert.Contains(said, this.game.Messages.Last());
+    }
+
+    [Fact]
+    public async Task AParcelOrderedWithAnotherAccountSaysWhyItIsSealed()
+    {
+        await this.Order();
+        this.game.CrashWhileSaving(written: true);
+        this.game.Settings.Link(new LinkGrant("token", "player-2", "https://vault.example"));
+
+        await this.game.Load("Farm_1");
+        await this.game.Tick();
+
+        Assert.Single(this.game.Messages, m => m.Contains("another vault or account"));
+        this.game.Settings.Link(new LinkGrant("token", "player-1", "https://vault.example"));
+        await this.game.Tick();
+        this.Open();
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+    }
+
+    [Fact]
+    public async Task OrderingWithAnUnreadableRecordsFileNamesIt()
+    {
+        await this.game.CreateFarm("Farm_1");
+        File.WriteAllText(this.game.DeliveriesPath, "not json");
+
+        await this.game.Order();
+
+        Assert.Contains(this.game.Messages, m => m.Contains("deliveries.json"));
+        Assert.Equal(5, this.vault.Held(Parsnip));
+    }
+
     [Fact]
     public async Task ADeliveryIsLeftAloneWhileAnotherFarmIsLoaded()
     {

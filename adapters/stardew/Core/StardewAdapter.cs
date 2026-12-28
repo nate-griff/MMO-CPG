@@ -71,6 +71,7 @@ public sealed partial class StardewAdapter
     public void OnSaveLoaded(string farmId, AdapterSaveData? data, IReadOnlyCollection<string> loadedMods)
     {
         this.farm = null;
+        this.lastSealedWarning = null;
         if (this.game.IsMultiplayer)
         {
             this.inactiveReason = MultiplayerReason;
@@ -173,6 +174,7 @@ public sealed partial class StardewAdapter
         this.Announce(report);
         await current.Delivery.HeartbeatAsync(cancel).ConfigureAwait(false);
         await current.Delivery.ResumeAsync(cancel).ConfigureAwait(false);
+        this.AnnounceSealed(current);
     }
 
     /// <summary>Moves the held stack into the sell box. It sells after the next sleep.</summary>
@@ -275,6 +277,7 @@ public sealed partial class StardewAdapter
                     this.settings.Link(grant);
                     this.settingsChanged = true;
                     this.lastWarning = null;
+                    this.lastSealedWarning = null;
                     this.messages.Enqueue("Linked to your vault.");
                     return;
                 }
