@@ -1,7 +1,12 @@
 package dev.nategriff.mmocpg.gui;
 
+import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import dev.nategriff.mmocpg.ItemDisplay;
+import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.VaultApiClient;
+import dev.nategriff.mmocpg.net.Protocol.Op;
+import dev.nategriff.mmocpg.net.Protocol.Result;
 import net.minecraft.client.StringSplitter;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
@@ -159,7 +164,11 @@ public class MyVaultTab implements VaultTab {
         // so nothing has to be removed first. Needs no data from the vault, so
         // unlike the item listing it is not deferred to fetchItems.
         screen.addRenderableWidget(TierHelp.button(ROW_X, CONTROL_Y));
-        fetchItems(screen.client());
+        if (ServerGateway.active()) {
+            fetchItems(ServerGateway.get());
+        } else {
+            fetchItems(screen.client());
+        }
     }
 
     /**
@@ -220,6 +229,25 @@ public class MyVaultTab implements VaultTab {
             List<VaultApiClient.CanonicalItem> finalFetched = fetched;
             String finalFailure = failure;
             renderThreadExecutor.execute(() -> applyFetch(myGeneration, finalFetched, finalFailure));
+        });
+    }
+
+    /** The same list from a server that does the vault work. Its answers come on the render thread. */
+    void fetchItems(ServerGateway server) {
+        int myGeneration = ++buildGeneration;
+        loading = true;
+        server.send(Op.VAULT_ITEMS, new ServerGateway.Nothing()).thenAccept(response -> {
+            if (response.result() != Result.OK) {
+                applyFetch(myGeneration, null, ServerTab.refusal(response));
+                return;
+            }
+            try {
+                List<VaultApiClient.CanonicalItem> fetched =
+                    new Gson().fromJson(response.json(), ServerCheckoutTab.ITEMS);
+                applyFetch(myGeneration, fetched == null ? List.of() : fetched, null);
+            } catch (JsonParseException e) {
+                applyFetch(myGeneration, null, "The server sent something this mod cannot read.");
+            }
         });
     }
 

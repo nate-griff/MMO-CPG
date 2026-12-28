@@ -76,8 +76,12 @@ func vouchedByRank(v string) int {
 type contextKey int
 
 // callerContextKey holds the Caller that RequireAdapterTokenOrSession resolved
-// from an Authorization header.
-const callerContextKey contextKey = iota
+// from an Authorization header. serverIDContextKey holds the server that
+// RequireServer let through.
+const (
+	callerContextKey contextKey = iota
+	serverIDContextKey
+)
 
 // CallerFrom returns the caller of a request that RequireAdapterTokenOrSession
 // or RequireSession let through. The request context comes first: only an

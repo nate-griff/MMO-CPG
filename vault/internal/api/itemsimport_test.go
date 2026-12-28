@@ -899,9 +899,6 @@ func TestImportDoesNotStackAcrossGames(t *testing.T) {
 		FROM game_item_mappings WHERE game_id = 'minecraft' AND native_item_id = 'minecraft:coal'`); err != nil {
 		t.Fatalf("seeding mapping: %v", err)
 	}
-	if _, err := sqlDB.Exec(`INSERT INTO import_rules (id, game_id, category, allowed) VALUES ('rule-stardew', 'stardew', 'Material', 1)`); err != nil {
-		t.Fatalf("seeding rule: %v", err)
-	}
 
 	for gameID, nativeID := range map[string]string{"minecraft": "minecraft:coal", "stardew": "(O)382"} {
 		rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{

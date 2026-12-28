@@ -4,6 +4,7 @@ import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ItemDisplay;
 import dev.nategriff.mmocpg.MmoCpgMod;
 import dev.nategriff.mmocpg.PendingReconcileTracker;
+import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.StringSplitter;
@@ -1502,6 +1503,10 @@ public class CheckoutTab implements VaultTab {
      * screen, so {@code CheckoutTabTest} can drive it against a fake vault.
      */
     void startCheckout(VaultApiClient client) {
+        if (ServerGateway.active()) {
+            statusMessage = ServerGateway.USE_SERVER;
+            return;
+        }
         if (startInFlight) {
             return;
         }
@@ -2047,6 +2052,10 @@ public class CheckoutTab implements VaultTab {
         ClaimDispatcher dispatcher,
         Button button
     ) {
+        if (ServerGateway.active()) {
+            statusMessage = ServerGateway.USE_SERVER;
+            return;
+        }
         // Captured once, here, rather than re-read from sessionDetail later
         // (e.g. inside finishClaim) — see this method's javadoc for why a
         // stable snapshot matters even though sessionDetail is not expected

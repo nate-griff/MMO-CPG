@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alexedwards/scs/v2"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -21,7 +22,8 @@ import (
 // requests a code, unauthenticated), Confirm (player enters the code on the
 // dashboard, session-authenticated), Poll (mod polls for claim status,
 // unauthenticated — issues the adapter token on the first poll after
-// confirm).
+// confirm). Preview, Confirm and Revoke also cover game servers' links, whose
+// own side is in serverlink.go.
 type AdapterLinkHandler struct {
 	Sessions *scs.SessionManager
 	Queries  *db.Queries
@@ -101,8 +103,20 @@ func (h *AdapterLinkHandler) Start(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"code": link.Code, "expiresAt": link.ExpiresAt.Format(time.RFC3339)})
 }
 
-func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
-	playerID := auth.PlayerID(r, h.Sessions)
+// linkPreviewResponse says what a code would approve. The server fields are set
+// only for a game server's code.
+type linkPreviewResponse struct {
+	Kind        string `json:"kind"`
+	GameID      string `json:"gameId"`
+	ServerID    string `json:"serverId,omitempty"`
+	ServerName  string `json:"serverName,omitempty"`
+	SubjectID   string `json:"subjectId,omitempty"`
+	SubjectName string `json:"subjectName,omitempty"`
+}
+
+// Preview tells the player what a code would approve, and changes nothing.
+func (h *AdapterLinkHandler) Preview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var req struct {
 		Code string `json:"code"`
 	}
@@ -110,18 +124,168 @@ func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if _, err := h.Queries.ConfirmDeviceLink(r.Context(), db.ConfirmDeviceLinkParams{
+
+	server, err := h.Queries.GetPendingServerLinkCode(ctx, req.Code)
+	if err == nil {
+		writeJSON(w, linkPreviewResponse{
+			Kind: "server", GameID: server.GameID, ServerID: server.ServerID, ServerName: server.ServerName,
+			SubjectID: server.SubjectID, SubjectName: server.SubjectName,
+		})
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "failed to check code", http.StatusInternalServerError)
+		return
+	}
+
+	link, err := h.Queries.GetDeviceLinkByCode(ctx, req.Code)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "failed to check code", http.StatusInternalServerError)
+		return
+	}
+	if err != nil || link.Status != "Pending" || time.Now().UTC().After(link.ExpiresAt) {
+		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, linkPreviewResponse{Kind: "client", GameID: link.GameID})
+}
+
+// Confirm approves a code of either kind for the signed-in player. A game
+// server's code must come with the server and game account that Preview showed,
+// so that nobody approves a server without having seen which one it is.
+func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	playerID := auth.PlayerID(r, h.Sessions)
+	var req struct {
+		Code      string `json:"code"`
+		ServerID  string `json:"serverId"`
+		SubjectID string `json:"subjectId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.ServerID != "" || req.SubjectID != "" {
+		h.confirmServer(w, r, playerID, req.Code, req.ServerID, req.SubjectID)
+		return
+	}
+
+	_, err := h.Queries.ConfirmDeviceLink(ctx, db.ConfirmDeviceLinkParams{
 		PlayerID: sql.NullString{String: playerID, Valid: true},
 		Code:     req.Code,
-	}); err != nil {
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		// Nothing was approved; this read only picks the message.
+		if _, err := h.Queries.GetPendingServerLinkCode(ctx, req.Code); err == nil {
+			http.Error(w, "this code links a game server: reload this page and enter it again", http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-// Revoke unlinks every game this player has linked. A game finds out on its
-// next request and offers to link again.
+// confirmServer uses up a game server's code and stores the approval. A server
+// has one vault player per game account and one game account per vault player,
+// so this ends any earlier approval of either.
+func (h *AdapterLinkHandler) confirmServer(w http.ResponseWriter, r *http.Request, playerID, code, serverID, subjectID string) {
+	ctx := r.Context()
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	link, err := txQueries.ConfirmServerLinkCode(ctx, db.ConfirmServerLinkCodeParams{
+		PlayerID: sql.NullString{String: playerID, Valid: true},
+		Code:     code, ServerID: serverID, SubjectID: subjectID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "invalid or expired code", http.StatusBadRequest)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
+		return
+	}
+	if _, err := txQueries.RevokeServerGrantForSubject(ctx, db.RevokeServerGrantForSubjectParams{
+		ServerID: link.ServerID, SubjectID: link.SubjectID,
+	}); err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
+		return
+	}
+	if _, err := txQueries.RevokeServerGrantForPlayer(ctx, db.RevokeServerGrantForPlayerParams{
+		ServerID: link.ServerID, PlayerID: playerID,
+	}); err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
+		return
+	}
+	if err := txQueries.CreateServerGrant(ctx, db.CreateServerGrantParams{
+		ServerID: link.ServerID, PlayerID: playerID, SubjectID: link.SubjectID, SubjectName: link.SubjectName,
+	}); err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to link", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+type serverGrantResponse struct {
+	ServerID    string     `json:"serverId"`
+	ServerName  string     `json:"serverName"`
+	GameID      string     `json:"gameId"`
+	SubjectID   string     `json:"subjectId"`
+	SubjectName string     `json:"subjectName"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	LastUsedAt  *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+// Links lists the game servers that may act for this player.
+func (h *AdapterLinkHandler) Links(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.Queries.ListServerGrantsForPlayer(r.Context(), auth.PlayerID(r, h.Sessions))
+	if err != nil {
+		http.Error(w, "failed to load links", http.StatusInternalServerError)
+		return
+	}
+	resp := make([]serverGrantResponse, 0, len(rows))
+	for _, row := range rows {
+		resp = append(resp, serverGrantResponse{
+			ServerID: row.ServerID, ServerName: row.ServerName, GameID: row.GameID,
+			SubjectID: row.SubjectID, SubjectName: row.SubjectName,
+			CreatedAt: row.CreatedAt, LastUsedAt: timePtr(row.LastUsedAt),
+		})
+	}
+	writeJSON(w, resp)
+}
+
+// RemoveLink ends this player's approval of one game server.
+func (h *AdapterLinkHandler) RemoveLink(w http.ResponseWriter, r *http.Request) {
+	revoked, err := h.Queries.RevokeServerGrantForPlayer(r.Context(), db.RevokeServerGrantForPlayerParams{
+		ServerID: chi.URLParam(r, "serverId"), PlayerID: auth.PlayerID(r, h.Sessions),
+	})
+	if err != nil {
+		http.Error(w, "failed to unlink", http.StatusInternalServerError)
+		return
+	}
+	if revoked == 0 {
+		http.Error(w, "not linked to this server", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// Revoke unlinks every game and game server this player has linked. A game
+// finds out on its next request and offers to link again.
 func (h *AdapterLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	playerID := auth.PlayerID(r, h.Sessions)
@@ -143,11 +307,16 @@ func (h *AdapterLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to unlink", http.StatusInternalServerError)
 		return
 	}
+	servers, err := txQueries.RevokeServerGrantsForPlayer(ctx, playerID)
+	if err != nil {
+		http.Error(w, "failed to unlink", http.StatusInternalServerError)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to unlink", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]int64{"revoked": revoked})
+	writeJSON(w, map[string]int64{"revoked": revoked + servers})
 }
 
 func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {

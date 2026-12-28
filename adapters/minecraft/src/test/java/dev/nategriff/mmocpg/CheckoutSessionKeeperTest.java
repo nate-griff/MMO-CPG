@@ -679,4 +679,16 @@ class CheckoutSessionKeeperTest {
             return probe.getLocalPort();
         }
     }
+
+    /** The active session may be one the server claimed, and closing it from here would return its items. */
+    @Test
+    void aServerThatDoesTheVaultWorkKeepsItsOwnSessions(@TempDir Path configDir) throws Exception {
+        AtomicInteger lookups = countAt(ACTIVE_PATH, 200, ACTIVE_BODY);
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        try (ServerMode server = ServerMode.enter()) {
+            keeper.heartbeatTick();
+            keeper.onDisconnect();
+        }
+        assertEquals(0, lookups.get());
+    }
 }

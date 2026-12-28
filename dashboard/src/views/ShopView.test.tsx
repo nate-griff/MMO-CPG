@@ -4,7 +4,32 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import ShopView from "./ShopView";
 
 describe("ShopView", () => {
-  beforeEach(() => vi.restoreAllMocks());
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("shows and trades the chosen game's shop", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () =>
+          url.includes("stardew")
+            ? [{ category: "Material", subcategory: "Parsnip", sellPrice: 2, buyPrice: 6 }]
+            : [{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }],
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ShopView />);
+    await screen.findByRole("button", { name: /buy 1 coal/i });
+    await userEvent.selectOptions(screen.getByLabelText("Game"), "stardew");
+
+    await screen.findByRole("button", { name: /buy 1 parsnip/i });
+    expect(screen.queryByRole("button", { name: /buy 1 coal/i })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/shop/stardew"))).toBe(true);
+  });
 
   it("lists listings and sells one on click", async () => {
     globalThis.fetch = vi

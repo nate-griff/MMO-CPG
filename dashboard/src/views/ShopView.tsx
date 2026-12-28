@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { getShopListing, buyShopItem, sellShopItem, type ShopListing } from "../api";
-
-const GAME_ID = "minecraft";
+import { GamePicker, gameName, useGame, type GameId } from "../games";
 
 export default function ShopView({
   onBalanceChange,
@@ -14,18 +13,37 @@ export default function ShopView({
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [gameId, setGameId] = useGame();
 
   useEffect(() => {
-    getShopListing(GAME_ID)
-      .then(setListings)
-      .catch((err) => setStatus(err instanceof Error ? err.message : "Failed to load shop"))
-      .finally(() => setLoading(false));
-  }, []);
+    // A slow answer for a game no longer chosen is dropped.
+    let cancelled = false;
+    getShopListing(gameId)
+      .then((loaded) => {
+        if (!cancelled) setListings(loaded);
+      })
+      .catch((err) => {
+        if (!cancelled) setStatus(err instanceof Error ? err.message : "Failed to load shop");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [gameId]);
+
+  function chooseGame(id: GameId) {
+    // The old game's rows must not be traded under the new game's id.
+    setListings([]);
+    setStatus(null);
+    setGameId(id);
+  }
 
   async function handleSell(subcategory: string) {
     setSubmitting(true);
     try {
-      const { balance } = await sellShopItem(GAME_ID, subcategory, 1);
+      const { balance } = await sellShopItem(gameId, subcategory, 1);
       setStatus(`Sold 1 ${subcategory}`);
       onBalanceChange?.(balance);
       onItemsChanged?.();
@@ -39,7 +57,7 @@ export default function ShopView({
   async function handleBuy(subcategory: string) {
     setSubmitting(true);
     try {
-      const { balance } = await buyShopItem(GAME_ID, subcategory, 1);
+      const { balance } = await buyShopItem(gameId, subcategory, 1);
       setStatus(`Bought 1 ${subcategory}`);
       onBalanceChange?.(balance);
       onItemsChanged?.();
@@ -54,7 +72,8 @@ export default function ShopView({
 
   return (
     <div>
-      <h2>Minecraft Resource Shop</h2>
+      <h2>{gameName(gameId)} Resource Shop</h2>
+      <GamePicker value={gameId} onChange={chooseGame} disabled={submitting} />
       <ul>
         {listings.map((l) => (
           <li key={l.subcategory}>

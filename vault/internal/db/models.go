@@ -82,6 +82,16 @@ type GameItemMapping struct {
 	MaxDurability sql.NullInt64  `json:"max_durability"`
 }
 
+type GameServer struct {
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	GameID     string       `json:"game_id"`
+	SecretHash string       `json:"secret_hash"`
+	CreatedAt  time.Time    `json:"created_at"`
+	LastUsedAt sql.NullTime `json:"last_used_at"`
+	RevokedAt  sql.NullTime `json:"revoked_at"`
+}
+
 type ImportRule struct {
 	ID                       string         `json:"id"`
 	GameID                   string         `json:"game_id"`
@@ -107,6 +117,27 @@ type RequestKey struct {
 	RequestHash  string    `json:"request_hash"`
 	ResponseJson string    `json:"response_json"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+type ServerGrant struct {
+	ServerID    string       `json:"server_id"`
+	PlayerID    string       `json:"player_id"`
+	SubjectID   string       `json:"subject_id"`
+	SubjectName string       `json:"subject_name"`
+	CreatedAt   time.Time    `json:"created_at"`
+	LastUsedAt  sql.NullTime `json:"last_used_at"`
+	RevokedAt   sql.NullTime `json:"revoked_at"`
+}
+
+type ServerLinkCode struct {
+	Code        string         `json:"code"`
+	ServerID    string         `json:"server_id"`
+	SubjectID   string         `json:"subject_id"`
+	SubjectName string         `json:"subject_name"`
+	PlayerID    sql.NullString `json:"player_id"`
+	Status      string         `json:"status"`
+	CreatedAt   time.Time      `json:"created_at"`
+	ExpiresAt   time.Time      `json:"expires_at"`
 }
 
 type Session struct {

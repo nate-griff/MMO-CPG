@@ -9,10 +9,8 @@ import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
-
-// Minecraft's game id, matching the convention already used by
-// ShopView.tsx for the player-facing shop.
-const GAME_ID = "minecraft";
+import GameServersPanel from "./admin/GameServersPanel";
+import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 
@@ -26,6 +24,7 @@ type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 // session's Discord ID, so a successful economy-config load is a reliable
 // signal that the panels below will load too.
 export default function AdminView() {
+  const [gameId, setGameId] = useGame();
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
   const [economyConfig, setEconomyConfig] = useState<VersionedEconomyConfig | null>(null);
@@ -70,9 +69,12 @@ export default function AdminView() {
       {economyConfig && (
         <EconomyConfigPanel initialConfig={economyConfig.config} initialEtag={economyConfig.etag} />
       )}
-      <ShopListingsPanel gameId={GAME_ID} />
-      <ItemCatalogPanel gameId={GAME_ID} />
+      <GamePicker value={gameId} onChange={setGameId} />
+      {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
+      <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
+      <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
       <LockedItemsPanel />
+      <GameServersPanel />
     </div>
   );
 }

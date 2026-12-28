@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.PendingRequests;
+import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
@@ -1743,6 +1744,11 @@ public class ShopTab implements VaultTab {
         Button button,
         Consumer<RowSellResult> onComplete
     ) {
+        if (ServerGateway.active()) {
+            setStatus(ServerGateway.USE_SERVER, true);
+            onComplete.accept(new RowSellResult(0, false, ServerGateway.USE_SERVER));
+            return;
+        }
         if (matchingStacks.isEmpty()) {
             setStatus("You don't have any " + subcategory + " in your inventory to sell.", true);
             onComplete.accept(new RowSellResult(0, false, null));
@@ -2356,6 +2362,11 @@ public class ShopTab implements VaultTab {
         Button button,
         Consumer<InventorySellResult> onComplete
     ) {
+        if (ServerGateway.active()) {
+            setInventorySellStatus(ServerGateway.USE_SERVER, true);
+            onComplete.accept(new InventorySellResult(0, 0, 0, ServerGateway.USE_SERVER));
+            return;
+        }
         if (inventorySellInFlight) {
             // Not reachable by clicking: buildInventorySellButton leaves the
             // button disabled for as long as this is true, mirroring
@@ -2661,6 +2672,10 @@ public class ShopTab implements VaultTab {
         String failurePrefix,
         TradeCall call
     ) {
+        if (ServerGateway.active()) {
+            setStatus(ServerGateway.USE_SERVER, true);
+            return;
+        }
         if (!inFlight.add(key)) {
             // Already running for this row and direction. Not reachable by
             // clicking: the disable below plus build()'s inFlight check mean no
