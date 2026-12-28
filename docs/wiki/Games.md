@@ -46,7 +46,7 @@ None yet. The first entries land once a Phase 1+ adapter actually ships against 
 
 ## Games in Development
 
-**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and on `main`, with `v0.1.2` not yet released; see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, closing the client-trust gap Phase 1 accepts for now) hasn't started.
+**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and released as [v0.1.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.1.2); see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, closing the client-trust gap Phase 1 accepts for now) hasn't started.
 
 | Game | Roadmap phase | Control model | Session model | Item/inventory depth | Target citizenship |
 |---|---|---|---|---|---|

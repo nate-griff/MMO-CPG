@@ -233,7 +233,7 @@ Practical implications for "not a weekend project to set up":
 
 ## 6. API sketch (vault service, REST)
 
-As on `main` for `v0.1.2`; the import preview, claim, unlink and locked-item routes are newer than `v0.1.2-rc.2`. Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds). Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused.
+As shipped in Phase 1 (v0.1.2). Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds). Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused.
 
 ```
 GET    /healthz                                  # liveness

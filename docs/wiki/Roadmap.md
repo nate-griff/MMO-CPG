@@ -2,7 +2,7 @@
 
 Phased, not dated — this is a solo/hobby project at MVP stage, so sequence matters more than deadlines. Each phase should produce something concretely demonstrable before moving on. Game sequencing is locked (see [Decisions](Decisions) #6 and [Games](Games)); everything not yet scheduled is a "when," not an "if." Half-numbered phases (0.5, 5.5) are later insertions between originally-planned phases — they don't renumber anything, so existing phase numbers stay stable references.
 
-**Where things stand (2026-12-28):** Phase 1 is on `main` and waiting for its `v0.1.2` release. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) may run alongside, since its design is already well established.
+**Where things stand (2026-12-28):** Phase 1 is released as [v0.1.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.1.2). The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) is designed and not yet built.
 
 ## ✅ Phase 0 — Foundation
 
@@ -28,9 +28,9 @@ See [Economy](Economy) for the full design; this is deliberately scoped narrowly
 
 **Done when:** you can see your coin balance and vault slot usage in the dashboard, spend coins to buy more slots, and — separately, from an admin account on the admin port — change the slot pricing curve and see it take effect, self-hosted with no manual steps beyond Phase 0's existing `.env`.
 
-## 🚧 Phase 1 — Minecraft: vault round-trip (anchor game)
+## ✅ Phase 1 — Minecraft: vault round-trip (anchor game)
 
-**Status:** built, merged to `main` ([PR #19](https://github.com/nate-griff/MMO-CPG/pull/19)) with follow-up fixes ([PR #123](https://github.com/nate-griff/MMO-CPG/pull/123), [PR #127](https://github.com/nate-griff/MMO-CPG/pull/127), [PR #131](https://github.com/nate-griff/MMO-CPG/pull/131)), and not yet released. Pre-releases up to `v0.1.2-rc.2` are tagged, and they are older than `main`. An automated in-game test has passed on the merged code; it doesn't cover Discord login or a singleplayer claim. See [Known limitations](Minecraft-Adapter#known-limitations) for what Phase 1 ships with.
+**Status:** released as [v0.1.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.1.2) on 2026-12-28. An automated in-game test passed on the released code; it doesn't cover Discord login or a singleplayer claim. Later fixes ([PR #130](https://github.com/nate-griff/MMO-CPG/pull/130), [PR #132](https://github.com/nate-griff/MMO-CPG/pull/132)) are on `main` for the next release. See [Known limitations](Minecraft-Adapter#known-limitations) for what Phase 1 ships with.
 
 - Fabric mod for Minecraft that can push a player's in-game inventory into canonical form and pull it back out. **Singleplayer is sufficient** — no dedicated server needed yet; the mod talks to the vault directly from your own world. This mode trusts the client's reported state, which is fine for proving the schema and for a genuinely solo/local instance, but not for a deployment connected to a real shared economy — see Phase 1.5, right below.
 - Prove the category/tier/material schema actually holds up against real Minecraft items before a second game is involved — this is the highest-risk assumption in the whole design, so validate it against one game first.

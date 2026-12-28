@@ -29,7 +29,7 @@ Everything happens in a single in-game screen (default keybind **V**, or type **
 3. Download the latest `mmo-cpg-minecraft-*.jar` from this repo's [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and drop it in the same `mods` folder. (Every tagged release — including betas and release candidates — publishes this jar automatically; see [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md) if you're building from source instead.)
 4. Launch Minecraft with the Fabric profile. The mod has no server-side component to install for Phase 1 — see [Multiplayer and server-side caveats](#multiplayer-and-server-side-caveats) below for what that does and doesn't mean.
 
-> **The published jar is older than this page.** The newest release, `v0.1.2-rc.2`, has no import preview or claim lock and lacks later safety fixes described here. They are on `main` and will ship with `v0.1.2`. To use them now, build both the mod (`adapters/minecraft`) and the vault from `main`, and update the vault first.
+The newest release is [v0.1.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.1.2) (2026-12-28). Anything this page marks as on `main` is newer than it.
 
 ### Pointing it at a non-default vault
 
