@@ -57,20 +57,25 @@ The box is checked against `GET /api/shop/stardew` when a stack goes in, since `
 
 ### Buying and delivery
 
+**A parcel turns into items only after the vault has recorded them as gone.** Until then it is sealed.
+
 1. The player buys in game or on the dashboard. A purchase creates a vault item; checkout creates a session.
-2. In game the player orders the delivery. The mod writes the session and claim ids to its own file outside the save, then claims. It heartbeats from a timer that touches no game state.
-3. At `Saving`, the mod puts the goods into a **parcel** in the save data, with a delivery marker naming the session.
-4. After `Saved`, it reconciles with quantity 0 for what is in the parcel.
-5. Next morning the player opens the parcel. That move happens wholly inside the save, so the vault is not involved.
+2. In game the player orders the delivery. The mod writes the session id, claim id and farm (the save folder name) to its own file outside the save, then claims. While that farm is loaded it heartbeats from a timer that touches no game state.
+3. At `Saving`, the mod puts the goods into a **sealed parcel** in the save data, naming the session. If the vault has already said the session is no longer active, it cancels the delivery and makes no parcel.
+4. After `Saved`, it reconciles with quantity 0 for what is in the parcel. A 200 unseals the parcel. A final refusal (404, abandoned, or claimed by another client) discards it. No answer leaves it sealed, to retry.
+5. The next morning, or once the vault has answered, the player opens the parcel. That move happens wholly inside the save, so the vault is not involved.
 
 | What goes wrong | What the mod does |
 |---|---|
-| Quit to title before sleeping | Reconcile the full quantities: everything stays in the vault |
-| Crash before the save | On next load there is no marker, so reconcile the full quantities |
-| Crash after the save, before reconcile | On next load there is a marker, so reconcile quantity 0 |
-| Either crash, noticed over 5 minutes later | The items are already `Locked` and the answer is final. An admin decides |
+| Quit to title before the parcel is saved | Reconcile the full quantities: everything stays in the vault |
+| Crash before the save | When **the same farm** next loads there is no parcel, so reconcile the full quantities |
+| Crash after the save, before reconcile | When the same farm loads it has a sealed parcel, so reconcile quantity 0 |
+| Another farm is loaded in between | Leave the delivery alone: no heartbeat, no reconcile |
+| The vault hears nothing for over 5 minutes (crash, sleeping computer, outage) | The items are `Locked`. Drop the delivery: no new parcel, and discard a sealed one. An admin returns them |
 
-In the last case the admin cannot see whether the parcel was written, and returning a delivered item copies it. The mod tells the player which it was. The vault should later let a claiming client settle its own locked session.
+Returning `Locked` items is safe, because a sealed parcel never opens once the session is abandoned. The mod tells the player that the delivery was cancelled.
+
+The vault answers 200 to any repeat reconcile of a closed session. So once the mod has sent a full return for a session, it records that outside the save and never opens a parcel for it, even from an older or copied save.
 
 The claim id on disk is used only to reconcile, never to claim again (SAFE-5).
 
@@ -122,14 +127,14 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | Rules | Stardew |
 |---|---|
 | CON-1 | Sales remove, confirm, save, then call. No gear import in v1 |
-| CON-2, 3, 6, 7 | Claim before the parcel; report every item; heartbeat only an open claim; handle each reconcile answer |
+| CON-2, 3, 6, 7 | Claim before the parcel; report every item; heartbeat only an open claim; unseal only on 200, and drop the delivery on a final refusal |
 | CON-4, 5 | The parcel is mod data with no size limit, so there is nothing sent but unseen |
 | CON-8 | Request keys on sell and buy (needs #104) |
 | CON-9 to 12 | Vault ids only; no equipment, so no wear or enchantments to restore yet |
 | NET-1 to 5 | Vault address in settings; `HttpClient` with 3 s connect and 10 s total timeouts; HTTP/2 over `https://` |
 | SAFE-1 to 5 | As above |
 | THR-1 to 4 | Async calls; results applied on the game thread in `UpdateTicked`; one action at a time |
-| AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder |
+| AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder. Steam or GOG cloud sync may copy it to the player's own cloud |
 | AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. Tying a token to one game waits on the vault |
 | PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption |
 | PLAT-2, 4 | No permission system; singleplayer only |
@@ -166,7 +171,7 @@ Cloud runners cannot do layer 4: the game is paid and its files must not reach a
 ## Build order
 
 1. Vault items 1 to 4.
-2. Spike in a real game: save data written at `Saving` persists with that save; `Saved` fires after the file is on disk; quit-to-title behaves as above.
+2. Spike in a real game: save data written at `Saving` persists with that save; `Saved` fires after the file is on disk; quit-to-title behaves as above; the save folder name identifies a farm.
 3. `Core` with layer 1 to 3 tests.
 4. Sell box, then delivery, then the shop screen.
 5. Check the store's terms on automated play, then run the layer 4 test, then a hand play-through.
