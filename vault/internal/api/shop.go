@@ -104,6 +104,10 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	key, ok := readRequestKey(w, r, req)
+	if !ok {
+		return
+	}
 
 	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -112,6 +116,9 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
+	if key.replay(r.Context(), w, txQueries, playerID) {
+		return
+	}
 
 	listing, err := txQueries.GetShopListingBySubcategory(r.Context(), db.GetShopListingBySubcategoryParams{GameID: gameID, Subcategory: req.Subcategory})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -193,11 +200,16 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
 	}
+	response := map[string]int64{"balance": newWallet.Balance}
+	if err := key.record(r.Context(), txQueries, playerID, response); err != nil {
+		http.Error(w, "failed to record request", http.StatusInternalServerError)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit sale", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]int64{"balance": newWallet.Balance})
+	writeJSON(w, response)
 }
 
 // sellDirectRequest is the body of POST /api/shop/{gameId}/sell-direct. It
@@ -255,6 +267,10 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	key, ok := readRequestKey(w, r, req)
+	if !ok {
+		return
+	}
 
 	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -263,6 +279,9 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
+	if key.replay(r.Context(), w, txQueries, playerID) {
+		return
+	}
 
 	mapping, err := catalog.ForwardLookup(r.Context(), txQueries, gameID, req.NativeItemID)
 	if errors.Is(err, catalog.ErrNotFound) {
@@ -301,11 +320,16 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to record transaction", http.StatusInternalServerError)
 		return
 	}
+	response := map[string]int64{"balance": newWallet.Balance}
+	if err := key.record(r.Context(), txQueries, playerID, response); err != nil {
+		http.Error(w, "failed to record request", http.StatusInternalServerError)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit sale", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]int64{"balance": newWallet.Balance})
+	writeJSON(w, response)
 }
 
 // Buy debits the wallet and mints a new canonical item. Everything from the
@@ -349,6 +373,10 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	key, ok := readRequestKey(w, r, req)
+	if !ok {
+		return
+	}
 
 	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -357,6 +385,9 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
+	if key.replay(r.Context(), w, txQueries, playerID) {
+		return
+	}
 
 	listing, err := txQueries.GetShopListingBySubcategory(r.Context(), db.GetShopListingBySubcategoryParams{GameID: gameID, Subcategory: req.Subcategory})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -465,9 +496,14 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to check for an existing stack", http.StatusInternalServerError)
 		return
 	}
+	response := map[string]int64{"balance": newWallet.Balance}
+	if err := key.record(r.Context(), txQueries, playerID, response); err != nil {
+		http.Error(w, "failed to record request", http.StatusInternalServerError)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit purchase", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]int64{"balance": newWallet.Balance})
+	writeJSON(w, response)
 }

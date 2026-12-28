@@ -416,3 +416,10 @@ DELETE FROM canonical_items WHERE id = ?;
 
 -- name: CreditWallet :one
 UPDATE wallets SET balance = balance + sqlc.arg(amount), updated_at = CURRENT_TIMESTAMP WHERE player_id = sqlc.arg(player_id) RETURNING *;
+
+-- name: GetRequestKey :one
+SELECT * FROM request_keys WHERE request_key = ?;
+
+-- name: CreateRequestKey :exec
+INSERT INTO request_keys (request_key, player_id, request_hash, response_json)
+VALUES (?, ?, ?, ?);

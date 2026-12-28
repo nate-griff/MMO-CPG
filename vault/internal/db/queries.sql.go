@@ -315,6 +315,28 @@ func (q *Queries) CreatePlayer(ctx context.Context, arg CreatePlayerParams) (Pla
 	return i, err
 }
 
+const createRequestKey = `-- name: CreateRequestKey :exec
+INSERT INTO request_keys (request_key, player_id, request_hash, response_json)
+VALUES (?, ?, ?, ?)
+`
+
+type CreateRequestKeyParams struct {
+	RequestKey   string `json:"request_key"`
+	PlayerID     string `json:"player_id"`
+	RequestHash  string `json:"request_hash"`
+	ResponseJson string `json:"response_json"`
+}
+
+func (q *Queries) CreateRequestKey(ctx context.Context, arg CreateRequestKeyParams) error {
+	_, err := q.db.ExecContext(ctx, createRequestKey,
+		arg.RequestKey,
+		arg.PlayerID,
+		arg.RequestHash,
+		arg.ResponseJson,
+	)
+	return err
+}
+
 const createShopListing = `-- name: CreateShopListing :one
 INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
 VALUES (?, ?, ?, ?, ?, ?) RETURNING id, game_id, category, subcategory, sell_price, buy_price
@@ -744,6 +766,23 @@ func (q *Queries) GetPlayerByID(ctx context.Context, id string) (Player, error) 
 		&i.DiscordID,
 		&i.Username,
 		&i.AvatarUrl,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getRequestKey = `-- name: GetRequestKey :one
+SELECT request_key, player_id, request_hash, response_json, created_at FROM request_keys WHERE request_key = ?
+`
+
+func (q *Queries) GetRequestKey(ctx context.Context, requestKey string) (RequestKey, error) {
+	row := q.db.QueryRowContext(ctx, getRequestKey, requestKey)
+	var i RequestKey
+	err := row.Scan(
+		&i.RequestKey,
+		&i.PlayerID,
+		&i.RequestHash,
+		&i.ResponseJson,
 		&i.CreatedAt,
 	)
 	return i, err

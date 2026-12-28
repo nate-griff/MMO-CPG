@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.MmoCpgMod;
+import dev.nategriff.mmocpg.PendingRequests;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -172,6 +173,8 @@ public class ImportTab implements VaultTab {
      * marshalling. The same reasoning covers every other field on this class,
      * including the plain {@link HashSet} below.
      */
+    private static final String STILL_WAITING = " earlier import(s) or sale(s) still waiting for the vault.";
+
     private String statusMessage = "";
 
     /** The last scan, in slot order. The window and the selection are both indexed off this. */
@@ -494,6 +497,10 @@ public class ImportTab implements VaultTab {
         this.visibleCount = Math.min(this.scanned.size(), Math.max(0, rowCapacity));
         this.scrollOffset = 0;
         this.sendLocked = false;
+        int unsent = PendingRequests.INSTANCE.waitingCount();
+        if (statusMessage.isEmpty() || statusMessage.endsWith(STILL_WAITING)) {
+            statusMessage = unsent > 0 ? unsent + STILL_WAITING : "";
+        }
         // B3 fix (Important #1): a stale, cross-instance lock must not
         // survive past the next build the way sendLocked itself does not --
         // a fresh layout() means a fresh scan, so whatever an earlier,
@@ -804,6 +811,11 @@ public class ImportTab implements VaultTab {
             }
 
             @Override
+            public boolean savesWorld() {
+                return server != null;
+            }
+
+            @Override
             public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
                 if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
                     onConfirmed.accept(false);
@@ -1086,8 +1098,18 @@ public class ImportTab implements VaultTab {
                 boolean interrupted = false;
                 Exception failure = null;
                 boolean saved = remover.saveWorld();
+                PendingRequests pending = PendingRequests.INSTANCE;
+                String key = VaultApiClient.newRequestKey();
                 try {
-                    result = client.importItems(List.of(stack.item()));
+                    if (saved && remover.savesWorld()) {
+                        pending.keep(client, PendingRequests.Kind.IMPORT, stack.item(), key);
+                    }
+                    result = client.importItems(List.of(stack.item()), key);
+                } catch (VaultApiClient.VaultApiException e) {
+                    failure = e;
+                    if (PendingRequests.isFinalRefusal(e)) {
+                        pending.settle(key);
+                    }
                 } catch (InterruptedException e) {
                     // Re-assert rather than swallow, matching every other
                     // executor callback in this codebase — this thread is
@@ -1098,11 +1120,24 @@ public class ImportTab implements VaultTab {
                 } catch (Exception e) {
                     failure = e;
                 }
+                // Any answer ends it, except a full vault, which can make room.
+                if (result != null && !isVaultFull(result)) {
+                    pending.settle(key);
+                }
+                // False once settled, here or by the refusal above.
+                boolean waiting = pending.release(key);
 
                 VaultApiClient.ImportResult finalResult = result;
                 boolean finalInterrupted = interrupted;
                 Exception finalFailure = failure;
                 renderThreadExecutor.execute(() -> {
+                    if (waiting) {
+                        finishImportRun(importedCount, rejectedCount, rejectionReasons,
+                            rowLabel(stack.item()) + " was removed from your inventory, but the vault did not "
+                                + "take it yet — it is saved and will be sent again automatically",
+                            myGeneration, onComplete);
+                        return;
+                    }
                     if (finalInterrupted) {
                         finishImportRun(importedCount, rejectedCount, rejectionReasons,
                             rowLabel(stack.item()) + " was removed from your inventory, but "
@@ -1268,6 +1303,11 @@ public class ImportTab implements VaultTab {
         // layout() call) never sees myGeneration diverge, and production's own
         // no-op default callback makes this branch inert there regardless.
         onComplete.accept(new ImportRunResult(importedCount, rejectedCount, abortReason));
+    }
+
+    private static boolean isVaultFull(VaultApiClient.ImportResult result) {
+        return result.rejected() != null
+            && result.rejected().stream().anyMatch(r -> "vault full".equals(r.reason()));
     }
 
     private static void collectReasons(VaultApiClient.ImportResult result, Set<String> into) {

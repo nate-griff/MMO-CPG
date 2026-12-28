@@ -98,6 +98,14 @@ type Player struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
+type RequestKey struct {
+	RequestKey   string    `json:"request_key"`
+	PlayerID     string    `json:"player_id"`
+	RequestHash  string    `json:"request_hash"`
+	ResponseJson string    `json:"response_json"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
 type Session struct {
 	Token  string  `json:"token"`
 	Data   []byte  `json:"data"`
