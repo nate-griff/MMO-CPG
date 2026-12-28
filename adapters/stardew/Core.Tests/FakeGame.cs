@@ -29,6 +29,8 @@ internal sealed class FakeGame : IGameWorld, IDisposable
 
     public FakeGame(StatefulVault vault) => this.vault = vault;
 
+    public string DeliveriesPath => Path.Combine(this.folder, "deliveries.json");
+
     public void Dispose() => Directory.Delete(this.folder, recursive: true);
 
     /// <summary>Set to watch this game with the in-game checker.</summary>
@@ -84,7 +86,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.FarmId = farmId;
         this.Inventory = file.Inventory.ToList();
         this.Data = file.Data;
-        var deliveries = new DeliveryStore(Path.Combine(this.folder, "deliveries.json"));
+        var deliveries = new DeliveryStore(this.DeliveriesPath);
         // A new checker each load, as after a restart of the game.
         var checker = this.Checked ? new HandRunChecker(this.folder, "fake game", now: () => this.vault.Now) : null;
         this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now, checker);

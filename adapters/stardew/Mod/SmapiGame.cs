@@ -52,7 +52,15 @@ internal sealed class SmapiGame : IGameWorld
         {
             var item = ItemRegistry.Create(nativeItemId);
             item.Stack = Math.Min(quantity - given, item.maximumStackSize());
-            Game1.player.addItemToInventory(item);
+            try
+            {
+                Game1.player.addItemToInventory(item);
+            }
+            catch (Exception e)
+            {
+                // Whatever did arrive is counted below, so it is not given again.
+                this.monitor.Log($"Adding an item failed: {e.Message}", LogLevel.Warn);
+            }
             var now = this.CountOf(nativeItemId) - before;
             if (now <= given)
             {
