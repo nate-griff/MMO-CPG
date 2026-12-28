@@ -432,7 +432,8 @@ func importOneTx(
 		full = !slices.ContainsFunc(checkedOut, func(row db.CanonicalItem) bool {
 			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
 				row.Tier == tier && row.Material.String == mapping.Material.String &&
-				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON)
+				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON) &&
+				row.OriginGame == gameID
 		})
 	}
 	if full {
