@@ -38,11 +38,28 @@ function validateRow(row: GameItemMapping): RowErrors {
     errors.baseTier = "Base tier must be a number.";
   } else if (row.baseTier < 1 || row.baseTier > 10) {
     errors.baseTier = "Base tier must be between 1 and 10.";
+  } else if (!Number.isInteger(row.baseTier)) {
+    errors.baseTier = "Base tier must be a whole number.";
   }
   if (row.maxDurability != null && (!Number.isFinite(row.maxDurability) || row.maxDurability < 1)) {
     errors.maxDurability = "Max durability must be a positive number.";
+  } else if (row.maxDurability != null && !Number.isInteger(row.maxDurability)) {
+    errors.maxDurability = "Max durability must be a whole number.";
   }
   return errors;
+}
+
+// trimRow drops stray spaces around the text fields before a save. The vault
+// matches these names exactly, so an untrimmed one maps to nothing.
+function trimRow(row: GameItemMapping): GameItemMapping {
+  return {
+    ...row,
+    nativeItemId: row.nativeItemId.trim(),
+    category: row.category.trim(),
+    subcategory: row.subcategory.trim(),
+    material: row.material?.trim(),
+    element: row.element?.trim(),
+  };
 }
 
 export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
@@ -124,7 +141,7 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     setSaving(true);
     setStatus(null);
     try {
-      setEtag(await putGameItemMappings(gameId, rows, etag));
+      setEtag(await putGameItemMappings(gameId, rows.map(trimRow), etag));
       setConflict(false);
       setStatus("Item catalog saved.");
     } catch (err) {

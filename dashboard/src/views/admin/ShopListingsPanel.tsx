@@ -63,6 +63,7 @@ function validateRow(row: RawRow): { values: ShopListing | null; errors: RowErro
     const n = Number(sellText);
     if (!Number.isFinite(n)) errors.sellPrice = "Sell price must be a number.";
     else if (n < 0) errors.sellPrice = "Sell price must be zero or greater.";
+    else if (!Number.isInteger(n)) errors.sellPrice = "Sell price must be a whole number.";
     else sellPrice = n;
   }
 
@@ -74,12 +75,20 @@ function validateRow(row: RawRow): { values: ShopListing | null; errors: RowErro
     const n = Number(buyText);
     if (!Number.isFinite(n)) errors.buyPrice = "Buy price must be a number.";
     else if (n < 0) errors.buyPrice = "Buy price must be zero or greater.";
+    else if (!Number.isInteger(n)) errors.buyPrice = "Buy price must be a whole number.";
     else buyPrice = n;
   }
 
   if (Object.keys(errors).length > 0) return { values: null, errors };
   return {
-    values: { category: row.category, subcategory: row.subcategory, sellPrice: sellPrice!, buyPrice: buyPrice! },
+    // Trimmed because the vault matches these names exactly: a stray space
+    // would make a listing no item belongs to.
+    values: {
+      category: row.category.trim(),
+      subcategory: row.subcategory.trim(),
+      sellPrice: sellPrice!,
+      buyPrice: buyPrice!,
+    },
     errors,
   };
 }

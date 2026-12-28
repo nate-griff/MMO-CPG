@@ -290,4 +290,56 @@ describe("ItemCatalogPanel", () => {
     expect(screen.getByLabelText("catalog-subcategory-0")).toHaveValue("Iron");
     expect(screen.queryByText("Category is required.")).not.toBeInTheDocument();
   });
+
+  it("asks for whole numbers instead of submitting fractional ones", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([
+        {
+          nativeItemId: "minecraft:iron_sword",
+          category: "Weapon",
+          subcategory: "Sword",
+          baseTier: 1.5,
+          maxDurability: 250.5,
+        },
+      ]),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ItemCatalogPanel gameId="minecraft" />);
+
+    await user.click(await screen.findByRole("button", { name: /save item catalog/i }));
+
+    expect(await screen.findByText("Base tier must be a whole number.")).toBeInTheDocument();
+    expect(screen.getByText("Max durability must be a whole number.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("trims names before saving", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        jsonResponse([
+          {
+            nativeItemId: " minecraft:iron_sword",
+            category: "Weapon ",
+            subcategory: " Sword",
+            baseTier: 5,
+            material: "Iron ",
+          },
+        ]),
+      )
+      .mockImplementationOnce(() => jsonResponse({}));
+    globalThis.fetch = fetchMock;
+
+    render(<ItemCatalogPanel gameId="minecraft" />);
+
+    await user.click(await screen.findByRole("button", { name: /save item catalog/i }));
+
+    expect(await screen.findByText("Item catalog saved.")).toBeInTheDocument();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual([
+      { nativeItemId: "minecraft:iron_sword", category: "Weapon", subcategory: "Sword", baseTier: 5, material: "Iron" },
+    ]);
+  });
 });

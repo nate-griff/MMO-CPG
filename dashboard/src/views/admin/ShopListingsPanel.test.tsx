@@ -291,4 +291,40 @@ describe("ShopListingsPanel", () => {
     expect(screen.getByLabelText("shop-subcategory-0")).toHaveValue("Iron");
     expect(screen.queryByText("Category is required.")).not.toBeInTheDocument();
   });
+
+  it("asks for a whole number instead of submitting a fractional price", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    fireEvent.change(await screen.findByLabelText("shop-sellPrice-0"), { target: { value: "3.5" } });
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+
+    expect(await screen.findByText("Sell price must be a whole number.")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("trims names before saving", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() =>
+        jsonResponse([{ category: " Material ", subcategory: "Coal ", sellPrice: 3, buyPrice: 7 }]),
+      )
+      .mockImplementationOnce(() => jsonResponse({}));
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    await user.click(await screen.findByRole("button", { name: /save shop listings/i }));
+
+    expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual([
+      { category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 },
+    ]);
+  });
 });
