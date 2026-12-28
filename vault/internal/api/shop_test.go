@@ -398,6 +398,7 @@ func TestBuyStackingOverflowIsRejectedNotSilentlyWrapped(t *testing.T) {
 	if _, err := queries.CreateCanonicalItem(t.Context(), db.CreateCanonicalItemParams{
 		ID: "item-1", OwnerID: player.ID, Category: "Material", Subcategory: "Coal", Tier: 7,
 		StatsJson: "{}", Quantity: math.MaxInt64, OriginGame: "minecraft", OriginItemID: "shop:Coal", TagsJson: "[]",
+		VouchedBy: "vault",
 	}); err != nil {
 		t.Fatalf("CreateCanonicalItem: %v", err)
 	}
