@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.PendingRequests;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -1560,6 +1561,11 @@ public class ShopTab implements VaultTab {
                 }
 
                 @Override
+                public boolean savesWorld() {
+                    return server != null;
+                }
+
+                @Override
                 public void adjustAndConfirm(
                     InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
                 ) {
@@ -1826,8 +1832,14 @@ public class ShopTab implements VaultTab {
                 boolean ordinaryRefusal = false;
                 boolean saved = adjustStack.saveWorld();
                 String failureReason = null;
+                PendingRequests pending = PendingRequests.INSTANCE;
+                String requestKey = VaultApiClient.newRequestKey();
                 try {
-                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
+                    if (saved && adjustStack.savesWorld()) {
+                        pending.keep(client, PendingRequests.Kind.SELL,
+                            saleOf(stack.item().nativeItemId(), amountToSell), requestKey);
+                    }
+                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell, requestKey);
                     sold = true;
                 } catch (VaultApiClient.VaultApiException e) {
                     failureReason = String.valueOf(e.getMessage());
@@ -1845,11 +1857,25 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
+                if (sold || ordinaryRefusal) {
+                    pending.settle(requestKey);
+                } else {
+                    pending.release(requestKey);
+                }
+                boolean waiting = pending.isWaiting(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (waiting) {
+                        lossNotes.add("removed " + amountToSell + " " + subcategory
+                            + " from your inventory, but the vault did not answer — the sale is saved and will be "
+                            + "sent again automatically");
+                        finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                            finalFailureReason, onComplete);
+                        return;
+                    }
                     if (finalSold && !saved) {
                         finishRowSell(key, button, subcategory, soldQuantity + amountToSell, targetQuantity,
                             lossNotes, RemovalContext.NOT_SAVED, onComplete);
@@ -2010,6 +2036,11 @@ public class ShopTab implements VaultTab {
             @Override
             public boolean saveWorld() {
                 return WorldSave.saveAndWait(server);
+            }
+
+            @Override
+            public boolean savesWorld() {
+                return server != null;
             }
 
             @Override
@@ -2300,8 +2331,14 @@ public class ShopTab implements VaultTab {
                 boolean ordinaryRefusal = false;
                 boolean saved = remover.saveWorld();
                 String failureReason = null;
+                PendingRequests pending = PendingRequests.INSTANCE;
+                String requestKey = VaultApiClient.newRequestKey();
                 try {
-                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
+                    if (saved && remover.savesWorld()) {
+                        pending.keep(client, PendingRequests.Kind.SELL,
+                            saleOf(stack.item().nativeItemId(), stack.item().quantity()), requestKey);
+                    }
+                    client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity(), requestKey);
                     // The vault answered 200 for this one stack and no other, so
                     // the slot it came from is unambiguously the one that was
                     // paid for. Nothing to reconcile.
@@ -2328,11 +2365,23 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
+                if (sold || ordinaryRefusal) {
+                    pending.settle(requestKey);
+                } else {
+                    pending.release(requestKey);
+                }
+                boolean waiting = pending.isWaiting(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (waiting) {
+                        finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes,
+                            "the vault did not answer for " + stack.item().nativeItemId() + SALE_KEPT,
+                            onComplete);
+                        return;
+                    }
                     if (finalSold && !saved) {
                         finishInventorySell(button, soldCount + 1, skippedCount, lostCount, lossNotes,
                             RemovalContext.NOT_SAVED, onComplete);
@@ -2415,7 +2464,9 @@ public class ShopTab implements VaultTab {
         // is only null in a test that never called build(), where the
         // captured button is the only one that exists.
         Button live = currentInventorySellButton != null ? currentInventorySellButton : button;
-        if (soldCount > 0 || lostCount > 0) {
+        // A kept sale removed an item without selling or losing it yet, and it
+        // ends the run with an abort reason that says so.
+        if (soldCount > 0 || lostCount > 0 || (abortReason != null && abortReason.endsWith(SALE_KEPT))) {
             // At least one stack's removal was actually confirmed this run —
             // sold, or lost to a post-confirmation vault refusal either way the
             // physical inventory this run started with no longer matches reality.
@@ -2436,6 +2487,13 @@ public class ShopTab implements VaultTab {
             live.active = true;
         }
         onComplete.accept(new InventorySellResult(soldCount, skippedCount, lostCount, abortReason));
+    }
+
+    /** Ends the abort reason of a run that stopped on a sale kept for later. */
+    private static final String SALE_KEPT = " — that sale is saved and will be sent again automatically";
+
+    private static VaultApiClient.ImportItem saleOf(String nativeItemId, long quantity) {
+        return new VaultApiClient.ImportItem(nativeItemId, quantity, null, null, null);
     }
 
     private static void setInventorySellStatus(String message, boolean isError) {
