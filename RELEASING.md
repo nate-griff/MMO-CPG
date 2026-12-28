@@ -73,7 +73,8 @@ By default the player port is published on every interface and the vault reads n
 | `PLAYER_PUBLISH` (Docker Compose only) | `8080` | `127.0.0.1:8080` |
 | `CLIENT_IP_HEADER` | unset | `CF-Connecting-IP` (Cloudflare), or the header your proxy sets, such as `X-Real-IP` |
 
-- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, or with the proxy on another machine, use a firewall to get the same effect.
+- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, use a firewall to get the same effect.
+- **Docker's published ports bypass `ufw`.** A `ufw` rule on the Docker host does not block the player port ([Docker's notes](https://docs.docker.com/engine/network/packet-filtering-firewalls/)). If the proxy is on another machine, publish the port only on a private or VPN address the proxy reaches (for example `PLAYER_PUBLISH=10.0.0.5:8080`), and filter it with a firewall outside this host or with rules in Docker's `DOCKER-USER` chain.
 - **The header must be one your proxy sets itself.** A proxy that only passes on what the client sent gives no protection. For a list such as `X-Forwarded-For`, the vault reads the last entry, so it expects one proxy in front of it. With more than one, pick a header that holds the player's own address.
 - **A proxy in another container** reaches the vault over the Compose network, not through the published port.
 - **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.
