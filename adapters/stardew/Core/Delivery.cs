@@ -20,6 +20,8 @@ public enum OrderOutcome
     AlreadyOnItsWay,
     /// <summary>Another farm's delivery is still open.</summary>
     OnAnotherFarm,
+    /// <summary>The open checkout cannot be claimed here, usually because another game holds it.</summary>
+    HeldElsewhere,
     Refused,
     NoAnswer,
     /// <summary>The delivery could not be written to disk, so nothing was claimed.</summary>
@@ -203,6 +205,11 @@ public sealed class DeliveryMachine
             }
             if (this.store.Find(session.Id) is { } known)
             {
+                // Closed, yet the checkout is still open: an earlier claim from here was turned down.
+                if (known.Closed)
+                {
+                    return OrderOutcome.HeldElsewhere;
+                }
                 return known.FarmId == this.farmId ? OrderOutcome.AlreadyOnItsWay : OrderOutcome.OnAnotherFarm;
             }
             return await this.ClaimAsync(new DeliveryRecord(session.Id, Guid.NewGuid().ToString("N"), this.farmId, identity), cancel)
@@ -397,7 +404,7 @@ public sealed class DeliveryMachine
         if (claim.Outcome is VaultOutcome.Refused or VaultOutcome.NotFound or VaultOutcome.Conflict)
         {
             this.store.TrySave(record with { Closed = true });
-            return OrderOutcome.Refused;
+            return claim.Outcome == VaultOutcome.Conflict ? OrderOutcome.HeldElsewhere : OrderOutcome.Refused;
         }
         if (claim.Outcome != VaultOutcome.Ok)
         {
