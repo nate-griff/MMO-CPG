@@ -141,17 +141,24 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 
 **What it needs:** a server entrypoint in `adapters/minecraft-server/mod`; a client-to-server protocol for claim, import, buy and sell (#90, not designed yet); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
 
-**What it takes from 1.1:** sections 1, 3 and 4 apply unchanged, with "the game" read as the server. Three things must be settled before its protocol is: how the server authenticates (today a token belongs to one player), the request key, and what a client-only token may still do once a server is trusted.
+**What it takes from 1.1:** sections 1, 3 and 4 apply unchanged, with "the game" read as the server. Its protocol builds on three [decisions](#decisions): the server has its own credential (today a token belongs to one player), the request key comes first, and client-only adapters import and sell only on solo or friends' vaults.
 
-**Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed. Server mod code should wait for those three answers. The order in `AGENTS.md` is older and still puts 1.5 after Phase 2.
+**Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed, and server mod code follows the request key. The order in `AGENTS.md` is older and still puts 1.5 after Phase 2.
+
+## Decisions
+
+Made by the maintainer on 2026-12-28. None is built yet.
+
+| Question | Decision |
+|---|---|
+| How does a game server prove who it is? | It has its own credential, and each player approves the link once |
+| On a shared vault, may a client-only adapter still import and sell? | No. Client-only import and sell is allowed only on a solo or friends' vault, by operator setting |
+| Is the request key required before 1.5 ships? | Yes, it is built first |
 
 ## Open decisions
 
 | # | Question | Recommendation |
 |---|---|---|
 | 1 | One document, or an overview plus five (#48 to #54)? | One. Close those issues against it |
-| 2 | How does a game server prove who it is? | Its own credential, plus each player approving the link once |
-| 3 | On a shared vault, may a client-only adapter still import and sell? | No. Allow it only on a solo or trusted-friends vault, by operator setting |
-| 4 | Is the request key required before 1.5 ships? | Yes |
-| 5 | Must third-class adapters meet the whole document? | No, only the All rows |
-| 6 | File the Phase 1 gap audit (#55) publicly, now the repo is public? | Yes for ordinary gaps; report security ones privately (`SECURITY.md`) |
+| 2 | Must third-class adapters meet the whole document? | No, only the All rows |
+| 3 | File the Phase 1 gap audit (#55) publicly, now the repo is public? | Yes for ordinary gaps; report security ones privately (`SECURITY.md`) |
