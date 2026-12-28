@@ -8,9 +8,9 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.2.0`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
-Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, not in a release yet).
+Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, from `v0.2.0`; not yet tried with real accounts).
 
 ## Learn more — start with the wiki
 

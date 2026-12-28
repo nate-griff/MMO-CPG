@@ -41,7 +41,7 @@ If the secret may have leaked, change it under **Game servers** (players stay li
 ## Backups and crashes
 
 - **Restoring a world or player backup can bring back items that are in the vault by now.** After a restore, compare what players carry with their vaults.
-- The server keeps its open claims in `<world>/mmocpg/claims.json`, and the rest in each player's data file. Keep them with the world. If `claims.json` is damaged, the server offers no vault until it is repaired or removed.
+- The server keeps its open claims in `<world>/mmocpg/claims.json`, and the rest in each player's data file. Keep them with the world. A buy or sell that the vault never answered is kept in memory only, so check your balance after a server restart. If `claims.json` is damaged, the server offers no vault until it is repaired or removed.
 - After a crash, open imports and claims are settled when the player joins again. Where the server cannot tell whether an item arrived, the vault locks it, and an admin decides under **Locked items**.
 - Minecraft saves chunks and players separately. A stack taken from a chest and imported just before a crash can be back in the chest afterwards.
 
