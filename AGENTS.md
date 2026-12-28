@@ -10,7 +10,7 @@ MMO CPG is a mod-based, cross-game item interoperability layer — see the [wiki
 
 ```
 README.md              landing page, points to wiki + contributing
-LICENSE                GPL-3.0 (vault and dashboard; adapters/minecraft/ has its own LGPL-3.0 LICENSE)
+LICENSE                GPL-3.0 (vault and dashboard; each adapter has its own LGPL-3.0 LICENSE)
 CONTRIBUTING.md         contribution process (issue-first policy, PR process)
 CODE_OF_CONDUCT.md      Contributor Covenant
 AGENTS.md               this file
@@ -19,6 +19,7 @@ vault/                  vault service (Go), SQLite via sqlc+goose, go:embed's th
 dashboard/              web dashboard (React/Vite SPA)
 adapters/
   minecraft/             Minecraft adapter (Fabric mod, Java)
+  stardew/               Stardew Valley adapter (SMAPI mod, C#); only its core library so far
 docs/
   superpowers/
     specs/               per-phase/feature implementation-design docs, written before coding starts
@@ -28,7 +29,7 @@ docs/
   PULL_REQUEST_TEMPLATE.md
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
   workflows/             per-area CI (ci-vault.yml, ci-dashboard.yml, ci-minecraft.yml,
-                         each path-filtered to only run on changes to its own area) and
+                         ci-stardew.yml, each path-filtered to only run on changes to its own area) and
                          tagged-release (release.yml)
 ```
 
@@ -87,7 +88,7 @@ If you're fixing a batch of issues that were filed without all three (e.g. inher
 - Don't duplicate wiki content back into repo root docs. The root README stays a thin pointer by design (see [Decisions](../../wiki/Decisions) #8) — Vision/Architecture/Roadmap/Decisions/Games stay wiki-only. Per-phase implementation-design docs belong in `docs/superpowers/specs/` instead (see above), not the wiki and not scattered elsewhere in-repo.
 - The [Minecraft-Adapter](../../wiki/Minecraft-Adapter) page (and any later per-adapter equivalent) is a user-facing product doc — what's implemented, how to install it, known caveats — not a changelog. Don't touch it for a routine bug fix. Do propose an update (via issue, per the wiki-access note above, or directly if you have write access) when a batch of work changes what's actually true on that page: a caveat that got fixed, a requirement that changed, a feature that's now real instead of planned.
 - Don't invent conventions (commit style, test framework, folder layout) where none exist yet — flag the gap in your PR description instead, or raise it as a `type:design` issue if it's a decision worth making deliberately.
-- Contributions are licensed like the part of the project they change: GPL-3.0 for the vault and dashboard ([LICENSE](LICENSE)), LGPL-3.0 for the Minecraft adapter ([adapters/minecraft/LICENSE](adapters/minecraft/LICENSE)). See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Contributions are licensed like the part of the project they change: GPL-3.0 for the vault and dashboard ([LICENSE](LICENSE)), LGPL-3.0 for the adapters ([adapters/minecraft/LICENSE](adapters/minecraft/LICENSE), [adapters/stardew/LICENSE](adapters/stardew/LICENSE)). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Bug-fix workflow when you're driving multiple sub-agents against live test reports
 
