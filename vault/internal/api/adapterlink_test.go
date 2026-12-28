@@ -129,6 +129,7 @@ func TestLinkPollOldGetWithQueryParamShapeIsGone(t *testing.T) {
 	link, err := queries.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
 		Code:      "getshape",
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+		GameID:    "minecraft",
 	})
 	if err != nil {
 		t.Fatalf("CreateDeviceLink: %v", err)
@@ -152,6 +153,7 @@ func TestLinkPollReturnsGoneForExpiredUnconfirmedCode(t *testing.T) {
 	link, err := queries.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
 		Code:      "expired1",
 		ExpiresAt: time.Now().UTC().Add(-1 * time.Minute),
+		GameID:    "minecraft",
 	})
 	if err != nil {
 		t.Fatalf("CreateDeviceLink: %v", err)

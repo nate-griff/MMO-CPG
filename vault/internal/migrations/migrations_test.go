@@ -41,7 +41,7 @@ var rc2FixtureMigrations embed.FS
 
 // latestVersion is the newest migration's number: what Run() must leave any
 // database at.
-const latestVersion = 9
+const latestVersion = 10
 
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()

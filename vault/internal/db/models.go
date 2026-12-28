@@ -16,6 +16,7 @@ type AdapterToken struct {
 	CreatedAt  time.Time    `json:"created_at"`
 	LastUsedAt sql.NullTime `json:"last_used_at"`
 	RevokedAt  sql.NullTime `json:"revoked_at"`
+	GameID     string       `json:"game_id"`
 }
 
 type CanonicalItem struct {
@@ -55,6 +56,7 @@ type DeviceLink struct {
 	Status    string         `json:"status"`
 	CreatedAt time.Time      `json:"created_at"`
 	ExpiresAt time.Time      `json:"expires_at"`
+	GameID    string         `json:"game_id"`
 }
 
 type EconomyConfig struct {
