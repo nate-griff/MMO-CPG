@@ -148,7 +148,8 @@ func TestShopSaveRefusesACrossGameLoop(t *testing.T) {
 		return rec
 	}
 
-	if rec := put("minecraft", 2, 6); rec.Code != http.StatusOK {
+	// Stardew's seeded Potato sells for 16, so Minecraft has to charge more.
+	if rec := put("minecraft", 2, 32); rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
 	cases := []struct {
@@ -157,9 +158,9 @@ func TestShopSaveRefusesACrossGameLoop(t *testing.T) {
 		buyPrice  int
 		want      int
 	}{
-		{"sells for what the other game charges", 6, 9, http.StatusBadRequest},
+		{"sells for what the other game charges", 32, 40, http.StatusBadRequest},
 		{"charges what the other game pays", 1, 2, http.StatusBadRequest},
-		{"inside the other game's prices", 5, 7, http.StatusOK},
+		{"inside the other game's prices", 31, 33, http.StatusOK},
 	}
 	for _, tc := range cases {
 		rec := put("stardew", tc.sellPrice, tc.buyPrice)
