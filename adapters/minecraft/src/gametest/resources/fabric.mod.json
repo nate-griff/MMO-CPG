@@ -1,0 +1,12 @@
+{
+	"schemaVersion": 1,
+	"id": "mmocpg-test",
+	"version": "1.0.0",
+	"name": "MMO CPG server tests",
+	"environment": "*",
+	"entrypoints": {
+		"fabric-gametest": [
+			"dev.nategriff.mmocpg.servertest.PlayerDataGameTest"
+		]
+	}
+}
