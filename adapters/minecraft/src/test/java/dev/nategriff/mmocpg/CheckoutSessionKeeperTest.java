@@ -115,6 +115,13 @@ class CheckoutSessionKeeperTest {
         return hits;
     }
 
+    /** Nothing was given, plus the claim id: the vault refuses it if another window has claimed the session. */
+    private static void assertEmptyReconcile(String body) {
+        assertTrue(body.contains("\"items\":[]"), body);
+        assertTrue(body.contains(
+            "\"claimId\":\"" + PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID) + "\""), body);
+    }
+
     // --- heartbeat ------------------------------------------------------------
 
     /**
@@ -287,7 +294,7 @@ class CheckoutSessionKeeperTest {
         linkedKeeper(configDir, baseUrl()).onDisconnect();
 
         assertEquals(1, reconciles.get(), "an unclaimed session must be reconciled on the way out");
-        assertEquals("{\"items\":[]}", reconcileBody.get());
+        assertEmptyReconcile(reconcileBody.get());
     }
 
     /**
@@ -357,7 +364,7 @@ class CheckoutSessionKeeperTest {
         linkedKeeper(configDir, baseUrl()).onDisconnect();
 
         assertEquals(1, reconciles.get(), "once the in-flight marker clears, disconnect must reconcile as before");
-        assertEquals("{\"items\":[]}", reconcileBody.get());
+        assertEmptyReconcile(reconcileBody.get());
     }
 
     /**
@@ -409,7 +416,7 @@ class CheckoutSessionKeeperTest {
             assertTrue(body.contains("\"itemId\":\"item-confirmed-1\""),
                 "the recorded, already-confirmed item id must be resent, not dropped: " + body);
             assertTrue(body.contains("\"quantity\":0"), "the recorded quantity must be resent as-is: " + body);
-            assertTrue(!body.equals("{\"items\":[]}"),
+            assertTrue(!body.contains("\"items\":[]"),
                 "must not degrade into the same empty-list body the unguarded path would have sent: " + body);
             assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),
                 "a successful resend must clear the failure record -- it is now stale, the session is Reconciled");

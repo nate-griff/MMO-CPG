@@ -462,7 +462,7 @@ public class CheckoutSessionKeeper {
                 // control falls into the catch blocks below and the record is
                 // deliberately left in place — the abandon sweeper remains the
                 // fallback, same as any other disconnect-time reconcile failure.
-                client.reconcile(sessionId, failedCloseStates);
+                client.reconcile(sessionId, failedCloseStates, PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
                 PendingReconcileTracker.INSTANCE.clear(sessionId);
                 return;
             }
@@ -493,7 +493,9 @@ public class CheckoutSessionKeeper {
                     "skipping disconnect reconcile for session {} -- a claim is still in flight for it", sessionId);
                 return;
             }
-            client.reconcile(sessionId, List.of());
+            // The claim id makes the vault refuse this if another game window
+            // has claimed the session and is giving its items out.
+            client.reconcile(sessionId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
         } catch (VaultApiClient.VaultApiException e) {
             if (e.statusCode != HTTP_NOT_FOUND) {
                 MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);
