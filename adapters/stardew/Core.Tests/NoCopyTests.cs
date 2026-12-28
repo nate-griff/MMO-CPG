@@ -121,10 +121,10 @@ public class NoCopyTests
                             : _ => Fault.None;
                         break;
                     default:
-                        // A purchase on the dashboard, out of the coins already earned.
+                        // A purchase in the shop, out of the coins already earned.
                         log.Add("buy");
                         var had = vault.Held(Parsnip);
-                        await vault.Buy("Parsnip", 1, Guid.NewGuid().ToString("N"));
+                        await game.Adapter.Buy("Parsnip", 1);
                         created += vault.Held(Parsnip) - had;
                         break;
                 }
