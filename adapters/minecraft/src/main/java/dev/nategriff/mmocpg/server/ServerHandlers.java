@@ -17,8 +17,10 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,6 +67,7 @@ final class ServerHandlers {
     private final MinecraftServer server;
     private final ServerConfig config;
     private final PendingSender sender;
+    private final ClaimFlow claimFlow;
     private final LinkFlow linkFlow;
     private final RequestGate gate = new RequestGate();
     private final ExecutorService vaultPool = Executors.newFixedThreadPool(VAULT_THREADS, daemon("mmocpg-vault"));
@@ -79,10 +82,11 @@ final class ServerHandlers {
     private final Map<UUID, Payloads.LinkCode> linkCodes = new ConcurrentHashMap<>();
     private static final Payloads.LinkCode ASKING = new Payloads.LinkCode("", "", 0);
 
-    ServerHandlers(MinecraftServer server, ServerConfig config) {
+    ServerHandlers(MinecraftServer server, ServerConfig config, ClaimFile claims) {
         this.server = server;
         this.config = config;
         this.sender = new PendingSender(config.vaultUrl(), this::clientFor);
+        this.claimFlow = new ClaimFlow(config.vaultUrl(), this::clientFor, claims, System::currentTimeMillis);
         this.linkFlow = new LinkFlow(clientFor(null), config.dashboardUrl());
     }
 
@@ -242,6 +246,9 @@ final class ServerHandlers {
             case SELL_DIRECT -> reply(new SellDirectFlow(client, linked.playerId()).run(port, args.stacks()));
             case BUY -> reply(new TradeFlow(client).buy(args.subcategory(), quantity(args)));
             case SELL -> reply(new TradeFlow(client).sell(args.subcategory(), quantity(args)));
+            case CLAIM -> isSessionId(args.sessionId())
+                ? reply(claimFlow.run(port, linked.playerId(), args.sessionId()))
+                : Reply.refused("That request makes no sense to this server.");
             case CHECKOUT_START -> startCheckout(client, args);
             case RETRY -> reply(retry(port));
             default -> read(port.subject(), client, request.op(), args);
@@ -338,7 +345,9 @@ final class ServerHandlers {
     // ---- Settling what is still open ----
 
     private List<String> settleOpen(InventoryPort port) throws InterruptedException {
-        return sender.resend(port);
+        List<String> lines = new ArrayList<>(claimFlow.recover(port));
+        lines.addAll(sender.resend(port));
+        return lines;
     }
 
     private void settle(ServerPlayer player) throws InterruptedException {
@@ -354,9 +363,22 @@ final class ServerHandlers {
     }
 
     private void settleAll() throws InterruptedException {
+        claimFlow.heartbeat();
+        Set<UUID> claiming = claimFlow.subjects();
         for (ServerPlayer player : onServerThread(() -> server.getPlayerList().getPlayers().stream()
-                .filter(online -> !PlayerData.journal(online).isEmpty()).toList())) {
+                .filter(online -> claiming.contains(online.getUUID()) || !PlayerData.journal(online).isEmpty())
+                .toList())) {
             settle(player);
+            claiming.remove(player.getUUID());
+        }
+        for (UUID offline : claiming) {
+            if (gate.tryBeginBackground(offline)) {
+                try {
+                    claimFlow.recoverOffline(offline);
+                } finally {
+                    gate.end(offline, true);
+                }
+            }
         }
     }
 

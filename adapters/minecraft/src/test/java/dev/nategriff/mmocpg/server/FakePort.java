@@ -19,6 +19,9 @@ final class FakePort implements InventoryPort {
     boolean present = true;
     boolean canAct = true;
     boolean saves = true;
+    /** How many more items fit. */
+    long room = 1000;
+    int gives;
     /** Runs inside the next save, before it reports. */
     Runnable duringSave = () -> { };
 
@@ -74,6 +77,15 @@ final class FakePort implements InventoryPort {
     public void restore(StackView taken) {
         events.add("restore");
         slots.put(taken.slot(), taken);
+    }
+
+    @Override
+    public long give(VaultApiClient.SessionItem item) {
+        events.add("give");
+        gives++;
+        long left = Math.max(0, item.item().quantity() - room);
+        room -= item.item().quantity() - left;
+        return left;
     }
 
     @Override

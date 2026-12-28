@@ -1,5 +1,7 @@
 package dev.nategriff.mmocpg.server;
 
+import dev.nategriff.mmocpg.VaultApiClient;
+
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,6 +33,13 @@ public interface InventoryPort {
 
     /** Puts back what {@link #remove} took from this slot in the same tick. */
     void restore(StackView taken);
+
+    /**
+     * Gives as much of a session item as fits, and drops nothing on the ground.
+     * Returns the quantity not given: all of it for an item or an enchantment
+     * this game does not have.
+     */
+    long give(VaultApiClient.SessionItem item);
 
     /** Saves the player's file and reads it back. True if the file then holds the key. */
     boolean save(String key);

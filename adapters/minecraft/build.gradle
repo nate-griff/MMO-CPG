@@ -30,16 +30,14 @@ loom {
 	}
 }
 
-// Server game tests (src/gametest): `./gradlew runGameTest`.
-// Accepting the Minecraft EULA (https://aka.ms/MinecraftEULA) is left to whoever runs
-// them: only the CI workflow sets this variable, for its throwaway server.
+// Server game tests (src/gametest), which `./gradlew build` runs. The game test server
+// starts without the Minecraft EULA, so nothing here accepts it.
 fabricApi {
 	configureTests {
 		createSourceSet = true
 		modId = "mmocpg-test"
 		enableGameTests = true
 		enableClientGameTests = false
-		eula = providers.environmentVariable("MMOCPG_ACCEPT_MINECRAFT_EULA").getOrElse("false") == "true"
 	}
 }
 

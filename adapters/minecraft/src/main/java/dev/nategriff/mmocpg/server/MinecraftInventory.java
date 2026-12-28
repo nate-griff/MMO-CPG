@@ -1,10 +1,14 @@
 package dev.nategriff.mmocpg.server;
 
 import dev.nategriff.mmocpg.StackRules;
+import dev.nategriff.mmocpg.VaultApiClient;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.level.GameType;
 
 import java.util.ArrayList;
@@ -107,6 +111,15 @@ public class MinecraftInventory implements InventoryPort {
             player.getInventory().setItem(taken.slot(), stack);
             player.getInventory().setChanged();
         }
+    }
+
+    @Override
+    public long give(VaultApiClient.SessionItem item) {
+        Registry<Enchantment> enchantments = player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        long quantity = item.item().quantity();
+        return GivePlanner.build(item, enchantments)
+            .map(one -> GivePlanner.insert(player.getInventory(), one, quantity))
+            .orElse(quantity);
     }
 
     @Override

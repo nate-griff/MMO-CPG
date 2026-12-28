@@ -1,9 +1,7 @@
-package dev.nategriff.mmocpg.servertest;
+package dev.nategriff.mmocpg.server;
 
 import com.mojang.authlib.GameProfile;
 import dev.nategriff.mmocpg.StackRules;
-import dev.nategriff.mmocpg.server.PendingEntry;
-import dev.nategriff.mmocpg.server.PlayerData;
 import net.fabricmc.fabric.api.entity.FakePlayer;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -21,12 +19,12 @@ import java.util.UUID;
 
 /** The entry and the inventory change it describes are saved by one write. */
 public class PlayerDataGameTest {
-    static ServerPlayer newPlayer(GameTestHelper helper) {
+    private static ServerPlayer newPlayer(GameTestHelper helper) {
         UUID id = UUID.randomUUID();
         return FakePlayer.get(helper.getLevel(), new GameProfile(id, "t" + id.toString().substring(0, 8)));
     }
 
-    static String savedFile(ServerPlayer player) throws IOException {
+    private static String savedFile(ServerPlayer player) throws IOException {
         CompoundTag saved = NbtIo.readCompressed(player.level().getServer()
             .getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(player.getUUID() + ".dat"),
             NbtAccounter.unlimitedHeap());
@@ -62,13 +60,14 @@ public class PlayerDataGameTest {
 
     @GameTest
     public void entrySurvivesDeath(GameTestHelper helper) {
-        ServerPlayer dead = newPlayer(helper);
+        ServerPlayer dead = helper.makeMockServerPlayerInLevel();
         PendingEntry entry = entry(UUID.randomUUID().toString(), new ItemStack(Items.COAL, 7));
         PlayerData.setJournal(dead, List.of(entry));
 
-        ServerPlayer respawned = newPlayer(helper);
-        respawned.restoreFrom(dead, false);
+        ServerPlayer respawned = TestPlayers.respawn(dead);
+        helper.assertTrue(respawned != dead, "the same player came back");
         helper.assertValueEqual(PlayerData.journal(respawned), List.of(entry), "entries");
+        TestPlayers.leave(respawned);
         helper.succeed();
     }
 

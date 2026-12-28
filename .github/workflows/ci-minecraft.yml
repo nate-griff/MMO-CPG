@@ -29,12 +29,6 @@ jobs:
           cache: gradle
       - run: ./gradlew build
         working-directory: adapters/minecraft
-      - name: Server game tests
-        working-directory: adapters/minecraft
-        env:
-          # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server.
-          MMOCPG_ACCEPT_MINECRAFT_EULA: "true"
-        run: ./gradlew runGameTest
       - name: Check that both halves are in the jars
         working-directory: adapters/minecraft
         run: |

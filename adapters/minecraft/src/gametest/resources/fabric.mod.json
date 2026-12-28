@@ -6,7 +6,9 @@
 	"environment": "*",
 	"entrypoints": {
 		"fabric-gametest": [
-			"dev.nategriff.mmocpg.servertest.PlayerDataGameTest"
+			"dev.nategriff.mmocpg.server.PlayerDataGameTest",
+			"dev.nategriff.mmocpg.server.ImportGameTest",
+			"dev.nategriff.mmocpg.server.GiveGameTest"
 		]
 	}
 }
