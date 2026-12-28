@@ -1385,6 +1385,57 @@ class ShopTabTest {
         assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) with a name"), tab.inventorySellStatus());
     }
 
+    private static InventoryScanner.ScannedStack enchantedStack(int slotIndex, String nativeItemId) {
+        return new InventoryScanner.ScannedStack(slotIndex, new VaultApiClient.ImportItem(
+            nativeItemId, 1, null, null, List.of(new VaultApiClient.EnchantmentReport("sharpness", 5))));
+    }
+
+    @Test
+    void sellInventoryKeepsEnchantedStacks() {
+        sellDirectServerPricingOnly(SWORD_ITEM);
+        tab.layoutForTests(List.of(mappedListing("Sword", SWORD_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
+
+        tab.sellListedFromInventory(client, List.of(
+            enchantedStack(0, SWORD_ITEM), stack(1, SWORD_ITEM, 1), enchantedStack(2, SWORD_ITEM)
+        ), removed, inventorySellButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1), removed.attemptedSlots);
+        assertEquals(1, result.get().soldCount());
+        assertTrue(tab.inventorySellStatus().contains("Kept 2 enchanted stack(s)"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellingARowFromInventoryKeepsEnchantedStacks() {
+        sellDirectServerPricingOnly(SWORD_ITEM);
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
+
+        tab.sellPlainStacksFromInventory(client, "Sword", 16,
+            List.of(enchantedStack(0, SWORD_ITEM), stack(1, SWORD_ITEM, 1)), adjusted, tradeButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1), adjusted.confirmedSlots);
+        assertEquals(1, result.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("Kept 1 enchanted stack(s)"), tab.statusMessage());
+    }
+
+    @Test
+    void sellingARowWithOnlyEnchantedStacksSellsNothing() {
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        Button button = tradeButton();
+
+        tab.sellPlainStacksFromInventory(client, "Sword", 1,
+            List.of(enchantedStack(0, SWORD_ITEM)), adjusted, button, r -> { });
+
+        assertEquals(List.of(), adjusted.confirmedSlots);
+        assertEquals(0, background.pendingCount());
+        assertTrue(button.active);
+        assertTrue(tab.statusMessage().contains("Kept 1 enchanted stack(s)"), tab.statusMessage());
+    }
+
     @Test
     void sellInventorySkipsListingsThatPayNothing() {
         tab.layoutForTests(List.of(new VaultApiClient.ShopListing("Material", COAL, 0, 7, COAL_ITEM)), 1);
