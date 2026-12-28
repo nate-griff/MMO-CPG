@@ -1361,6 +1361,129 @@ class CheckoutTabTest {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Issue #119: the vault must hear that a claim is starting before the
+    // first give, or an interrupted claim in a session's first minute is
+    // returned to Stored while the player holds the items.
+    // ------------------------------------------------------------------
+
+    private static final String HEARTBEAT_PATH = SESSIONS_PATH + "/" + SESSION_ID + "/heartbeat";
+
+    /** Drains the heartbeat call and then its render-thread continuation. */
+    private void drainHeartbeat() {
+        background.runNext();
+        renderThread.runNext();
+    }
+
+    private void heartbeatServer(int status, List<String> requests) {
+        server.createContext(HEARTBEAT_PATH, exchange -> {
+            requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            respond(exchange, status, status == 200 ? "" : "boom");
+        });
+    }
+
+    @Test
+    void noGiveIsSentUntilTheVaultHasAcceptedAHeartbeat() {
+        primeActiveSessionDetail();
+        List<String> heartbeats = new CopyOnWriteArrayList<>();
+        heartbeatServer(200, heartbeats);
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
+
+        assertEquals(0, holding.callCount, "nothing may be given before the heartbeat has been sent");
+        assertTrue(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        drainHeartbeat();
+
+        assertEquals(1, heartbeats.size());
+        assertEquals(1, holding.callCount, "the gives follow an accepted heartbeat");
+        holding.release(confirmAll(holding.lastDispatches));
+        assertEquals(1, reconcileRequests.size());
+    }
+
+    @Test
+    void aFailedHeartbeatGivesNothingAndReleasesTheClaim() {
+        primeActiveSessionDetail();
+        heartbeatServer(500, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
+        drainHeartbeat();
+
+        assertEquals(0, holding.callCount);
+        assertEquals(0, reconcileRequests.size(), "the session stays open so the player can try again");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertTrue(button.active);
+        assertTrue(tab.statusMessage().contains("nothing was given"), tab.statusMessage());
+    }
+
+    /**
+     * A refused connection throws with a null message, unlike an HTTP error. It
+     * must still count as a failed heartbeat.
+     */
+    @Test
+    void anUnreachableVaultAtHeartbeatGivesNothing() throws IOException {
+        primeActiveSessionDetail();
+        int deadPort;
+        try (ServerSocket probe = new ServerSocket(0)) {
+            deadPort = probe.getLocalPort();
+        }
+        VaultApiClient unreachable = new VaultApiClient("http://localhost:" + deadPort, "test-token");
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, unreachable,
+            tab.heartbeatFirst(unreachable, SESSION_ID, button, () -> true, holding), button);
+        drainHeartbeat();
+
+        assertEquals(0, holding.callCount);
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertTrue(button.active);
+    }
+
+    @Test
+    void aHeartbeatForAClosedSessionLocksTheClaimButton() {
+        primeActiveSessionDetail();
+        heartbeatServer(404, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
+        drainHeartbeat();
+
+        assertEquals(0, holding.callCount);
+        assertFalse(button.active);
+        assertTrue(tab.statusMessage().contains("already closed"), tab.statusMessage());
+    }
+
+    @Test
+    void leavingTheWorldDuringTheHeartbeatGivesNothingAndReturnsTheItems() {
+        primeActiveSessionDetail();
+        heartbeatServer(200, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.heartbeatFirst(client, SESSION_ID, button, () -> false, holding), button);
+        drainHeartbeat();
+        background.runNext(); // the release of the unclaimed session
+
+        assertEquals(0, holding.callCount);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-1"), "nothing was given, so nothing is Consumed");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+    }
+
     /** The normal case: every claimed item confirms, and reconcile reports every one of them Consumed. */
     @Test
     void aNormalClaimConfirmsEveryItemAndReconcilesReportingAllConsumed() {

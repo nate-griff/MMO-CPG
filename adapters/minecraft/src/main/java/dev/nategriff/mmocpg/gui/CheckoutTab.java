@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ItemDisplay;
+import dev.nategriff.mmocpg.MmoCpgMod;
 import dev.nategriff.mmocpg.PendingReconcileTracker;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
@@ -34,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -1790,8 +1792,12 @@ public class CheckoutTab implements VaultTab {
         // command in this batch.
         Registry<Enchantment> enchantmentRegistry = player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
 
+        String sessionId = sessionDetail != null ? sessionDetail.id() : null;
         dispatchClaim(items, enchantmentRegistry, screen.linkManager().useNamespacedCommands(),
-            screen.client(), productionClaimDispatcher(player), button);
+            screen.client(),
+            heartbeatFirst(screen.client(), sessionId, button, () -> Minecraft.getInstance().player == player,
+                productionClaimDispatcher(player)),
+            button);
     }
 
     /**
@@ -2028,6 +2034,100 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
+     * Issue #119: tells the vault a claim is starting before the first
+     * {@code give} is sent. The vault treats a session that never heartbeated as
+     * one that never handed anything to a game, and returns its items to Stored
+     * after an hour. {@code CheckoutSessionKeeper}'s first tick is 60s away, so
+     * without this a claim interrupted before then could duplicate its items.
+     * After this heartbeat, a crash leaves the session Abandoned and its items
+     * Locked instead.
+     *
+     * <p>If the heartbeat fails, nothing is sent and the claim is released. It
+     * also fails (404) for a session that is no longer Active, so a stale claim
+     * view cannot give items for a closed session.
+     *
+     * <p>Runs as a wrapper around the real dispatcher, so it is covered by the
+     * in-flight guard {@link #dispatchClaim} has already set.
+     */
+    ClaimDispatcher heartbeatFirst(
+        VaultApiClient client,
+        String sessionId,
+        Button button,
+        BooleanSupplier playerStillHere,
+        ClaimDispatcher delegate
+    ) {
+        return (dispatches, onConfirmedDeltas) -> {
+            statusMessage = "Contacting the vault...";
+            fetchExecutor.execute(() -> {
+                // Success is its own flag, never inferred from a message: a
+                // refused connection throws with a null message, and treating
+                // that as success would send the gives with no heartbeat.
+                boolean accepted = false;
+                boolean closed = false;
+                String failure = null;
+                try {
+                    client.heartbeat(sessionId, List.of());
+                    accepted = true;
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    failure = "interrupted";
+                } catch (VaultApiClient.VaultApiException e) {
+                    closed = e.statusCode == 404;
+                    failure = e.getMessage();
+                } catch (Exception e) {
+                    failure = e.toString();
+                }
+
+                boolean finalAccepted = accepted;
+                boolean finalClosed = closed;
+                String finalFailure = failure;
+                renderThreadExecutor.execute(() -> {
+                    boolean stillHere = playerStillHere.getAsBoolean();
+                    if (!finalAccepted) {
+                        abortClaim(sessionId, button, finalClosed,
+                            finalClosed
+                                ? "This checkout session has already closed, so nothing was given."
+                                : "Could not reach the vault, so nothing was given: " + finalFailure);
+                    } else if (!stillHere) {
+                        abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
+                    }
+                    if (!finalAccepted || !stillHere) {
+                        // Nothing was given. If the player is gone, the
+                        // disconnect hook skipped this session because the claim
+                        // was marked in flight, so return its items now. A
+                        // heartbeat that timed out may still have been recorded,
+                        // and the sweeper would otherwise Lock them.
+                        if (!stillHere && !finalClosed) {
+                            fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
+                        }
+                        return;
+                    }
+                    delegate.dispatchAndConfirm(dispatches, onConfirmedDeltas);
+                });
+            });
+        };
+    }
+
+    /** Releases the in-flight guards of a claim that sent no {@code give}. */
+    private void abortClaim(String sessionId, Button button, boolean sessionClosed, String message) {
+        claimRunInFlight = false;
+        PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
+        button.active = !sessionClosed;
+        button.setMessage(Component.literal(sessionClosed ? "Session closed" : "Claim"));
+        statusMessage = message;
+    }
+
+    private static void releaseUnclaimedSession(VaultApiClient client, String sessionId) {
+        try {
+            client.reconcile(sessionId, List.of());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            MmoCpgMod.LOGGER.warn("could not return the unclaimed checkout session {}", sessionId, e);
+        }
+    }
+
+    /**
      * The one production {@link ClaimDispatcher}: sends every dispatch's
      * command through the live {@code player}, saves the world, and schedules
      * {@link #confirmClaim}. Built fresh per {@link #claim} call (closes over
@@ -2070,7 +2170,8 @@ public class CheckoutTab implements VaultTab {
      * confirmed dispatches only, closes the session, updates {@link
      * PendingReconcileTracker}, and — last, unconditionally — clears both
      * {@link #claimRunInFlight} and {@link
-     * PendingReconcileTracker#clearClaimInFlight}. This is the only place
+     * PendingReconcileTracker#clearClaimInFlight}. Apart from {@link
+     * #abortClaim}, for a claim that sent no give, this is the only place
      * that clears either: whatever happened above, the whole operation this
      * run represents (every give sent, the confirmation settled, {@link
      * #closeSession} attempted) has genuinely finished by the time this

@@ -32,6 +32,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -84,6 +87,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ImportTabTest {
     private static final String IMPORT_PATH = "/api/players/me/items/import";
+    private static final String PREVIEW_PATH = IMPORT_PATH + "/preview";
     private static final String COAL = "minecraft:coal";
     private static final String SWORD = "minecraft:diamond_sword";
     private static final String DIRT = "minecraft:dirt";
@@ -215,6 +219,7 @@ class ImportTabTest {
      * {@link HttpServer}'s dispatch thread and read from the test thread.
      */
     private final List<String> importRequests = new CopyOnWriteArrayList<>();
+    private final List<String> previewRequests = new CopyOnWriteArrayList<>();
 
     /**
      * Stands in for {@code POST /api/players/me/items/import}, answering each
@@ -224,6 +229,36 @@ class ImportTabTest {
      * actually get wrong.
      */
     private void importServer(Function<String, Integer> statusFor) {
+        previewServer(itemId -> true);
+        importOnlyServer(statusFor);
+    }
+
+    /**
+     * Stands in for {@code POST /api/players/me/items/import/preview} (issue
+     * #118), answering one verdict per item in request order.
+     */
+    private void previewServer(Predicate<String> accepts) {
+        server.createContext(PREVIEW_PATH, exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            previewRequests.add(body);
+            Matcher ids = Pattern.compile("\"nativeItemId\":\"([^\"]+)\"").matcher(body);
+            List<String> results = new ArrayList<>();
+            while (ids.find()) {
+                String itemId = ids.group(1);
+                boolean accepted = accepts.test(itemId);
+                results.add("{\"index\":" + results.size() + ",\"nativeItemId\":\"" + itemId
+                    + "\",\"accepted\":" + accepted
+                    + (accepted ? "" : ",\"reason\":\"unsupported item\"") + "}");
+            }
+            byte[] bytes = ("{\"results\":[" + String.join(",", results) + "]}").getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+    }
+
+    private void importOnlyServer(Function<String, Integer> statusFor) {
         server.createContext(IMPORT_PATH, exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             importRequests.add(body);
@@ -248,7 +283,8 @@ class ImportTabTest {
     /** Imports anything whose native item id is listed, rejects the rest in-band. */
     private void importServerAccepting(String... acceptedItemIds) {
         List<String> accepted = List.of(acceptedItemIds);
-        importServer(body -> accepted.stream().anyMatch(body::contains) ? 200 : 422);
+        previewServer(accepted::contains);
+        importOnlyServer(body -> accepted.stream().anyMatch(body::contains) ? 200 : 422);
     }
 
     /**
@@ -517,7 +553,7 @@ class ImportTabTest {
      */
     @Test
     void anUnconfirmedStackIsSkippedAndTheRunStillImportsTheRest() {
-        importServerAccepting(COAL);
+        importServer(body -> 200);
         FakeConfirmingRemover removed = new FakeConfirmingRemover(Set.of(0));
         tab.layout(List.of(stack(0, SWORD, 1), stack(1, COAL, 5), stack(2, COAL, 5)), 10);
 
@@ -560,33 +596,62 @@ class ImportTabTest {
     }
 
     /**
-     * The residual risk issues #76/#78 accept rather than hide: once a
-     * removal <em>is</em> confirmed, the item is genuinely gone before the
-     * vault is asked about it, so an in-band vault rejection after that point
-     * is a real loss, not a safe no-op — and must say so plainly. But an
-     * in-band rejection ("not in catalog") is the vault's ordinary per-item
-     * verdict, not a sign anything is broken — a real inventory routinely
-     * holds items the vault does not track — so unlike a genuine vault
-     * failure, this must not abort the rest of the run: doing so would make
-     * importing a mixed selection next to useless, destroying the first
-     * uncatalogued item found and refusing to even attempt the rest.
+     * Issue #118: a stack the preview refuses is never removed, and the rest of
+     * the selection still imports.
      */
     @Test
-    void aVaultRejectionAfterAConfirmedRemovalIsReportedAsALossButTheRunContinues() {
-        importServerAccepting(DIRT); // COAL always rejected in-band; DIRT accepted
+    void aStackThePreviewRefusesStaysInTheInventory() {
+        importServerAccepting(DIRT);
         FakeConfirmingRemover removed = new FakeConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
 
         ImportTab.ImportRunResult result = importSelected(client, removed);
 
-        assertEquals(List.of(0, 1), removed.confirmedSlots,
-            "both removals were confirmed — the first stack's loss must not stop the second from being attempted");
-        assertEquals(2, importRequests.size(), "the run must continue past an ordinary in-band rejection");
-        assertEquals(1, result.importedCount(), "the second (accepted) stack must still import");
+        assertEquals(1, previewRequests.size(), "one preview for the whole selection");
+        assertEquals(List.of(1), removed.attemptedSlots, "a refused stack must never be removed");
+        assertEquals(1, importRequests.size());
+        assertEquals(1, result.importedCount());
         assertEquals(1, result.rejectedCount());
-        assertNull(result.abortReason(), "an ordinary in-band rejection must not abort the run");
+        assertNull(result.abortReason());
+        assertTrue(tab.statusMessage().contains("kept in your inventory"), tab.statusMessage());
+    }
+
+    /** A vault without the preview route (or that fails it) must cost the player nothing. */
+    @Test
+    void aVaultWithoutThePreviewRouteRemovesNothing() {
+        server.createContext(IMPORT_PATH, exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertNotEquals(null, result.abortReason());
+        assertTrue(result.abortReason().contains("nothing was removed"), result.abortReason());
+    }
+
+    /**
+     * The preview is not a reservation. If the real import refuses a stack the
+     * preview accepted, that stack is already gone, so the run stops rather
+     * than trust the rest of the preview.
+     */
+    @Test
+    void aVaultRejectionAfterAConfirmedRemovalIsReportedAsALossAndStopsTheRun() {
+        importServer(body -> body.contains(COAL) ? 422 : 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(0), removed.attemptedSlots, "nothing after the loss may be removed");
+        assertEquals(1, importRequests.size());
+        assertEquals(0, result.importedCount());
+        assertEquals(1, result.rejectedCount());
+        assertNotEquals(null, result.abortReason());
         assertTrue(tab.statusMessage().contains("may be lost"), tab.statusMessage());
-        assertFalse(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
 
     /**
@@ -611,28 +676,18 @@ class ImportTabTest {
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
     }
 
-    /**
-     * The residual-risk case again, this time via a transport failure rather
-     * than an in-band rejection: the removal is confirmed (the fake remover
-     * has no way to know the vault is unreachable) before the HTTP call ever
-     * runs, so by the time it throws the stack is already gone — a loss, not
-     * a survivor, matching {@code aServerErrorAbortsTheRestOfTheRun}'s
-     * post-confirmation-failure case above.
-     */
+    /** An unreachable vault is found by the preview, before anything is removed. */
     @Test
-    void anUnreachableVaultStopsAfterTheFirstConfirmedRemovalIsLost() throws IOException {
+    void anUnreachableVaultRemovesNothing() throws IOException {
         FakeConfirmingRemover removed = new FakeConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 5), stack(1, COAL, 5)), 10);
 
         ImportTab.ImportRunResult result = importSelected(unreachableClient(), removed);
 
-        assertEquals(List.of(0), removed.confirmedSlots,
-            "the first stack's removal was confirmed before the unreachable vault call failed");
-        assertEquals(List.of(0), removed.attemptedSlots,
-            "the run must stop rather than attempt slot 1's removal too");
+        assertEquals(List.of(), removed.attemptedSlots);
         assertEquals(0, result.importedCount());
         assertNotEquals(null, result.abortReason());
-        assertTrue(result.abortReason().contains("may be lost"), result.abortReason());
+        assertTrue(result.abortReason().contains("nothing was removed"), result.abortReason());
     }
 
     /**
@@ -767,6 +822,7 @@ class ImportTabTest {
         // ~250ms-1.75s window a background read-back retry occupies, not a
         // FakeConfirmingRemover's inline round trip.
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
         assertEquals(List.of(0), remover.attemptedSlots, "the first run's removal must have been attempted");
 
         // Simulate the rebuild VaultScreen.switchTo triggers when the player
@@ -814,6 +870,7 @@ class ImportTabTest {
         tab.layout(List.of(stack(0, COAL, 5)), 10);
 
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
         // Rebuild mid-run -- this run's generation is now stale.
         tab.layout(List.of(stack(0, COAL, 5)), 10);
         // Refused while the pending (stale) run is still outstanding.
@@ -880,6 +937,7 @@ class ImportTabTest {
         // The first (original) instance's run: genuinely pending, not a
         // synchronous round trip.
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
         assertEquals(List.of(0), remover.attemptedSlots, "the first instance's removal must have been attempted");
         assertFalse(firstButton.active, "the button must be disabled the instant dispatch starts");
 
@@ -929,11 +987,13 @@ class ImportTabTest {
      */
     @Test
     void theLiveInstancesButtonIsReEnabledOnceAnEarlierStaleRunFinishesConfirmingNothing() {
+        importServer(body -> 200);
         HoldingConfirmingRemover remover = new HoldingConfirmingRemover();
         tab.layout(List.of(stack(0, COAL, 5)), 10);
         tab.useSendButtonForTests(sendButton());
 
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
 
         ImportTab reopened = new ImportTab(
             InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
@@ -974,6 +1034,7 @@ class ImportTabTest {
         tab.useSendButtonForTests(sendButton());
 
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
 
         ImportTab reopened = new ImportTab(
             InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
@@ -1018,6 +1079,7 @@ class ImportTabTest {
         tab.useSendButtonForTests(sendButton());
 
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
 
         ImportTab reopened = new ImportTab(
             InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
@@ -1051,6 +1113,7 @@ class ImportTabTest {
         tab.useSendButtonForTests(sendButton());
 
         tab.importSelected(client, remover);
+        drainImport(); // the preview, which precedes any removal
 
         ImportTab reopened = new ImportTab(
             InventoryScanner.PRODUCTION_DELAY_SCHEDULER, new ManualExecutor(), new ManualExecutor());
@@ -1152,6 +1215,7 @@ class ImportTabTest {
     void theMintCallDoesNotBlockTheCallerWhileTheHttpRequestIsOutstanding() throws Exception {
         CountDownLatch mintStarted = new CountDownLatch(1);
         CountDownLatch releaseMint = new CountDownLatch(1);
+        previewServer(itemId -> true);
         server.createContext(IMPORT_PATH, exchange -> {
             mintStarted.countDown();
             try {
@@ -1182,6 +1246,7 @@ class ImportTabTest {
             // held open) HTTP response. See this method's javadoc for what
             // happens here against the old, unfixed code instead.
             realTab.importSelected(client, new FakeConfirmingRemover());
+            realRenderThread.awaitAndRunNext(5); // the preview, which removes and then queues the mint
 
             assertTrue(mintStarted.await(5, TimeUnit.SECONDS),
                 "sanity: the mint call must actually have reached the vault for this test to prove anything");

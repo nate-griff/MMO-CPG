@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -552,18 +553,10 @@ func TestImportRejectsMalformedAndWrongTypedJSONBodies(t *testing.T) {
 	}
 }
 
-// TestImportPersistsClampedEnchantLevelNotRawValue is the regression test for
-// issue #109. diamond_sword's baseTier is 7 (capRemainder = (10-7)*2 = 6):
-// sharpness 5 fits entirely within that headroom and scores unchanged, but
-// unbreaking's reported 3 only has 1 of headroom left (6-5) once sharpness is
-// counted, so ComputeTier only actually credits 1 of it toward the tier of
-// 10. Before the fix, tags_json stored the raw reported level (3) instead of
-// the 1 that was actually scored -- so two imports of "the same"
-// absurdly-over-enchanted sword (one reporting unbreaking 3, another
-// reporting unbreaking 300) would score an identical tier of 10 but produce
-// different tags_json strings, breaking GetStoredItemByOwnerAndShape's
-// stacking-equality check for what should be indistinguishable items.
-func TestImportPersistsClampedEnchantLevelNotRawValue(t *testing.T) {
+// The tier is capped at 10, but the enchantments must be stored as the item has
+// them: a claim rebuilds the item from these tags, so a capped level is a level
+// the player loses for good.
+func TestImportKeepsRealEnchantLevelsWhileTierStaysCapped(t *testing.T) {
 	router, sessions, queries, _ := newTestRouter(t)
 	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
 	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
@@ -573,11 +566,14 @@ func TestImportPersistsClampedEnchantLevelNotRawValue(t *testing.T) {
 		"gameId": "minecraft",
 		"items": []map[string]any{
 			{
-				"nativeItemId":      "minecraft:diamond_sword",
+				"nativeItemId":      "minecraft:netherite_sword",
 				"quantity":          1,
-				"currentDurability": 1561,
-				"maxDurability":     1561,
-				"enchantments":      []map[string]any{{"id": "sharpness", "level": 5}, {"id": "unbreaking", "level": 3}},
+				"currentDurability": 2031,
+				"maxDurability":     2031,
+				"enchantments": []map[string]any{
+					{"id": "sharpness", "level": 5}, {"id": "unbreaking", "level": 3},
+					{"id": "mending", "level": 1}, {"id": "looting", "level": 100000},
+				},
 			},
 		},
 	})
@@ -603,22 +599,11 @@ func TestImportPersistsClampedEnchantLevelNotRawValue(t *testing.T) {
 		t.Fatalf("expected 1 imported item, got %d (rejected: %v)", len(got.Imported), got.Rejected)
 	}
 	if got.Imported[0].Tier != 10 {
-		t.Fatalf("expected tier 10, got %d", got.Imported[0].Tier)
+		t.Errorf("expected tier 10, got %d", got.Imported[0].Tier)
 	}
-
-	wantTag := "enchant:unbreaking:1"
-	rejectedRawTag := "enchant:unbreaking:3"
-	hasClampedTag := false
-	for _, tag := range got.Imported[0].Tags {
-		if tag == rejectedRawTag {
-			t.Fatalf("expected the raw unbreaking level not to be persisted, but found %q in tags %v", rejectedRawTag, got.Imported[0].Tags)
-		}
-		if tag == wantTag {
-			hasClampedTag = true
-		}
-	}
-	if !hasClampedTag {
-		t.Fatalf("expected tags to include the clamped %q (what ComputeTier actually scored), got %v", wantTag, got.Imported[0].Tags)
+	want := []string{"enchant:sharpness:5", "enchant:unbreaking:3", "enchant:mending:1", "enchant:looting:255"}
+	if !slices.Equal(got.Imported[0].Tags, want) {
+		t.Errorf("tags: got %v, want %v", got.Imported[0].Tags, want)
 	}
 }
 
@@ -703,5 +688,88 @@ func TestImportAtItemCountCapSucceeds(t *testing.T) {
 	// -- the last entry's cumulative quantity should reflect the full total.
 	if last := got.Imported[len(got.Imported)-1].Quantity; last != maxImportItems {
 		t.Errorf("expected final cumulative quantity %d, got %d", maxImportItems, last)
+	}
+}
+
+type previewResponse struct {
+	Results []importVerdict `json:"results"`
+}
+
+func postPreview(t *testing.T, router http.Handler, cookie *http.Cookie, items []map[string]any) previewResponse {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "items": items})
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import/preview", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got previewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding preview: %v", err)
+	}
+	return got
+}
+
+// Issue #118: the preview has to give the same verdicts a real import would,
+// including capacity running out partway through a batch, and write nothing.
+func TestImportPreviewCountsCapacityAcrossTheBatchAndWritesNothing(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 1})
+	cookie := seedSession(t, sessions, player.ID)
+
+	got := postPreview(t, router, cookie, []map[string]any{
+		{"nativeItemId": "minecraft:not_a_real_item", "quantity": 1},
+		{"nativeItemId": "minecraft:diamond_sword", "quantity": 1},
+		{"nativeItemId": "minecraft:iron_sword", "quantity": 1},
+		{"nativeItemId": "minecraft:coal", "quantity": economy.MaxTradeQuantity + 1},
+	})
+
+	want := []importVerdict{
+		{Index: 0, NativeItemID: "minecraft:not_a_real_item", Reason: "unsupported item"},
+		{Index: 1, NativeItemID: "minecraft:diamond_sword", Accepted: true},
+		{Index: 2, NativeItemID: "minecraft:iron_sword", Reason: "vault full"},
+		{Index: 3, NativeItemID: "minecraft:coal", Reason: "quantity too large"},
+	}
+	if !slices.Equal(got.Results, want) {
+		t.Errorf("verdicts:\n got %+v\nwant %+v", got.Results, want)
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("listing items: %v", err)
+	}
+	if len(items) != 0 {
+		t.Errorf("preview must write nothing, found %d items", len(items))
+	}
+}
+
+func TestImportPreviewLeavesAnExistingStackUntouched(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	coal := []map[string]any{{"nativeItemId": "minecraft:coal", "quantity": 10}}
+	body, _ := json.Marshal(map[string]any{"gameId": "minecraft", "items": coal})
+	req := httptest.NewRequest(http.MethodPost, "/api/players/me/items/import", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("seeding import: %d %s", rec.Code, rec.Body.String())
+	}
+
+	got := postPreview(t, router, cookie, coal)
+	if len(got.Results) != 1 || !got.Results[0].Accepted {
+		t.Fatalf("expected coal to be accepted, got %+v", got.Results)
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("listing items: %v", err)
+	}
+	if len(items) != 1 || items[0].Quantity != 10 {
+		t.Errorf("preview must not stack onto the existing row, got %+v", items)
 	}
 }

@@ -59,6 +59,82 @@ type importRejection struct {
 // short-lived DB transaction (see importOne).
 const maxImportItems = 64
 
+// maxStoredEnchantLevel is the highest enchantment level Minecraft accepts.
+const maxStoredEnchantLevel = 255
+
+// importVerdict is Preview's answer for one item of the batch. Index is the
+// item's position in the request, because two stacks can share a nativeItemId.
+type importVerdict struct {
+	Index        int    `json:"index"`
+	NativeItemID string `json:"nativeItemId"`
+	Accepted     bool   `json:"accepted"`
+	Reason       string `json:"reason,omitempty"`
+}
+
+// Preview reports, for each item of an import batch, whether Import would
+// accept it right now, and writes nothing (issue #118). An adapter removes a
+// stack from the game before asking the vault to mint it, so it needs to know
+// what will be refused while the stack still exists.
+//
+// The whole batch runs in one transaction that is always rolled back, so
+// capacity and stacking add up across items exactly as a real import would.
+// The answer is not a reservation: the vault can change before Import runs.
+//
+// This is a separate route rather than a flag on Import so that a newer
+// adapter talking to an older vault gets a 404 instead of a real import.
+func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	playerID := auth.PlayerID(r, h.Sessions)
+	var req struct {
+		GameID string              `json:"gameId"`
+		Items  []importItemRequest `json:"items"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if len(req.Items) > maxImportItems {
+		http.Error(w, fmt.Sprintf("too many items in one import request (max %d)", maxImportItems), http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		log.Printf("preview import for player %s: %v", playerID, err)
+		http.Error(w, "failed to preview import", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	results := make([]importVerdict, 0, len(req.Items))
+	for i, item := range req.Items {
+		verdict := importVerdict{Index: i, NativeItemID: item.NativeItemID}
+		mapping, err := catalog.ForwardLookup(ctx, txQueries, req.GameID, item.NativeItemID)
+		switch {
+		case err != nil:
+			verdict.Reason = "unsupported item"
+		case item.Quantity > economy.MaxTradeQuantity:
+			verdict.Reason = "quantity too large"
+		default:
+			_, rejection, err := importOneTx(ctx, txQueries, playerID, req.GameID, item, mapping)
+			if err != nil {
+				log.Printf("preview import for player %s: %v", playerID, err)
+				http.Error(w, "failed to preview import", http.StatusInternalServerError)
+				return
+			}
+			if rejection != nil {
+				verdict.Reason = rejection.Reason
+			} else {
+				verdict.Accepted = true
+			}
+		}
+		results = append(results, verdict)
+	}
+
+	writeJSON(w, map[string]any{"results": results})
+}
+
 func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	playerID := auth.PlayerID(r, h.Sessions)
@@ -117,13 +193,13 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"imported": imported, "rejected": rejected})
 }
 
-// importOne performs the capacity-check-then-mint sequence for a single item
-// inside its own transaction, so that a concurrent request (or a later item
-// in the same request) can never read a stale "under capacity" count that
-// hasn't yet accounted for this item's insert. Every BeginTx in this process
-// runs BEGIN IMMEDIATE (issue #86, dsnPragmas' _txlock=immediate in
-// cmd/vault/main.go), which acquires SQLite's write lock at BeginTx itself,
-// before any statement runs, so nothing can interleave inside this transaction.
+// importOne runs importOneTx inside its own transaction, so that a concurrent
+// request (or a later item in the same request) can never read a stale "under
+// capacity" count that hasn't yet accounted for this item's insert. Every
+// BeginTx in this process runs BEGIN IMMEDIATE (issue #86, dsnPragmas'
+// _txlock=immediate in cmd/vault/main.go), which acquires SQLite's write lock
+// at BeginTx itself, before any statement runs, so nothing can interleave
+// inside this transaction. A rejected item is rolled back, not committed.
 func (h *ItemsImportHandler) importOne(
 	ctx context.Context,
 	playerID, gameID string,
@@ -135,8 +211,28 @@ func (h *ItemsImportHandler) importOne(
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to start transaction: %w", err)
 	}
 	defer tx.Rollback()
-	txQueries := h.Queries.WithTx(tx)
 
+	canonicalItem, rejection, err := importOneTx(ctx, h.Queries.WithTx(tx), playerID, gameID, item, mapping)
+	if err != nil || rejection != nil {
+		return models.CanonicalItem{}, rejection, err
+	}
+	if err := tx.Commit(); err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to commit import: %w", err)
+	}
+	return canonicalItem, nil, nil
+}
+
+// importOneTx performs the capacity-check-then-mint sequence for a single item
+// using the caller's transaction. It never commits: Import commits each item,
+// and Preview rolls the whole batch back, so both get their verdicts from the
+// same code.
+func importOneTx(
+	ctx context.Context,
+	txQueries *db.Queries,
+	playerID, gameID string,
+	item importItemRequest,
+	mapping db.GameItemMapping,
+) (models.CanonicalItem, *importRejection, error) {
 	used, err := txQueries.CountStoredItemsByOwner(ctx, playerID)
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to check vault capacity: %w", err)
@@ -155,16 +251,12 @@ func (h *ItemsImportHandler) importOne(
 	}
 	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
 
-	// Persist the clamped level -- the same value ComputeTier actually
-	// scored -- rather than the raw client-reported one (issue #109):
-	// without this, two imports of "the same" absurdly-over-enchanted item
-	// could produce different tags_json strings (breaking
-	// GetStoredItemByOwnerAndShape's stacking-equality check below) even
-	// though ComputeTier scores them identically.
-	clampedLevels := economy.ClampEnchantLevels(mapping.BaseTier, enchantLevels)
+	// Store the levels the item really has. The tier above is capped, but these
+	// tags are what a claim rebuilds the item from, so capping them too would
+	// strip enchantments on every round trip. The bound only rejects nonsense.
 	tags := make([]string, len(item.Enchantments))
 	for i, e := range item.Enchantments {
-		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, clampedLevels[i])
+		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, min(max(e.Level, 0), maxStoredEnchantLevel))
 	}
 
 	stats := models.Stats{}
@@ -216,9 +308,6 @@ func (h *ItemsImportHandler) importOne(
 			if err != nil {
 				return models.CanonicalItem{}, nil, fmt.Errorf("failed to stack imported item: %w", err)
 			}
-			if err := tx.Commit(); err != nil {
-				return models.CanonicalItem{}, nil, fmt.Errorf("failed to commit import: %w", err)
-			}
 			canonicalItem, err := models.CanonicalItemFromDB(updated)
 			if err != nil {
 				return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert stacked item: %w", err)
@@ -237,10 +326,6 @@ func (h *ItemsImportHandler) importOne(
 	})
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to commit import: %w", err)
 	}
 
 	canonicalItem, err := models.CanonicalItemFromDB(row)
