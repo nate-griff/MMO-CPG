@@ -112,8 +112,12 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		verdict := importVerdict{Index: i, NativeItemID: item.NativeItemID}
 		mapping, err := catalog.ForwardLookup(ctx, txQueries, req.GameID, item.NativeItemID)
 		switch {
-		case err != nil:
+		case errors.Is(err, catalog.ErrNotFound):
 			verdict.Reason = "unsupported item"
+		case err != nil:
+			log.Printf("preview import for player %s: looking up %q: %v", playerID, item.NativeItemID, err)
+			http.Error(w, "failed to preview import", http.StatusInternalServerError)
+			return
 		case item.Quantity > economy.MaxTradeQuantity:
 			verdict.Reason = "quantity too large"
 		default:
@@ -156,9 +160,16 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 
 	for _, item := range req.Items {
 		mapping, err := catalog.ForwardLookup(ctx, h.Queries, req.GameID, item.NativeItemID)
-		if err != nil {
+		if errors.Is(err, catalog.ErrNotFound) {
 			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "unsupported item"})
 			continue
+		}
+		// A database fault says nothing about the item, so it must not be
+		// reported as a refusal the adapter would treat as final.
+		if err != nil {
+			log.Printf("import item for player %s: looking up %q: %v", playerID, item.NativeItemID, err)
+			http.Error(w, "failed to import item", http.StatusInternalServerError)
+			return
 		}
 		// Issue #64: a per-item quantity above economy.MaxTradeQuantity
 		// degrades the same way an over-capacity vault does -- this item is
@@ -222,10 +233,10 @@ func (h *ItemsImportHandler) importOne(
 	return canonicalItem, nil, nil
 }
 
-// importOneTx performs the capacity-check-then-mint sequence for a single item
-// using the caller's transaction. It never commits: Import commits each item,
-// and Preview rolls the whole batch back, so both get their verdicts from the
-// same code.
+// importOneTx stacks a single item onto a matching row, or else checks capacity
+// and mints a new one, using the caller's transaction. It never commits: Import
+// commits each item, and Preview rolls the whole batch back, so both get their
+// verdicts from the same code.
 func importOneTx(
 	ctx context.Context,
 	txQueries *db.Queries,
@@ -324,7 +335,9 @@ func importedItemParams(
 
 	stats := models.Stats{}
 	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {
-		durability := float64(*item.CurrentDurability) / float64(*item.MaxDurability)
+		// Clamped to [0,1] like a heartbeat's report (applyLiveState): the
+		// fraction goes back to the adapter as is when the item is claimed.
+		durability := min(max(float64(*item.CurrentDurability)/float64(*item.MaxDurability), 0), 1)
 		stats.Durability = &durability
 	}
 	statsJSON, err := json.Marshal(stats)
