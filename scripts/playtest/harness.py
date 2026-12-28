@@ -23,7 +23,7 @@ DASHBOARD_TOKEN = "playtest-dashboard-token"  # throwaway, only ever valid on th
 ADMIN_TOKEN_FILE = sys.argv[2] if len(sys.argv) > 2 else None
 # One-shot faults: each applies to the next matching request only.
 FAULTS = ("delay-claim", "delay-preview", "blank-claim", "fail-reconcile",
-          "delay-create", "delay-reconcile", "delay-link")
+          "delay-create", "delay-reconcile", "delay-link", "delay-import")
 state = {"crash_armed": False, "dead": False, "faults": set()}
 
 
@@ -95,7 +95,8 @@ class Handler(BaseHTTPRequestHandler):
                     "SELECT id, status, last_heartbeat_at IS NOT NULL AS heartbeated FROM checkout_sessions ORDER BY rowid")]
                 wallet = c.execute("SELECT balance FROM wallets WHERE player_id = ?", (PLAYER,)).fetchone()[0]
             # One line per row, so the Java side needs no JSON library.
-            lines = ["dead=%d" % state["dead"], "wallet=%d" % wallet]
+            lines = ["dead=%d" % state["dead"], "wallet=%d" % wallet,
+                     "faults=%s" % ",".join(sorted(state["faults"]))]
             lines += ["item=%s,%d,%s" % (i["origin_item_id"], i["quantity"], i["vault_state"]) for i in items]
             lines += ["session=%s,%d,%s" % (s["status"], s["heartbeated"], s["id"]) for s in sessions]
             return self.reply(200, "\n".join(lines).encode(), "text/plain")
@@ -126,7 +127,7 @@ class Handler(BaseHTTPRequestHandler):
         # Under the mod's 10 s request timeout.
         if (self.take("delay-claim", "/claim") or self.take("delay-preview", "/import/preview")
                 or self.take("delay-create", "/api/sessions") or self.take("delay-reconcile", "/reconcile")
-                or self.take("delay-link", "/link/start")):
+                or self.take("delay-link", "/link/start") or self.take("delay-import", "/items/import")):
             time.sleep(9)
         req = urllib.request.Request(VAULT + self.path, data=body, method=self.command)
         for name in ("Authorization", "Content-Type", "Cookie"):

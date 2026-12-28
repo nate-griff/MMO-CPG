@@ -98,6 +98,7 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("a slow vault does not stall the buttons", () -> slowVault(command));
                 scenario("unlinking from the dashboard offers a fresh link", () -> unlinkAndRelink());
                 scenario("an unconfirmed claim gives nothing", () -> blankClaim(command));
+                scenario("dying stops an import run", () -> deathStopsImport(command));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
             }
@@ -466,6 +467,53 @@ public class VaultPlaytest implements FabricClientGameTest {
         check("the item is still checked out, not lost " + vaultState(),
             vaultState().contains("item=minecraft:diamond,3,CheckedOut"));
         closeScreen();
+    }
+
+    private void deathStopsImport(Consumer<String> command) {
+        harness("reset");
+        command.accept("gamerule keep_inventory true");
+        try {
+            stock(command, "minecraft:diamond 3", "minecraft:coal 12", "minecraft:iron_sword 1");
+            openVault();
+            press("Import");
+            context.waitTicks(10);
+            harness("delay-import");
+            press("Send Selected (");
+            // Die while the first stack's vault call is held: it is out of the
+            // inventory and confirmed, and the run has not moved on yet.
+            await("the first vault call", () -> vaultState().stream()
+                .anyMatch(l -> l.startsWith("faults=") && !l.contains("delay-import")));
+            check("only the first stack has left (" + carried() + " carried)", carried() == 2);
+            command.accept("kill @a");
+            await("the death", () -> context.computeOnClient(mc -> !mc.player.isAlive()));
+            await("the first stack to reach the vault",
+                () -> vaultState().stream().anyMatch(l -> l.startsWith("item=")));
+            settle(6);
+            shot("death-import");
+            check("the player was still dead", context.computeOnClient(mc -> !mc.player.isAlive()));
+            check("the dead player's other stacks were not touched (" + carried() + ")", carried() == 2);
+            press("Respawn");
+            await("the respawn", () -> context.computeOnClient(mc -> mc.player.isAlive() && mc.gui.screen() == null));
+            settle(3);
+            check("exactly one stack reached the vault " + vaultState(),
+                vaultState().stream().filter(l -> l.startsWith("item=")).count() == 1);
+            check("the other two are still carried (" + carried() + ")", carried() == 2);
+        } finally {
+            command.accept("gamerule keep_inventory false");
+        }
+    }
+
+    /** How many inventory slots hold something. */
+    private int carried() {
+        return context.computeOnClient(mc -> {
+            int filled = 0;
+            for (int i = 0; i < mc.player.getInventory().getContainerSize(); i++) {
+                if (!mc.player.getInventory().getItem(i).isEmpty()) {
+                    filled++;
+                }
+            }
+            return filled;
+        });
     }
 
     private void crashAfterClaim(Consumer<String> command) {
