@@ -743,7 +743,9 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to commit claim", http.StatusInternalServerError)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	// The body is what tells the mod that this vault really locked the
+	// session. A vault without this route answers 200 with its web page.
+	writeJSON(w, map[string]bool{"claimed": true})
 }
 
 // Reconcile closes a session on clean logout: it applies the final reported

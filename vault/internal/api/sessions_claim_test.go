@@ -67,6 +67,32 @@ func TestClaimIsExclusiveAndRepeatable(t *testing.T) {
 	f.mustClaim(t, "client-a")
 }
 
+// The mod gives nothing without this body: a vault that has no claim route
+// answers 200 with its web page.
+func TestClaimConfirmsInJSON(t *testing.T) {
+	f := newClaimFixture(t)
+	rec := f.post(t, "claim", map[string]any{"claimId": "client-a"})
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"claimed":true}` {
+		t.Errorf("body = %q", got)
+	}
+}
+
+func TestUnknownAPIPathsAre404NotTheWebPage(t *testing.T) {
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("page")) })
+	for path, want := range map[string]int{
+		"/api":                 http.StatusNotFound,
+		"/api/sessions/x/nope": http.StatusNotFound,
+		"/":                    http.StatusOK,
+		"/apiary":              http.StatusOK,
+	} {
+		rec := httptest.NewRecorder()
+		spaFallback(page)(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: got %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
 func TestClaimRejectsBadBody(t *testing.T) {
 	f := newClaimFixture(t)
 	for name, body := range map[string]any{

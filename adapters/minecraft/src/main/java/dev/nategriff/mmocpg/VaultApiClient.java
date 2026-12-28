@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.annotations.SerializedName;
 
 import java.io.IOException;
@@ -353,7 +354,21 @@ public class VaultApiClient {
      * session, and 404 if it is not Active or the vault predates this route.
      */
     public void claimSession(String sessionId, String claimId) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId), Void.class);
+        ClaimResponse response;
+        try {
+            response = request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId),
+                ClaimResponse.class);
+        } catch (JsonParseException e) {
+            response = null;
+        }
+        // A vault without this route can answer 200 with its web page, so only
+        // an explicit confirmation counts.
+        if (response == null || !response.claimed()) {
+            throw new VaultApiException(404, "the vault did not confirm the claim");
+        }
+    }
+
+    private record ClaimResponse(boolean claimed) {
     }
 
     /**
