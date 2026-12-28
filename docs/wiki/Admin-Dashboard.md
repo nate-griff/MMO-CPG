@@ -45,6 +45,8 @@ This list is what makes import "governed": **an item that isn't in the catalog i
 
 ## Locked items
 
+This panel is on `main` and ships with `v0.1.2`; `v0.1.2-rc.2` doesn't have it.
+
 Items the vault could not account for: the game stopped checking in, or an item was sent and never seen to arrive. Check whether the player still has the item in game, then **Return to vault** or **Discard**. Returning an item the player still has creates a duplicate.
 
 ## Editing safely

@@ -38,13 +38,15 @@ Every game adapter is eventually classified into one of three tiers, describing 
 
 Citizenship class is aspirational until an adapter is actually built and evaluated against these criteria — it isn't assigned to a game just because it's on this page. See each game's entry below for its current status.
 
+What each tier requires technically is in the [adapter requirements](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md): third class meets the rules marked for all tiers, second and first class also meet those marked 2+, and a tier is earned by passing the checks. Third class can't be earned until the vault has currency conversion.
+
 ## Implemented Games
 
 None yet. The first entries land once a Phase 1+ adapter actually ships against these criteria — see [Roadmap](Roadmap).
 
 ## Games in Development
 
-**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and in final stabilization (release candidates published; `v0.1.2` pending); see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, closing the client-trust gap Phase 1 accepts for now) hasn't started.
+**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and on `main`, with `v0.1.2` not yet released; see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, closing the client-trust gap Phase 1 accepts for now) hasn't started.
 
 | Game | Roadmap phase | Control model | Session model | Item/inventory depth | Target citizenship |
 |---|---|---|---|---|---|

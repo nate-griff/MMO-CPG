@@ -2,13 +2,13 @@
 
 Phased, not dated — this is a solo/hobby project at MVP stage, so sequence matters more than deadlines. Each phase should produce something concretely demonstrable before moving on. Game sequencing is locked (see [Decisions](Decisions) #6 and [Games](Games)); everything not yet scheduled is a "when," not an "if." Half-numbered phases (0.5, 5.5) are later insertions between originally-planned phases — they don't renumber anything, so existing phase numbers stay stable references.
 
-**Next up (2026-12-28):** the Phase 1 release (`v0.1.2`), then [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements), the blueprint for what an adapter needs. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) may run at the same time, since its design is already well established.
+**Where things stand (2026-12-28):** Phase 1 is on `main` and waiting for its `v0.1.2` release. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) may run alongside, since its design is already well established.
 
 ## ✅ Phase 0 — Foundation
 
 See [docs/superpowers/specs/2026-07-30-phase0-implementation-design.md](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-07-30-phase0-implementation-design.md) in the repo for the concrete build design (stack, repo layout, API surface, issue mapping).
 
-- Private GitHub repo (solo dev, no external contributors yet), with milestones/labels/project board/issue templates/wiki/branch protection set up ahead of time.
+- GitHub repo (solo dev; private at first, public since 2026-12-28), with milestones/labels/project board/issue templates/wiki/branch protection set up ahead of time.
 - Vault service skeleton: Discord OAuth login, empty player/item tables, SQLite storage, `docker-compose.yml`.
 - `CanonicalItem` and `ImportRule` schemas implemented (see [Architecture](Architecture)), even with no adapters using them yet.
 - Minimal web dashboard: login, empty "your items" view.
@@ -30,7 +30,7 @@ See [Economy](Economy) for the full design; this is deliberately scoped narrowly
 
 ## 🚧 Phase 1 — Minecraft: vault round-trip (anchor game)
 
-**Status:** feature-complete and in final stabilization for `v0.1.2`. The vault service, web dashboard, admin dashboard, and Fabric mod are all implemented with real test suites, and pre-releases have shipped through `v0.1.2-rc.2`. The `v0.1.2` release itself is pending a final verification pass (a fresh-install check, a live in-game retest of the latest fixes, and a last review). [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19) is merged. See the [Minecraft Adapter](Minecraft-Adapter#known-limitations) page for the known limitations Phase 1 ships with.
+**Status:** built, merged to `main` ([PR #19](https://github.com/nate-griff/MMO-CPG/pull/19)) with follow-up safety fixes ([PR #123](https://github.com/nate-griff/MMO-CPG/pull/123)), and not yet released. Pre-releases up to `v0.1.2-rc.2` are tagged, and they are older than `main`. An automated in-game test has passed on the merged code; it doesn't cover Discord login or a singleplayer claim. See [Known limitations](Minecraft-Adapter#known-limitations) for what Phase 1 ships with.
 
 - Fabric mod for Minecraft that can push a player's in-game inventory into canonical form and pull it back out. **Singleplayer is sufficient** — no dedicated server needed yet; the mod talks to the vault directly from your own world. This mode trusts the client's reported state, which is fine for proving the schema and for a genuinely solo/local instance, but not for a deployment connected to a real shared economy — see Phase 1.5, right below.
 - Prove the category/tier/material schema actually holds up against real Minecraft items before a second game is involved — this is the highest-risk assumption in the whole design, so validate it against one game first.
@@ -43,24 +43,28 @@ See [Economy](Economy) for the full design; this is deliberately scoped narrowly
 
 ## Phase 1.1 — Formalizing adapter technical requirements
 
-Half-numbered insertion (see the note at the top of this page) between Phase 1 and Phase 1.5 — added once Phase 1's real bug history made clear that decisions like transport/hosting, crash-safe persistence, and thread-safety were being made ad hoc per-adapter rather than specified once. Produces documentation only; no structural fixes land in this phase. It starts after the Phase 1 release, and Phase 1.5 may run alongside it.
+Half-numbered insertion (see the note at the top of this page) between Phase 1 and Phase 1.5, added once Phase 1's real bug history made clear that decisions like transport and hosting, crash-safe saving and threading were being made ad hoc per adapter. Documentation only; no structural fixes land in this phase.
 
-- Technical (non-wiki) requirements documentation: an overview/index doc plus a per-category deep dive for each concern area Phase 1 actually surfaced — networking & hosting, crash-safe persistence, threading/async patterns, auth & linking security, and resilience to vanilla behavior being overridden by common server-side plugins/mods. Ties back to the [Games](Games) wiki page's citizenship tiers, so a builder can read straight through to what their target tier requires.
+**Status:** the requirements are written and merged ([PR #126](https://github.com/nate-griff/MMO-CPG/pull/126)). The Minecraft gap audit is filed as [#55](https://github.com/nate-griff/MMO-CPG/issues/55) and not yet carried out.
+
+- One [adapter requirements](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md) document: the vault contract, networking and hosting, crash safety, threading, sign-in and linking, platform robustness, the [citizenship tiers](Games#citizenship-tiers), how to add a game, and the vault work still needed.
 - An audit issue cataloging every place Minecraft's own Phase 1 implementation currently falls short of the finished checklist (e.g. today's hard-pinned HTTP/1.1 client). Cataloging only — filed as a punch list, not fixed here; fixes land as ordinary Phase 1/1.5 issues afterward.
 
-**Done when:** the requirements documentation (overview + every category doc) is written and merged, and the Minecraft gap-audit issue exists. Phase 2 (Stardew Valley) should not begin its adapter implementation before this lands, so the second adapter is built against the checklist from day one instead of rediscovering Phase 1's lessons independently.
+**Done when:** the requirements documentation is written and merged, and the Minecraft gap-audit issue exists. Phase 2 (Stardew Valley) is built against that checklist from day one instead of rediscovering Phase 1's lessons.
 
 ## Phase 1.5 — Minecraft: server-side vault deployment
 
 May run alongside Phase 1.1.
 
+**Status:** not built. Decided so far: a game server has its own credential and each player approves the link once; the request key for import and sell ([#104](https://github.com/nate-griff/MMO-CPG/issues/104)) is built first; client-only import and sell-direct are limited to solo or friends' vaults ([Decisions](Decisions) #23 to #25). The protocol itself is not designed yet ([#90](https://github.com/nate-griff/MMO-CPG/issues/90)).
+
 Fabric **server-side** companion mod (`adapters/minecraft-server/mod`) for a self-hosted Minecraft dedicated server, making the existing Phase 1 client mod server-authoritative instead of client-trusted. This closes a trust gap Phase 1's singleplayer mode can't: nothing stops a player on their own singleplayer world from switching to creative mode, self-granting a stack of diamond blocks, and selling them through the Phase 1 shop, because a purely client-embedded integration has no way to verify the state it's reporting is honest. A live, server-authoritative instance fixes that — the server is the source of truth for what a player actually has, not the client.
 
 - **Scoped to the existing (modded) client mod only.** Rescoped from an earlier "dual client, one server" plan once Phase 1 shipped a much richer client-mod UI than existed when that was first sketched — see Phase 1.6, right below, for the unmodded-client tier that was split out. This phase is a hardening pass on the client that already exists.
-- **Replaces `/give`/`/item replace` with a vault-validated network protocol**, not just a live server to point the same commands at. Phase 1's claim/import/sell flow dispatches those as vanilla commands, which inherit vanilla's own permission-level-2 gate (cheats enabled in singleplayer, `op` on a server) — so simply running the client mod against a live server would still require every player to have `op`, which defeats the point of this phase entirely (an op'd player is exactly as free to self-grant as a creative-mode singleplayer world). A server-side mod entrypoint's own custom network channel carries no such gate: the server mod validates a request against the vault itself, then mutates the connected player's inventory directly, without going through the command dispatcher at all. Protocol design is open — see [Decisions](Decisions) #17.
+- **Replaces `/give`/`/item replace` with a vault-validated network protocol**, not just a live server to point the same commands at. Phase 1's claim/import/sell flow dispatches those as vanilla commands, which inherit vanilla's own permission-level-2 gate (cheats enabled in singleplayer, `op` on a server) — so simply running the client mod against a live server would still require every player to have `op`, which defeats the point of this phase entirely (an op'd player is exactly as free to self-grant as a creative-mode singleplayer world). A server-side mod entrypoint's own custom network channel carries no such gate: the server mod validates a request against the vault itself, then mutates the connected player's inventory directly, without going through the command dispatcher at all. Protocol design is open — see [Decisions](Decisions) #M.
 - Exercises the server-side adapter deployment mode from [Architecture](Architecture) for Minecraft specifically, ahead of Rust (Phase 3) — see Phase 3 below for how that changes what Rust's phase is actually proving.
 - Likely becomes the **canonical, recommended production deployment** for Minecraft once it exists. Phase 1's singleplayer mode stays valid for schema-proving and genuinely solo/local use, but any Minecraft server actually connected to a shared, multi-player economy should run this instead — see [Decisions](Decisions) #17.
-- Repo layout: `adapters/minecraft-server/mod/` for this phase's Fabric server companion. `adapters/minecraft-server/plugin/` is reserved for a possible future Paper/Spigot implementation of the same client-facing protocol, for server operators unwilling to run Fabric server-side — not built in this phase, kept as a placeholder.
+- Repo layout: `adapters/minecraft-server/mod/` for this phase's Fabric server companion. `adapters/minecraft-server/plugin/` is reserved for a possible future Paper/Spigot implementation of the same client-facing protocol, for server operators unwilling to run Fabric server-side — not built in this phase. Neither directory exists yet.
 
 **Done when:** a player running the Phase 1 client mod can link, import, checkout/claim, and buy/sell against a live, self-hosted dedicated server running this phase's server mod — with no `op`/permission-level-2 requirement — and the vault, not the client, is the source of truth for what actually happened. A vanilla/unmodded client still can't use the vault at all until Phase 1.6 lands — an accepted, explicit gap for this phase.
 
@@ -79,6 +83,8 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 
 - SMAPI mod for Stardew Valley. Client-embedded adapter, singleplayer save, zero hosting required — this is deliberately the lowest-friction second integration, to prove the vault + translation loop end-to-end before adding any server-side complexity.
 - Write `ImportRule` sets for both Minecraft and Stardew Valley (what crosses, what's blocked, tier caps).
+- Stardew's adapter is client-only, so it may import and sell-direct only on a solo or friends' vault ([Decisions](Decisions) #24).
+- Some vault work comes first; see [the work the adapter requirements assume](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md#vault-work-these-rules-assume).
 - Full checkout flow end-to-end: web dashboard eligibility check → checkout → claim in-game → heartbeat → reconcile.
 - **Stardew resource shop:** a curated allowlist of base crops, same buy/sell rules as Minecraft's shop, same Admin Backend for retuning prices. With two games now sharing one coin ledger, this is the first point where "sell in one game, spend in another" is actually demonstrable end-to-end.
 
@@ -119,7 +125,7 @@ Needs a real community to exist first, which is why this sits after Phase 5 rath
 - A preconfigured server binary/package/container (game server + required mods, pinned to the official MMO CPG configuration) that community members can run on their own hardware.
 - A proxy layer so a community-hosted server's real IP isn't exposed to players — see [Decisions](Decisions) #G for the open technical question.
 - Community standards for what's allowed to run as an "official" community server, plus a Discord-identity-based attribution model so a malicious or broken server is traceable to a person — see [Decisions](Decisions) #H.
-- Stand up the actual official "cannon" server once the above exists. Funding it (cosmetics, donations) is a later, separate question — see [Decisions](Decisions) non-decisions.
+- Stand up the actual official "cannon" server once the above exists. If anything is ever charged for, it is only access to the maintainer's own servers, to cover hosting ([Decisions](Decisions) #26).
 - Self-hosting an entirely independent instance (per Decision #3, e.g. for a LAN party with friends) remains fully supported and unaffected by any of this — that path never talks to the official infrastructure at all.
 
 **Done when:** a community member can run the official server package on their own machine, have it appear in the official server list attributed to their Discord identity, and players can connect to it without seeing the host's real IP.
@@ -136,7 +142,7 @@ Long-term goal is as many games as reasonably possible. Everything in [Games](Ga
 - **Direct reference for the [Economy](Economy) design:** Eco (Global Survival) — already simulates a working in-game economy.
 - **Heavier lifts (bigger engines, less mature or more locked-in tooling):** Palworld, ARK: Survival Ascended, Conan Exiles.
 - **Auction house** — player-driven marketplace for non-resource items (weapons, armor, tools), modeled on Hypixel Skyblock. Unscheduled: revisit once the resource shop pattern (Phases 1-4) is proven and a few games' worth of interesting non-resource items exist to make a market worth having. Full design in [Economy](Economy); open questions in [Decisions](Decisions) #F.
-- **First-person hub/launcher game** — the long-term vision of a standalone client players launch that puts them inside the vault itself: a first-person lounge/lobby where you interact with your collection and walk through portals into connected game worlds, replacing the web dashboard as the "in-between" experience. Explicitly super-long-term; the web dashboard remains the deliberate stand-in indefinitely until there's real appetite to build a client. Supersedes the "standalone in-game lobby client" idea below with a more concrete shape.
+- **First-person hub/launcher game** — the long-term vision of a standalone client players launch that puts them inside the vault itself: a first-person lounge/lobby where you interact with your collection and walk through portals into connected game worlds, replacing the web dashboard as the "in-between" experience. Explicitly super-long-term; the web dashboard remains the deliberate stand-in indefinitely until there's real appetite to build a client.
 - Avatar portability (Ready Player Me or VRM), if there's still appetite for it.
 - Revisit cross-instance federation (Hypergrid-style) only if multiple self-hosted communities actually want to interoperate — distinct from Phase 5.5's community server hosting, see [Decisions](Decisions) #12.
 

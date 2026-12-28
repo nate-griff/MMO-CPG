@@ -7,7 +7,7 @@
 - A player can check out a subset of their items before launching a specific game; only checked-out items are usable in that session.
 - A destination game only accepts items its adapter has explicitly allowed (by category/subcategory/tier), not arbitrary items.
 - Item state changes during a session (durability, consumption, quantity) reconcile back to the vault.
-- An item can never be simultaneously live/usable in two places.
+- An item can never be simultaneously live/usable in two places. The full rules, and where the code doesn't meet them yet, are in the [item custody rules](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md).
 - A player logs in once (Discord OAuth) and that identity is shared across the web dashboard and every game adapter.
 - **A game does not need multiplayer/dedicated-server support to be a valid adapter target.** A player's singleplayer world is a valid, isolated "island" — the adapter just needs to read/write items from wherever the game's save data lives (a local client process or a server process) and talk to the vault API. Multiplayer/dedicated-server support only matters for the later shared-hangout-space use case (see [Vision](Vision)); it is not required for the core item-portability loop. This meaningfully widens the candidate list — see [Games](Games).
 
@@ -20,7 +20,7 @@
 
 **Constraints**
 - Solo dev initially, no community contributions yet. The repository has been public since 2026-12-28.
-- No cooperation from original game studios — everything must work as a mod/adapter against a self-hosted dedicated server.
+- No cooperation from original game studios — everything must work as a mod/adapter, in a singleplayer save or on a self-hosted server.
 - No blockchain and no NFTs: the vault database is the only record of ownership (see [Vision](Vision) non-goals).
 
 ## 2. High-level design
@@ -42,12 +42,12 @@
               adapter API           adapter API
                        │                  │
         ┌──────────────▼────┐      ┌──────▼─────────────┐
-        │ Minecraft Adapter │      │  Game B Adapter    │
-        │ (Fabric mod)      │      │  (TBD engine)      │
+        │ Minecraft Adapter │      │  Stardew Adapter   │
+        │ (Fabric mod)      │      │  (SMAPI, planned)  │
         └──────────────┬────┘      └───────┬────────────┘
                        │                   │
-              Minecraft dedicated    Game B dedicated
-              server (self-hosted)   server (self-hosted)
+              Minecraft world or     The player's own
+              self-hosted server     Stardew save
 ```
 
 The vault service is the single source of truth. Adapters are dumb by design: they ask "what am I allowed to give this player right now," render that into native items, and later report back what changed. All translation-rule and eligibility logic lives centrally in the vault, not duplicated per adapter, so adding a game means writing a thin adapter, not re-implementing governance.
@@ -121,6 +121,8 @@ ImportRule {
 
 Illustration of what the schema can express: a ruleset could allow `Weapon > Sword/Axe/Bow`, deny `Weapon > Rifle/Pistol` outright (no native equivalent, and it's the platform's explicit design intent — see [Vision](Vision)), allow `BuildingBlock > *`, and cap `Weapon` tier at 7 (no importing a tier-10 endgame legendary as a day-one item).
 
+The vault checks only `allowed` and `maxTier` today; the subcategory lists and `translation` are stored but not read. The planned translation is one table per game into a shared item list ([Decisions](Decisions) #20).
+
 **What Phase 1 actually ships for Minecraft** is simpler: every category the catalog covers (`Weapon`, `Tool`, `Armor`, `Material`, `BuildingBlock`) is allowed with a tier cap of 10 — effectively uncapped, with no per-subcategory lists yet. What really limits an import is the item catalog: the vault refuses any native item that has no `GameItemMapping` row (see below), and the [Admin Backend](#admin-backend) is how an operator widens or narrows that set.
 
 ### Session / Checkout
@@ -133,6 +135,7 @@ CheckoutSession {
   itemIds: uuid[]           // canonical items included in this session
   startedAt, lastHeartbeatAt, endedAt
   status: enum              // Active, Reconciled, Abandoned
+  claimId: string (optional) // set by the one game client that claimed it
 }
 ```
 
@@ -201,8 +204,8 @@ The tier of an imported item is computed **vault-side at import time** (never by
 
 1. Player logs into the web dashboard via Discord OAuth.
 2. Player picks a destination game. Dashboard calls the vault for that game's `ImportRule` set and evaluates every `Stored` item the player owns, marking each eligible/ineligible with a human-readable reason ("tier too high," "category not accepted," etc.) — this satisfies the "show me what could work before I commit" UX from the interview.
-3. Player selects which eligible items to bring. Vault creates a `CheckoutSession`, flips those items to `CheckedOut`, and issues a session token.
-4. Player launches the game. The adapter mod authenticates the player (Discord-linked account) against the vault API, pulls the active session's item list, runs each through the game's translation rules, and spawns native items in-game (e.g., a supply crate on first join, or a `/vault claim` command).
+3. Player selects which eligible items to bring. Vault creates a `CheckoutSession`, and flips those items to `CheckedOut`. No separate session token is issued; later calls use the player's session or adapter token.
+4. Player launches the game. The adapter mod authenticates the player (Discord-linked account) against the vault API, reads the active session (the vault names the native item for each), claims the session, and only then gives the items in-game. The vault lets only one game client claim a session. Phase 1's Minecraft mod does this from its [Checkout tab](Minecraft-Adapter#checkout) and closes the session as soon as the items are given.
 5. While the session is active, the adapter periodically (e.g., every 60s) reports a heartbeat + current item state (durability, consumed, quantity changes) back to the vault. This is the anti-dupe backbone: the vault always knows which items are "hot" and where.
 6. On logout, the adapter sends a final reconciliation: what's left, in what state. Vault updates the canonical records and flips them back to `Stored` (or `Consumed`/`Locked` as appropriate).
 7. **Crash/abandon case:** if heartbeats stop without a clean reconciliation, the vault does **not** guess. A background sweeper (every 60 seconds) judges each `Active` session by two independent rules:
@@ -222,7 +225,7 @@ Practical implications for "not a weekend project to set up":
 - Storage is embedded SQLite, kept on a Docker volume — no separate database server. SQLite is the only supported store today; a Postgres option remains a possible future addition, not something that exists yet.
 - One `.env` is the only required configuration: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `BASE_URL`, and `ADMIN_BASE_URL` (required even for local-only use, since it's baked into the admin login's redirect URI). Everything else is optional: `PORT` (default 8080), `ADMIN_PORT` (8081), `DB_PATH`, and `ADMIN_DISCORD_IDS`.
 - Database schema and seed-data changes ship as numbered migrations that run automatically on startup. They're tracked by number, not content, so an edit to a migration that has already been applied would never reach an existing database — a change to an already-shipped one goes in a new migration instead. See [Self-Hosting](Self-Hosting#upgrading) for what that means when you upgrade.
-- Adapter mods are distributed normally through existing mod platforms (e.g., Modrinth/CurseForge for the Minecraft adapter) and just need the vault instance's URL configured.
+- The Minecraft mod is published on the repository's [Releases page](https://github.com/nate-griff/MMO-CPG/releases); mod platforms such as Modrinth or CurseForge are a possible later step. It just needs the vault's URL configured.
 - The [Admin Backend](#admin-backend) is unreachable by default and takes three deliberate steps to expose: set `ADMIN_BASE_URL` to its own public origin, register its callback as a second Discord redirect URI, and point a reverse proxy at `ADMIN_PORT`. Skip any one and it stays private to the host — there's no partial or degraded state. Details on [Self-Hosting](Self-Hosting).
 - The vault itself never speaks TLS on either listener (it serves plain HTTP, with HTTP/2 cleartext available); a public instance terminates TLS at a reverse proxy in front of it.
 
@@ -230,7 +233,7 @@ Practical implications for "not a weekend project to set up":
 
 ## 6. API sketch (vault service, REST)
 
-As shipped in Phase 1 (v0.1.2). Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds).
+As on `main` for `v0.1.2`; the import preview, claim and locked-item routes are newer than `v0.1.2-rc.2`. Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds).
 
 ```
 GET    /healthz                                  # liveness
@@ -291,8 +294,8 @@ Served only on the admin listener, behind the admin origin's own Discord login a
 | Decision | Chosen | Alternative | Why |
 |---|---|---|---|
 | Sync frequency | Periodic heartbeat (~60s) + explicit reconcile | True real-time sync | Real-time is safer but far more engineering for MVP; heartbeat is a reasonable middle ground against crash-duping |
-| Category rules vs. per-item translation table | Category-based | Hand-authored 1:1 table per item pair | Category rules scale O(1) per new game; a translation table scales O(n²) across all game pairs |
-| Storage | SQLite by default, Postgres optional | Postgres-only | Zero-dependency self-hosting beats marginal scale headroom nobody needs yet |
+| Translation | Category rules, plus one reviewed table per game into a shared item list | Hand-authored 1:1 table per item pair | One table per game grows with the number of games; pair tables grow with its square ([Decisions](Decisions) #20) |
+| Storage | SQLite | Postgres | Zero-dependency self-hosting beats marginal scale headroom nobody needs yet. Postgres support is a possible later addition |
 | Federation | Single-instance only for MVP | Cross-instance (Hypergrid-style) federation | Federation adds a trust/provenance problem on top of an already-hard anti-dupe problem; sequence them |
 | Custody backend | Plain relational DB | Blockchain/NFT (e.g. ERC-6551) | A DB gives the custody guarantee needed with far less complexity. Blockchain and NFTs are ruled out: the vault database is the only record of ownership |
 

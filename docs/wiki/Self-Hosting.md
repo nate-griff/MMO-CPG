@@ -54,6 +54,8 @@ The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudfla
 
 By default only port `8080` is published to the network. The admin port is published on the host's loopback interface only (`127.0.0.1:8081`).
 
+Before running a public server, read [#120](https://github.com/nate-griff/MMO-CPG/issues/120): questions about Mojang's usage terms are still open.
+
 ## Exposing the admin surface
 
 The [admin dashboard](Admin-Dashboard) is **off by default and unreachable from outside the host** — that's the intended state for most instances, not a bug. To reach it from elsewhere you need *all three* of these, and skipping any one leaves it private:
@@ -71,11 +73,11 @@ Then add your Discord user ID to `ADMIN_DISCORD_IDS` and restart. See [Admin Das
 3. Database changes apply **automatically at startup**, each exactly once. Migrations are tracked by number, not content, so a change to something an earlier release already shipped arrives as a *new* migration rather than an edit to the old one — an edited old migration would never run on a database that has already applied it.
 4. To roll back, restore your backup and run the previous version. Don't count on reversing migrations in place.
 
-Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<version>` for every tagged release; the `latest` tag only moves on full releases, never on alpha, beta, or release-candidate tags. The default `docker-compose.yml` builds from source rather than pulling the image.
+Each tagged release also builds a vault image (`ghcr.io/nate-griff/mmo-cpg-vault:<version>`), but that package isn't public yet, so build from source, as the default `docker-compose.yml` does.
 
 ### Upgrade notes
 
-**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it.
+**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
 
 **Going to `v0.1.2-rc.2` or later: the vault fails to start with `CHECK constraint failed`.** Migration `00005` adds non-negativity constraints to the shop table by rebuilding it, and the rebuild aborts — rolling back cleanly and leaving the database untouched — if any existing row already violates them. If the vault won't start and its log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a shop listing has a negative price. That could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when it started rejecting negative prices, so it's a narrow window — but possible on an instance that ran `v0.1.2-beta` or `v0.1.2-rc.1`. Stop the vault and find the offending row(s) in the database file:
 

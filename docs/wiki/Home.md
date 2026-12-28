@@ -13,6 +13,12 @@ This wiki is the canonical home for the project's design. Read in this order:
 5. **[Games](Games)** — candidate games for adapters: control model, session model, item depth, price, legal risk, plus the citizenship-tier framework and where each game stands (implemented, in development, planned, TBD, or excluded).
 6. **[Economy](Economy)** — the vault currency, storage capacity, resource shop, and (long-term) auction house.
 
+**Rules and specs in the repository** (marked as drafts, and more detailed than these pages):
+
+- [Item custody and translation rules](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md): how items move and how they are stored and translated.
+- [Adapter requirements](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md): what a new game adapter must do.
+- [Cross-game translation notes](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-cross-game-translation-design.md): what comes after coins.
+
 **Using and running it:**
 
 - **[Minecraft Adapter](Minecraft-Adapter)** — the first adapter: installing the mod, linking your account, what each in-game tab does, and its known limitations.
@@ -22,6 +28,8 @@ This wiki is the canonical home for the project's design. Read in this order:
 ## Contributing
 
 Have an idea, a bug, or want to propose a new game adapter? Start with [CONTRIBUTING.md](https://github.com/nate-griff/MMO-CPG/blob/main/CONTRIBUTING.md) and [AGENTS.md](https://github.com/nate-griff/MMO-CPG/blob/main/AGENTS.md) in the repo — together they cover repo structure, how to propose changes, the PR process, and review requirements.
+
+Report security problems privately, as [SECURITY.md](https://github.com/nate-griff/MMO-CPG/blob/main/SECURITY.md) describes.
 
 Concrete proposals and bugs belong in [Issues](https://github.com/nate-griff/MMO-CPG/issues). Open-ended conversation belongs in [Discussions](https://github.com/nate-griff/MMO-CPG/discussions), split into:
 

@@ -8,7 +8,7 @@ None of these numbers are hardcoded into adapter or vault-service code. They're 
 
 ## Why a currency, and why now
 
-[Architecture](Architecture) layers 2-3 (canonical items + category import rules) let an item move natively between games — a diamond sword can become a Minecraft sword or a Skyrim sword. But not everything has a sensible native equivalent in every game, and building translation rules for every category pair is real, ongoing design work per game.
+[Architecture](Architecture) layers 2-3 (canonical items + category import rules) are designed to let an item move natively between games — a diamond sword can become a Minecraft sword or a Skyrim sword. But not everything has a sensible native equivalent in every game, and building translation rules for every category pair is real, ongoing design work per game.
 
 A shared currency sidesteps that for the common case: sell something in one game, get vault coins, spend or convert those coins in another. It's a smaller lift per game than full item translation, and it's what actually delivers the "grind here, benefit there" pitch when a good item translation doesn't exist (there's no sensible Fallout equivalent of a Minecraft diamond pickaxe, but there's an obvious answer for "what's a stack of diamonds worth").
 
@@ -21,7 +21,7 @@ A player has one coin balance (`Wallet`, see [Architecture](Architecture)), shar
 1. **Ratio conversion to/from a game's native currency** — e.g. convert vault coins to Fallout caps at a set ratio, or convert caps earned in-game back to coins. Makes sense for games with their own meaningful in-game currency (Fallout's caps, Stardew's gold).
 2. **Direct coin-for-item spend** — buy an allowlisted resource item (e.g. ammo) straight with coins, no native-currency detour. Makes sense for games without a strong native currency of their own (Minecraft, Rust).
 
-Coins are earned by selling allowlisted resources through the [resource shop](#resource-shop) below — there's no other minting path (no faucet, no purchase-with-real-money at MVP; see [Decisions](Decisions) on cosmetics/donations as a possible future funding model, unrelated to the coin supply).
+Coins are earned by selling allowlisted resources through the [resource shop](#resource-shop) below — there's no other minting path (no faucet, and no buying coins with real money). Coins have no monetary value. The only thing that may ever be paid for is access to the maintainer's own servers, to cover hosting ([Decisions](Decisions) #26).
 
 ## Vault storage capacity
 
@@ -37,6 +37,7 @@ A limited, per-game, curated shop — **resources only**. Ores, ammunition compo
 
 Rules that hold for every game's shop, not just balancing details:
 - **Sell price ≠ buy price, and buy is always the more expensive direction.** Not 1:1 in either direction — round-tripping (sell then immediately buy back) should be a losing trade, so the shop can't be used to launder coins into infinite items or vice versa.
+- **No loop across games.** The lowest buy price of an item type, across all games, stays above its highest sell price ([Decisions](Decisions) #21). Not checked yet; only one game has prices.
 - **Both prices sit below the item's native in-game economy value.** The shop should never be the *best* way to acquire or offload a resource inside that game — playing the game normally should always beat routing through the vault. This keeps the shop a cross-game bridge, not a replacement for each game's own economy.
 - **Curated allowlist, not "everything sellable."** Each game adapter defines its own small set of shop-eligible resources (e.g. Minecraft: the common ores + a few building blocks; Fallout: ammo components + junk/building materials; Stardew: base crops). A large, deliberately maintained allowlist is part of what [Games](Games) calls First/Second-class citizenship.
 - **Available both on the web dashboard and in-game**, for games with a native-UI vault integration (first-class citizenship). Games without one still get the web dashboard shop.
@@ -45,7 +46,7 @@ Rules that hold for every game's shop, not just balancing details:
 
 ### Minecraft's shipped default table (Phase 1)
 
-Minecraft ships **161 resource listings** out of the box: ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items (nether stars, totems, dragon items, netherite blocks). It excludes tools, weapons, and armor, per the rule above. The prices come from a table the maintainer built by slimming a public Minecraft item-value spreadsheet down to the items wanted and re-tuning it — the source is checked in as `docs/economy/initial-economy-table.csv`. Sell prices run from **1 coin** (basalt, tuff) to about **160,000** (a netherite block); the buy price is typically about **3×** the sell price, and never less than **2×**. Two invariants hold for every listing and are enforced by both the admin API and the database: **the buy price is always higher than the sell price**, and **neither is ever negative**.
+Minecraft ships **161 resource listings** out of the box: ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items (nether stars, totems, dragon items, netherite blocks). It excludes tools, weapons, and armor, per the rule above. The prices come from a table the maintainer built by slimming a public Minecraft item-value spreadsheet down to the items wanted and re-tuning it — the source is checked in as `docs/economy/initial-economy-table.csv`. Sell prices run from **1 coin** (basalt, tuff) to about **160,000** (a netherite block); the buy price is between **2×** and **8×** the sell price, typically about **2.3×**. Two invariants hold for every listing and are enforced by both the admin API and the database: **the buy price is always higher than the sell price**, and **neither is ever negative**.
 
 Each item's `tier` (its 1–10 rarity band, see [Architecture](Architecture)'s `GameItemMapping`) is derived from its sell price by one documented rule — `tier = clamp(floor(2 × ln(sellPrice)), 1, 10)` — so a more valuable resource always sits in an equal-or-higher tier. Tools, weapons, and armor are tiered separately, by Minecraft's real tech ladder.
 
