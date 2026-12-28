@@ -53,5 +53,5 @@ These are about what happens inside the game or on the player's machine, so they
 Not checked here for other reasons:
 
 - **CON-8** (no blind retry) and **CON-10** (leave a stack the vault cannot keep in the game) are adapter behavior, and the spec marks part of each as waiting on vault work.
-- **AUTH-6** is partly marked as waiting on vault work. What a token can and cannot reach today is tested in `vault/internal/api/adaptertoken_access_test.go`.
+- **AUTH-6** is a vault rule, tested in `vault/internal/api/adaptertoken_access_test.go` (what a token can reach, expiry, revoke) and `gamescope_test.go` (one game per token). An adapter only has to send its `gameId` to `link/start`.
 - **Third-class** games move value without items, which the vault does not support yet.

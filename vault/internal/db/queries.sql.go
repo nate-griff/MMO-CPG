@@ -53,7 +53,7 @@ func (q *Queries) ClaimCheckoutSession(ctx context.Context, arg ClaimCheckoutSes
 const claimDeviceLink = `-- name: ClaimDeviceLink :one
 UPDATE device_links SET status = 'Claimed'
 WHERE code = ?1 AND status = 'Confirmed'
-RETURNING code, player_id, status, created_at, expires_at
+RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink, error) {
@@ -65,6 +65,7 @@ func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink,
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -72,7 +73,7 @@ func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink,
 const confirmDeviceLink = `-- name: ConfirmDeviceLink :one
 UPDATE device_links SET player_id = ?1, status = 'Confirmed'
 WHERE code = ?2 AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
-RETURNING code, player_id, status, created_at, expires_at
+RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 type ConfirmDeviceLinkParams struct {
@@ -89,6 +90,7 @@ func (q *Queries) ConfirmDeviceLink(ctx context.Context, arg ConfirmDeviceLinkPa
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -105,17 +107,23 @@ func (q *Queries) CountStoredItemsByOwner(ctx context.Context, ownerID string) (
 }
 
 const createAdapterToken = `-- name: CreateAdapterToken :one
-INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at
+INSERT INTO adapter_tokens (token_hash, player_id, label, game_id) VALUES (?, ?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at, game_id
 `
 
 type CreateAdapterTokenParams struct {
 	TokenHash string `json:"token_hash"`
 	PlayerID  string `json:"player_id"`
 	Label     string `json:"label"`
+	GameID    string `json:"game_id"`
 }
 
 func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterTokenParams) (AdapterToken, error) {
-	row := q.db.QueryRowContext(ctx, createAdapterToken, arg.TokenHash, arg.PlayerID, arg.Label)
+	row := q.db.QueryRowContext(ctx, createAdapterToken,
+		arg.TokenHash,
+		arg.PlayerID,
+		arg.Label,
+		arg.GameID,
+	)
 	var i AdapterToken
 	err := row.Scan(
 		&i.TokenHash,
@@ -124,6 +132,7 @@ func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterToken
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -219,16 +228,17 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 }
 
 const createDeviceLink = `-- name: CreateDeviceLink :one
-INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
+INSERT INTO device_links (code, expires_at, game_id) VALUES (?, ?, ?) RETURNING code, player_id, status, created_at, expires_at, game_id
 `
 
 type CreateDeviceLinkParams struct {
 	Code      string    `json:"code"`
 	ExpiresAt time.Time `json:"expires_at"`
+	GameID    string    `json:"game_id"`
 }
 
 func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkParams) (DeviceLink, error) {
-	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt)
+	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt, arg.GameID)
 	var i DeviceLink
 	err := row.Scan(
 		&i.Code,
@@ -236,6 +246,7 @@ func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkPara
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -570,7 +581,7 @@ func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, a
 }
 
 const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
-SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens
+SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at, game_id FROM adapter_tokens
 WHERE token_hash = ? AND revoked_at IS NULL
   AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days')
 `
@@ -588,6 +599,7 @@ func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (
 		&i.CreatedAt,
 		&i.LastUsedAt,
 		&i.RevokedAt,
+		&i.GameID,
 	)
 	return i, err
 }
@@ -642,7 +654,7 @@ func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (Checko
 }
 
 const getDeviceLinkByCode = `-- name: GetDeviceLinkByCode :one
-SELECT code, player_id, status, created_at, expires_at FROM device_links WHERE code = ?
+SELECT code, player_id, status, created_at, expires_at, game_id FROM device_links WHERE code = ?
 `
 
 func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceLink, error) {
@@ -654,6 +666,7 @@ func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceL
 		&i.Status,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.GameID,
 	)
 	return i, err
 }

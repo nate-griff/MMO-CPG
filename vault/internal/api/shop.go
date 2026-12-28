@@ -95,7 +95,11 @@ func (h *ShopHandler) List(w http.ResponseWriter, r *http.Request) {
 // branches.
 func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req struct {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`
@@ -261,7 +265,11 @@ type sellDirectRequest struct {
 // out at the same rate.
 func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req sellDirectRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Quantity < 1 || req.Quantity > economy.MaxTradeQuantity {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
@@ -364,7 +372,11 @@ func (h *ShopHandler) SellDirect(w http.ResponseWriter, r *http.Request) {
 // this exact path end-to-end rather than trusting it by construction.
 func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	var req struct {
 		Subcategory string `json:"subcategory"`
 		Quantity    int64  `json:"quantity"`

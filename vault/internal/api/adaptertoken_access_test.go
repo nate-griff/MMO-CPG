@@ -19,7 +19,7 @@ func seedToken(t *testing.T, queries *db.Queries, playerID string) (string, stri
 		t.Fatalf("GenerateAdapterToken: %v", err)
 	}
 	if _, err := queries.CreateAdapterToken(t.Context(), db.CreateAdapterTokenParams{
-		TokenHash: hash, PlayerID: playerID, Label: "test",
+		TokenHash: hash, PlayerID: playerID, Label: "test", GameID: "minecraft",
 	}); err != nil {
 		t.Fatalf("CreateAdapterToken: %v", err)
 	}
