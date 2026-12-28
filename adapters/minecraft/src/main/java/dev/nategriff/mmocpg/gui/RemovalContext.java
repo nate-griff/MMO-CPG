@@ -7,8 +7,20 @@ package dev.nategriff.mmocpg.gui;
 interface RemovalContext {
     String PLAYER_LEFT = "you left the world or respawned, so the rest was left alone";
 
+    String NOT_SAVED = "the world could not be saved, so the rest was left alone";
+
     /** Whether the player the run started with is still the one in the world. Render thread only. */
     default boolean playerStillHere() {
+        return true;
+    }
+
+    /**
+     * Saves the world after a confirmed removal and before the vault call that
+     * credits it, and waits for it. Background thread only. If it answers
+     * {@code false}, the run still credits this stack, because it is already
+     * gone, and then stops.
+     */
+    default boolean saveWorld() {
         return true;
     }
 }

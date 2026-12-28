@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -1543,11 +1544,17 @@ public class ShopTab implements VaultTab {
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .toList();
+        IntegratedServer server = WorldSave.hostedServer();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
             new ConfirmingStackAdjuster() {
                 @Override
                 public boolean playerStillHere() {
                     return Minecraft.getInstance().player == player;
+                }
+
+                @Override
+                public boolean saveWorld() {
+                    return WorldSave.saveAndWait(server);
                 }
 
                 @Override
@@ -1809,6 +1816,7 @@ public class ShopTab implements VaultTab {
             tradeExecutor.execute(() -> {
                 boolean sold = false;
                 boolean ordinaryRefusal = false;
+                boolean saved = adjustStack.saveWorld();
                 String failureReason = null;
                 try {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
@@ -1834,6 +1842,11 @@ public class ShopTab implements VaultTab {
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (finalSold && !saved) {
+                        finishRowSell(key, button, subcategory, soldQuantity + amountToSell, targetQuantity,
+                            lossNotes, RemovalContext.NOT_SAVED, onComplete);
+                        return;
+                    }
                     if (finalSold) {
                         dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
                             soldQuantity + amountToSell, adjustStack, button, lossNotes, onComplete);
@@ -1887,7 +1900,8 @@ public class ShopTab implements VaultTab {
      *                   {@code abortReason} means "reached the target, but
      *                   lost part of one stack along the way")
      * @param abortReason non-null when the run stopped early: a genuine vault
-     *                     failure (not an ordinary 400), or the player left
+     *                     failure (not an ordinary 400), a failed world
+     *                     save, or the player left
      */
     private void finishRowSell(
         String key,
@@ -1978,10 +1992,16 @@ public class ShopTab implements VaultTab {
         for (InventoryScanner.ScannedStack stack : scanned) {
             expected.put(stack.slotIndex(), stack.item());
         }
+        IntegratedServer server = WorldSave.hostedServer();
         sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
                 return Minecraft.getInstance().player == player;
+            }
+
+            @Override
+            public boolean saveWorld() {
+                return WorldSave.saveAndWait(server);
             }
 
             @Override
@@ -2256,6 +2276,7 @@ public class ShopTab implements VaultTab {
             tradeExecutor.execute(() -> {
                 boolean sold = false;
                 boolean ordinaryRefusal = false;
+                boolean saved = remover.saveWorld();
                 String failureReason = null;
                 try {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
@@ -2290,6 +2311,11 @@ public class ShopTab implements VaultTab {
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (finalSold && !saved) {
+                        finishInventorySell(button, soldCount + 1, skippedCount, lostCount, lossNotes,
+                            RemovalContext.NOT_SAVED, onComplete);
+                        return;
+                    }
                     if (finalSold) {
                         dispatchInventorySellStack(client, scanned, index + 1, remover, button,
                             soldCount + 1, skippedCount, lostCount, lossNotes, onComplete);

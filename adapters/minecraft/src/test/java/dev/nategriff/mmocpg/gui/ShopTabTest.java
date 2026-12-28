@@ -672,6 +672,17 @@ class ShopTabTest {
         /** The player leaves the world once this many removals have been attempted. */
         private int leavesAfter = Integer.MAX_VALUE;
 
+        /** Vault requests seen when each world save ran, and what the save answers. */
+        private final List<Integer> requestsAtSave = new ArrayList<>();
+        private List<String> vaultRequests = List.of();
+        private boolean saveSucceeds = true;
+
+        @Override
+        public boolean saveWorld() {
+            requestsAtSave.add(vaultRequests.size());
+            return saveSucceeds;
+        }
+
         @Override
         public boolean playerStillHere() {
             return attemptedSlots.size() < leavesAfter;
@@ -716,6 +727,17 @@ class ShopTabTest {
         private final List<InventoryScanner.ScannedStack> stacks = new ArrayList<>();
         /** The player leaves the world once this many adjustments have been confirmed. */
         private int leavesAfter = Integer.MAX_VALUE;
+
+        /** Vault requests seen when each world save ran, and what the save answers. */
+        private final List<Integer> requestsAtSave = new ArrayList<>();
+        private List<String> vaultRequests = List.of();
+        private boolean saveSucceeds = true;
+
+        @Override
+        public boolean saveWorld() {
+            requestsAtSave.add(vaultRequests.size());
+            return saveSucceeds;
+        }
 
         @Override
         public boolean playerStillHere() {
@@ -1230,6 +1252,48 @@ class ShopTabTest {
     // vault-side via catalog.ReverseLookup -- see shop_test.go's own new
     // coverage for that half) and capped at the selected quantity.
     // ---------------------------------------------------------------------
+
+    /** A crash after the vault call must not bring the stack back, so the save comes first. */
+    @Test
+    void theWorldIsSavedBeforeEachSale() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.vaultRequests = sellDirectRequests;
+        sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+        assertEquals(List.of(0, 1), removed.requestsAtSave);
+
+        sellDirectRequests.clear();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.vaultRequests = sellDirectRequests;
+        tab.sellRowFromInventory(client, COAL, 10, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), r -> { });
+        drainInventorySell();
+        assertEquals(List.of(0, 1), adjusted.requestsAtSave);
+    }
+
+    /** The removed stack is paid for anyway, since it is gone, but no further stack is put at risk. */
+    @Test
+    void aFailedWorldSaveStopsASellRunAfterTheCurrentStack() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.saveSucceeds = false;
+        ShopTab.InventorySellResult bulk = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, bulk.soldCount());
+        assertTrue(tab.inventorySellStatus().contains("could not be saved"), tab.inventorySellStatus());
+
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.saveSucceeds = false;
+        AtomicReference<ShopTab.RowSellResult> row = new AtomicReference<>();
+        tab.sellRowFromInventory(client, COAL, 10, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), row::set);
+        drainInventorySell();
+        assertEquals(List.of(0), adjusted.confirmedSlots);
+        assertEquals(5, row.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("could not be saved"), tab.statusMessage());
+    }
 
     /** The stack already removed is still sold, and nothing after it is touched. */
     @Test

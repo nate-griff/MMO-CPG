@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -777,10 +778,16 @@ public class ImportTab implements VaultTab {
         for (InventoryScanner.ScannedStack stack : selectedStacks()) {
             expected.put(stack.slotIndex(), stack.item());
         }
+        IntegratedServer server = WorldSave.hostedServer();
         importSelected(currentScreen.client(), new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
                 return Minecraft.getInstance().player == player;
+            }
+
+            @Override
+            public boolean saveWorld() {
+                return WorldSave.saveAndWait(server);
             }
 
             @Override
@@ -1060,6 +1067,7 @@ public class ImportTab implements VaultTab {
                 VaultApiClient.ImportResult result = null;
                 boolean interrupted = false;
                 Exception failure = null;
+                boolean saved = remover.saveWorld();
                 try {
                     result = client.importItems(List.of(stack.item()));
                 } catch (InterruptedException e) {
@@ -1097,6 +1105,11 @@ public class ImportTab implements VaultTab {
                         return;
                     }
                     if (finalResult != null && size(finalResult.imported()) == 1 && size(finalResult.rejected()) == 0) {
+                        if (!saved) {
+                            finishImportRun(importedCount + 1, rejectedCount, rejectionReasons,
+                                RemovalContext.NOT_SAVED, myGeneration, onComplete);
+                            return;
+                        }
                         // A single-element request can only produce a single-element
                         // response, so this imported item is unambiguously the stack
                         // that was just confirmed removed. Nothing to reconcile.
