@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException;
  * started from {@code cmd/vault/main.go} on a 60s tick). A session that has
  * heartbeated or been claimed, and then goes quiet for 5 minutes, is flipped to
  * {@code Abandoned} and every item it holds is put into {@code Locked}, a state
- * Phase 1 ships no recovery tooling for. A session that never did either returns
+ * only an administrator can release. A session that never did either returns
  * its items to {@code Stored} after an hour.
  *
  * <ul>
@@ -212,7 +212,9 @@ public class CheckoutSessionKeeper {
     /**
      * One heartbeat: pings the vault if, and only if, the open session is one
      * whose items this install has given out but not yet closed, i.e. {@link
-     * PendingReconcileTracker#pendingClaimedStates} has a record for it.
+     * PendingReconcileTracker#pendingClaimedStates} has a record for it, or one
+     * whose claim the vault may have recorded without this process learning of
+     * it ({@link PendingReconcileTracker#isClaimUnresolved}).
      *
      * <p>An unclaimed session is left alone (see the class javadoc). So is one
      * with a claim in flight: the claim itself counted as a heartbeat, and if
@@ -252,7 +254,8 @@ public class CheckoutSessionKeeper {
                 // CheckoutTab.build applies to the same response.
                 return;
             }
-            if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(session.id()) == null) {
+            if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(session.id()) == null
+                    && !PendingReconcileTracker.INSTANCE.isClaimUnresolved(session.id())) {
                 return;
             }
             client.heartbeat(session.id(), List.of());

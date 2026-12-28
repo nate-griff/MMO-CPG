@@ -2100,7 +2100,7 @@ public class CheckoutTab implements VaultTab {
             }
             resolved.add(new GiveDispatch(
                 sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item()),
-                referenceStack(sessionItem.nativeItemId()).getItem().getDefaultMaxStackSize()));
+                referenceStack(sessionItem.nativeItemId()).getMaxStackSize()));
         }
         List<GiveDispatch> dispatches = thatFit(resolved, dispatcher);
         if (dispatches.isEmpty() && !resolved.isEmpty()) {
@@ -2210,6 +2210,9 @@ public class CheckoutTab implements VaultTab {
                         message = "Another game window has claimed this checkout session, so nothing was given.";
                     } else {
                         message = "The vault did not accept the claim, so nothing was given: " + finalFailure;
+                        // The answer may have been lost after the vault
+                        // recorded the claim.
+                        PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
                     }
                     abortClaim(sessionId, button, finalClosed, message);
                 } else if (!stillHere) {
@@ -2252,9 +2255,11 @@ public class CheckoutTab implements VaultTab {
     private static void releaseUnclaimedSession(VaultApiClient client, String sessionId) {
         try {
             client.reconcile(sessionId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
+            PendingReconcileTracker.INSTANCE.clear(sessionId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
+            PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
             MmoCpgMod.LOGGER.warn("could not return the unclaimed checkout session {}", sessionId, e);
         }
     }
@@ -2464,6 +2469,9 @@ public class CheckoutTab implements VaultTab {
             } else {
                 PendingReconcileTracker.INSTANCE.recordFailure(sessionId, claimedStates);
             }
+        } else if (!closed) {
+            // Nothing was given, but the session is still claimed.
+            PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
         }
         button.active = false;
         button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
@@ -2720,7 +2728,7 @@ public class CheckoutTab implements VaultTab {
      * of them into the same 404 as a genuine failure: 200 (already
      * Reconciled — idempotent replay, handled by the existing success path
      * above), 409 (swept to Abandoned by the vault's own abandon sweeper —
-     * its items are already back in Stored, so there is nothing left to
+     * its items are Locked or back in Stored, so there is nothing left to
      * reconcile, ever), and 404 (the session record itself no longer exists
      * at all). Both of the latter are permanently terminal: no number of
      * further presses can ever turn either into a success, so this method
@@ -2777,7 +2785,7 @@ public class CheckoutTab implements VaultTab {
         } else if (vaultStatusCode != null && vaultStatusCode == 409 && result.isAbandonedConflict()) {
             // #106: the vault's abandon sweeper has already reclaimed this
             // session (Task 3 Should-fix #4's distinct 409) — its items are
-            // already back in Stored, so no further retry could ever
+            // Locked or back in Stored, so no further retry could ever
             // reconcile it. Replace closeSession's generic "(warning: ...
             // vault API error 409: ...)" text with one clear, honest sentence
             // instead of leaving the raw error alongside it.

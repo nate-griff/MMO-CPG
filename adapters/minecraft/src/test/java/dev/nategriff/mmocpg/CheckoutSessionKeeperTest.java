@@ -247,6 +247,23 @@ class CheckoutSessionKeeperTest {
         }
     }
 
+    @Test
+    void heartbeatTickKeepsASessionWithAnUnresolvedClaimAlive(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        AtomicReference<String> heartbeatBody = new AtomicReference<>();
+        AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
+
+        PendingReconcileTracker.INSTANCE.markClaimUnresolved(SESSION_ID);
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            assertDoesNotThrow(keeper::heartbeatTick);
+
+            assertEquals(1, heartbeats.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
     // --- disconnect -----------------------------------------------------------
 
     /**

@@ -1543,6 +1543,7 @@ public class ShopTab implements VaultTab {
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
+            .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,

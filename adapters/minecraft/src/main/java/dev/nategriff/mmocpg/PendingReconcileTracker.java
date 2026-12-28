@@ -301,6 +301,8 @@ public final class PendingReconcileTracker {
      */
     private final Set<String> claimInFlight = ConcurrentHashMap.newKeySet();
 
+    private final Set<String> unresolvedClaims = ConcurrentHashMap.newKeySet();
+
     /**
      * When each {@link #pending} entry was recorded ({@link
      * System#currentTimeMillis()}), mirrored to disk alongside it purely for
@@ -765,6 +767,7 @@ public final class PendingReconcileTracker {
         if (sessionId == null) {
             return;
         }
+        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
             pending.remove(sessionId);
@@ -774,6 +777,23 @@ public final class PendingReconcileTracker {
         } finally {
             diskLock.unlock();
         }
+    }
+
+    /**
+     * Records that the vault may hold a claim on {@code sessionId} although
+     * nothing was given out, for example because its answer was lost. The
+     * keeper heartbeats such a session so the sweeper does not Lock its items
+     * while the player can still retry or leave the world. Kept in memory only:
+     * a process that ends takes its retry with it.
+     */
+    public void markClaimUnresolved(String sessionId) {
+        if (sessionId != null) {
+            unresolvedClaims.add(sessionId);
+        }
+    }
+
+    public boolean isClaimUnresolved(String sessionId) {
+        return sessionId != null && unresolvedClaims.contains(sessionId);
     }
 
     /**
@@ -802,6 +822,7 @@ public final class PendingReconcileTracker {
         if (sessionId == null) {
             return;
         }
+        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
             claimInFlight.add(sessionId);
