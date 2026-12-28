@@ -81,12 +81,15 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 
 ## Phase 2 — Stardew Valley: first real interop demo
 
+**Status:** the [design](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) is merged; nothing is built.
+
 - SMAPI mod for Stardew Valley. Client-embedded adapter, singleplayer save, zero hosting required — this is deliberately the lowest-friction second integration, to prove the vault + translation loop end-to-end before adding any server-side complexity.
-- Write `ImportRule` sets for both Minecraft and Stardew Valley (what crosses, what's blocked, tier caps).
+- The first version sells crops and buys goods. No Stardew items are stored yet, and coins are what cross between the games ([Decisions](Decisions) #30).
 - Stardew's adapter is client-only, so it may import and sell-direct only on a solo or friends' vault ([Decisions](Decisions) #24).
-- Some vault work comes first; see [the work the adapter requirements assume](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md#vault-work-these-rules-assume).
-- Full checkout flow end-to-end: web dashboard eligibility check → checkout → claim in-game → heartbeat → reconcile.
-- **Stardew resource shop:** a curated allowlist of base crops, same buy/sell rules as Minecraft's shop, same Admin Backend for retuning prices. With two games now sharing one coin ledger, this is the first point where "sell in one game, spend in another" is actually demonstrable end-to-end.
+- Some vault work comes first, starting with request keys ([#104](https://github.com/nate-griff/MMO-CPG/issues/104)); see [the design's list](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md#vault-and-dashboard-work).
+- Buying runs the checkout flow: buy with coins, order the delivery in game, and open the parcel once the vault has recorded it. Purchases arrive the next morning.
+- **Stardew resource shop:** a short list of base crops, normal quality only, paid when the player sleeps. Same buy and sell rules as Minecraft's shop, same Admin Backend for retuning prices. With two games sharing one coin ledger, this is the first point where "sell in one game, spend in another" is demonstrable end to end.
+- Real-game tests run on a private machine with the maintainer's own copy ([Decisions](Decisions) #37).
 
 **Done when:** you sell an ore in Minecraft and spend the resulting coins in Stardew's shop. This is the "it actually works" milestone — the demo you'd show someone to explain the whole idea in 30 seconds. Moving items themselves between games comes after coins, with its own design.
 

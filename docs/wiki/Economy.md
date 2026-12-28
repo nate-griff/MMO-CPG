@@ -18,8 +18,8 @@ A shared currency sidesteps that for the common case: sell something in one game
 
 A player has one coin balance (`Wallet`, see [Architecture](Architecture)), shared across every game — not a separate balance per game. Two ways to spend or acquire coins, and a given game adapter can support either, both, or neither depending on what makes sense for it:
 
-1. **Ratio conversion to/from a game's native currency** — e.g. convert vault coins to Fallout caps at a set ratio, or convert caps earned in-game back to coins. Makes sense for games with their own meaningful in-game currency (Fallout's caps, Stardew's gold).
-2. **Direct coin-for-item spend** — buy an allowlisted resource item (e.g. ammo) straight with coins, no native-currency detour. Makes sense for games without a strong native currency of their own (Minecraft, Rust).
+1. **Ratio conversion to/from a game's native currency** — e.g. convert vault coins to Fallout caps at a set ratio, or convert caps earned in-game back to coins. Makes sense for games with their own meaningful in-game currency (Fallout's caps). Stardew gold is the exception: it has no exchange with coins ([Decisions](Decisions) #35).
+2. **Direct coin-for-item spend** — buy an allowlisted resource item (e.g. ammo) straight with coins, no native-currency detour. Makes sense for games without a strong native currency of their own (Minecraft, Rust), and is how Stardew will work.
 
 Coins are earned by selling allowlisted resources through the [resource shop](#resource-shop) below — there's no other minting path (no faucet, and no buying coins with real money). Coins have no monetary value. The only thing that may ever be paid for is access to the maintainer's own servers, to cover hosting ([Decisions](Decisions) #26).
 

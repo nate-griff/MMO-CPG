@@ -35,6 +35,14 @@
 | 27 | Merge review | Every pull request gets a review from a fresh agent that did not write it, and then the maintainer decides whether to merge ([merge review](https://github.com/nate-griff/MMO-CPG/blob/main/docs/merge-review.md)) | Changes written by agents still get an independent check and a human final say |
 | 28 | Recovering `Locked` items (former open question C) | Settled for now with [#5](https://github.com/nate-griff/MMO-CPG/issues/5) closed: an admin returns or discards `Locked` items on the admin site. A sweeper `Locks` items of a session that heartbeated and then went silent for 5 minutes, and returns a never-claimed checkout to `Stored` after an hour ([Architecture](Architecture) §4) | #5 was closed without a separate design pass; Phase 5 can revisit it if manual recovery proves too limited |
 | 29 | Adapter requirements format | One document, not an overview plus five. A third-class adapter meets only the rules marked for all tiers ([adapter requirements](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md)) | Written as one document in [PR #126](https://github.com/nate-griff/MMO-CPG/pull/126), and #48 to #54 were closed against it |
+| 30 | Stardew: first version | Selling crops and buying from the price list. No Stardew items are stored yet ([Stardew design](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md)) | Reaches the goal of spending Minecraft coins in Stardew with the least to build |
+| 31 | Stardew: when a trade takes effect | A sale pays when the player sleeps, and a purchase arrives the next morning | Stardew saves only overnight, so anything earlier could be undone by quitting |
+| 32 | Stardew: multiplayer | Singleplayer only at first | A farmhand's changes are saved only when the host saves |
+| 33 | Request keys ([#104](https://github.com/nate-griff/MMO-CPG/issues/104)) and Stardew | Built before the Stardew adapter | A sale may be sent again after a reload, and must pay once |
+| 34 | Where an item can be checked out to | Only the game it came from, for now. Not enforced yet | Item-to-item transfer is not designed |
+| 35 | Coins and Stardew gold | No exchange | Late-game gold is plentiful enough to swamp coins |
+| 36 | Stardew: which crops sell | Normal quality only at first | A better crop is never sold at the basic price |
+| 37 | Stardew: real-game tests | On a private machine with the maintainer's own copy, after checking the store's terms before automating | The game is paid, and its files can't go into a public repository |
 
 ## Open — needs a decision before the relevant phase starts
 

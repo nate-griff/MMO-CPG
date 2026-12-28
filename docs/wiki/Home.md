@@ -17,6 +17,7 @@ This wiki is the canonical home for the project's design. Read in this order:
 
 - [Item custody and translation rules](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md): how items move and how they are stored and translated.
 - [Adapter requirements](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-adapter-requirements-design.md): what a new game adapter must do.
+- [Stardew Valley adapter design](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md): the second game's first version.
 - [Cross-game translation notes](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-cross-game-translation-design.md): what comes after coins.
 
 **Using and running it:**
