@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -292,7 +293,7 @@ public class VaultApiClient {
 
     private <T> T request(String method, String path, Object body, Class<T> responseType, String requestKey)
             throws IOException, InterruptedException {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path))
+        HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint(path))
             .header("Content-Type", "application/json")
             .timeout(REQUEST_TIMEOUT);
         if (bearerToken != null) {
@@ -353,10 +354,30 @@ public class VaultApiClient {
         if (resp.statusCode() >= 400) {
             throw new VaultApiException(resp.statusCode(), resp.body());
         }
+        // Checked for every call, because one whose answer is not parsed would
+        // otherwise take a redirect or a proxy's web page for success.
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new VaultApiException(resp.statusCode(),
+                "the vault address redirects elsewhere; set it to the final address");
+        }
+        if (isWebPage(resp)) {
+            throw new VaultApiException(resp.statusCode(), "the answer was a web page, not the vault");
+        }
         if (responseType == Void.class) {
             return null;
         }
         return gson.fromJson(resp.body(), responseType);
+    }
+
+    /** A base URL is often pasted with a trailing slash; doubling it would miss every API route. */
+    private URI endpoint(String path) {
+        return URI.create(String.valueOf(baseUrl).trim().replaceAll("/+$", "") + path);
+    }
+
+    private static boolean isWebPage(HttpResponse<String> resp) {
+        return resp.headers().firstValue("Content-Type")
+            .map(type -> type.trim().toLowerCase(Locale.ROOT).startsWith("text/html"))
+            .orElse(false);
     }
 
     private static long elapsedMillis(long startNanos) {
@@ -364,6 +385,8 @@ public class VaultApiClient {
     }
 
     public static class VaultApiException extends IOException {
+        private static final int MAX_DISPLAY_LENGTH = 200;
+
         public final int statusCode;
         /**
          * The raw response body the vault sent alongside {@link #statusCode},
@@ -372,15 +395,22 @@ public class VaultApiClient {
          * two same-status-code failures apart — e.g. {@code
          * CheckoutTab.closeSession} distinguishing the vault's two distinct
          * 409 causes on {@code Reconcile} — can inspect the body directly.
-         * {@link #getMessage()}'s format is unchanged by this addition; this
-         * is purely an additional, more structured way to reach the same
-         * value already folded into that string.
+         * {@link #getMessage()} carries a shortened copy of it.
          */
         public final String body;
         public VaultApiException(int statusCode, String body) {
-            super("vault API error " + statusCode + ": " + body);
+            super("vault API error " + statusCode + ": " + forDisplay(body));
             this.statusCode = statusCode;
             this.body = body;
+        }
+
+        /** The message is drawn on screen, and a proxy in front of the vault can answer with a whole page. */
+        private static String forDisplay(String body) {
+            String text = String.valueOf(body).strip();
+            if (text.startsWith("<")) {
+                return "(web page)";
+            }
+            return text.length() <= MAX_DISPLAY_LENGTH ? text : text.substring(0, MAX_DISPLAY_LENGTH) + "...";
         }
     }
 
@@ -498,6 +528,11 @@ public class VaultApiClient {
                 ClaimResponse.class);
         } catch (JsonParseException e) {
             response = null;
+        } catch (VaultApiException e) {
+            if (e.statusCode < 200 || e.statusCode >= 300) {
+                throw e;
+            }
+            response = null;
         }
         // A vault without this route can answer 200 with its web page, so only
         // an explicit confirmation counts.
@@ -512,10 +547,12 @@ public class VaultApiClient {
     /**
      * Closes a session. If it was claimed with a different {@code claimId}, the
      * vault answers 409 and changes nothing. An unclaimed session ignores it.
+     * {@code null} means this process has not claimed the session: the vault
+     * then closes it only if nobody has.
      */
     public void reconcile(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
         request("POST", "/api/sessions/" + sessionId + "/reconcile",
-            Map.of("items", states, "claimId", claimId), Void.class);
+            claimId == null ? Map.of("items", states) : Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     public List<ShopListing> getShopListing(String gameId) throws IOException, InterruptedException {

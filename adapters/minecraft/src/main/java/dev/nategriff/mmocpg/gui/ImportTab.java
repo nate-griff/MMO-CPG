@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.MmoCpgMod;
 import dev.nategriff.mmocpg.PendingRequests;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
@@ -801,7 +802,7 @@ public class ImportTab implements VaultTab {
         importSelected(currentScreen.client(), new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
-                return Minecraft.getInstance().player == player;
+                return InventoryScanner.isLivingPlayer(player);
             }
 
             @Override
@@ -1132,14 +1133,15 @@ public class ImportTab implements VaultTab {
                 renderThreadExecutor.execute(() -> {
                     if (waiting) {
                         finishImportRun(importedCount, rejectedCount, rejectionReasons,
-                            "the item was removed from your inventory, but the vault did not take it yet — "
-                                + "it is saved and will be sent again automatically",
+                            rowLabel(stack.item()) + " was removed from your inventory, but the vault did not "
+                                + "take it yet — it is saved and will be sent again automatically",
                             myGeneration, onComplete);
                         return;
                     }
                     if (finalInterrupted) {
                         finishImportRun(importedCount, rejectedCount, rejectionReasons,
-                            "the item was removed from your inventory, but confirming the vault transfer was "
+                            rowLabel(stack.item()) + " was removed from your inventory, but "
+                                + "confirming the vault transfer was "
                                 + "interrupted — this item may be lost, please report this",
                             myGeneration, onComplete);
                         return;
@@ -1151,7 +1153,8 @@ public class ImportTab implements VaultTab {
                         // here also keeps an unreachable vault to one connect
                         // timeout instead of one per remaining selected stack.
                         finishImportRun(importedCount, rejectedCount, rejectionReasons,
-                            "the item was removed from your inventory, but the vault call failed ("
+                            rowLabel(stack.item()) + " was removed from your inventory, but "
+                                + "the vault call failed ("
                                 + finalFailure.getMessage() + ") — this item may be lost, please report this",
                             myGeneration, onComplete);
                         return;
@@ -1176,7 +1179,8 @@ public class ImportTab implements VaultTab {
                         Set<String> lossReasons = new LinkedHashSet<>();
                         collectReasons(finalResult, lossReasons);
                         finishImportRun(importedCount, rejectedCount + 1, rejectionReasons,
-                            "the item was removed from your inventory, but the vault did not accept it ("
+                            rowLabel(stack.item()) + " was removed from your inventory, but "
+                                + "the vault did not accept it ("
                                 + String.join("; ", lossReasons) + ") — this item may be lost, please report this",
                             myGeneration, onComplete);
                     }
@@ -1209,6 +1213,12 @@ public class ImportTab implements VaultTab {
         int myGeneration,
         Consumer<ImportRunResult> onComplete
     ) {
+        if (abortReason != null) {
+            // The status below is only shown on the tab view that started the
+            // run, so a run that outlives it would otherwise lose an item
+            // without a trace.
+            MmoCpgMod.LOGGER.warn("import stopped early: {}", abortReason);
+        }
         if (myGeneration == buildGeneration) {
             StringBuilder status = new StringBuilder()
                 .append("Imported ").append(importedCount)

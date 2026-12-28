@@ -459,14 +459,16 @@ public class InventoryScanner {
         confirmSlotState(() -> player.getInventory().getItem(slotIndex),
             lateNeedsFewer(expectEmptySlot(), () -> countHeld(player, before), heldAtMost),
             delayScheduler, renderThreadExecutor,
-            confirmed -> onResult.accept(confirmed && stillTheLivingPlayer(player)));
+            confirmed -> onResult.accept(confirmed && isLivingPlayer(player)));
     }
 
     /**
-     * A death empties the inventory too, and drops it on the ground, so nothing
+     * Whether {@code player} is still the one in the world, and alive.
+     *
+     * <p>A death empties the inventory too, and drops it on the ground, so nothing
      * read from a dead or replaced player counts as removed by the command.
      */
-    private static boolean stillTheLivingPlayer(LocalPlayer player) {
+    public static boolean isLivingPlayer(LocalPlayer player) {
         return Minecraft.getInstance().player == player && player.isAlive();
     }
 
@@ -640,7 +642,7 @@ public class InventoryScanner {
             lateNeedsFewer(expectReducedTo(item.nativeItemId(), remainingQuantity),
                 () -> countHeld(player, before), heldAtMost),
             delayScheduler, renderThreadExecutor,
-            confirmed -> onResult.accept(confirmed && stillTheLivingPlayer(player)));
+            confirmed -> onResult.accept(confirmed && isLivingPlayer(player)));
     }
 
     /**

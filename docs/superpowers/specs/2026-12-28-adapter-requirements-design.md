@@ -134,7 +134,6 @@ A new game needs more than a mod. Today:
 | Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
 | A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
 | Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
-| An operator setting that limits client-only import and `sell-direct` to solo or friends' vaults | [Decisions](#decisions) | Phase 1.5 |
 | Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
 | Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
 | One price check across all games | custody rule 7 | Phase 2 |
@@ -147,7 +146,7 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 
 **What it needs:** a server entrypoint in `adapters/minecraft-server/mod`; a client-to-server protocol for claim, import, buy and sell (#90, not designed yet); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
 
-**What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and client-only imports limited to solo or friends' vaults.
+**What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and imports trusted within one vault only.
 
 **Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed, and server mod code follows the request key.
 
@@ -158,10 +157,8 @@ Made by the maintainer on 2026-12-28. None is built yet.
 | Question | Decision |
 |---|---|
 | How does a game server prove who it is? | It has its own credential, and each player approves the link once |
-| On a shared vault, may a client-only adapter still import? | No. Client-only imports are allowed only on a solo or friends' vault |
+| May a client-only adapter still import? | Yes, into the vault it is linked to. Nothing from another vault is trusted until federation, much later. This replaces the earlier limit to solo or friends' vaults |
 | Is the request key required before 1.5 ships? | Yes, it is built first |
-
-This draft goes further than those, and the maintainer has not approved it: the same limit applies to `sell-direct`, which trusts the client just as import does, and an operator setting controls both.
 
 ## Open decisions
 
