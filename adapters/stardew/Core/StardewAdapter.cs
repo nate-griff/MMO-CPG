@@ -15,7 +15,9 @@ public sealed partial class StardewAdapter
     private readonly IGameWorld game;
     private readonly IVaultClient vault;
     private readonly VaultSettings settings;
+    private readonly DeliveryStore deliveries;
     private readonly IReadOnlyCollection<string> refuseBesideMods;
+    private readonly Func<DateTimeOffset>? now;
     private readonly ConcurrentQueue<string> messages = new();
 
     private Farm? farm;
@@ -30,11 +32,19 @@ public sealed partial class StardewAdapter
     /// Ids of mods that save during the day. The list is not decided yet, so the
     /// mod ships it empty (PLAT-1).
     /// </param>
-    public StardewAdapter(IGameWorld game, IVaultClient vault, VaultSettings settings, IReadOnlyCollection<string>? refuseBesideMods = null)
+    public StardewAdapter(
+        IGameWorld game,
+        IVaultClient vault,
+        VaultSettings settings,
+        DeliveryStore deliveries,
+        IReadOnlyCollection<string>? refuseBesideMods = null,
+        Func<DateTimeOffset>? now = null)
     {
         this.game = game;
         this.vault = vault;
         this.settings = settings;
+        this.deliveries = deliveries;
+        this.now = now;
         this.refuseBesideMods = refuseBesideMods ?? Array.Empty<string>();
     }
 
@@ -81,16 +91,24 @@ public sealed partial class StardewAdapter
             return;
         }
         current.Box.BeginSave();
+        current.Delivery.OnSaving();
         this.Write(current);
     }
 
     /// <summary>The save is on disk. Follow with <see cref="SyncAsync"/>.</summary>
-    public void OnSaved() => this.farm?.Box.CompleteSave();
-
-    public void OnReturnedToTitle()
+    public void OnSaved()
     {
+        this.farm?.Box.CompleteSave();
+        this.farm?.Delivery.CompleteSave();
+    }
+
+    /// <summary>Returns a task that sends back what no save holds.</summary>
+    public Task OnReturnedToTitle()
+    {
+        var left = this.farm;
         this.farm = null;
         this.inactiveReason = "Load a farm first.";
+        return left is null ? Task.CompletedTask : Task.Run(() => left.Delivery.CloseAsync());
     }
 
     /// <summary>Call every game tick.</summary>
@@ -99,6 +117,7 @@ public sealed partial class StardewAdapter
         if (this.farm is { } current && !this.game.IsMultiplayer)
         {
             this.HandBackRefused(current);
+            this.TellDeliveryNews(current);
             this.Write(current);
         }
         if (this.settingsChanged)
@@ -134,6 +153,8 @@ public sealed partial class StardewAdapter
         }
         var report = await current.Box.FlushAsync(this.vault, () => this.settings.Identity, cancel).ConfigureAwait(false);
         this.Announce(report);
+        await current.Delivery.HeartbeatAsync(cancel).ConfigureAwait(false);
+        await current.Delivery.ResumeAsync(cancel).ConfigureAwait(false);
     }
 
     /// <summary>Moves the held stack into the sell box. It sells after the next sleep.</summary>
@@ -247,7 +268,8 @@ public sealed partial class StardewAdapter
 
     private Farm LoadFarm(string farmId, AdapterSaveData? data)
     {
-        return new Farm(farmId, new SellOutbox(data?.SellBox)) { Written = data };
+        var delivery = new DeliveryMachine(this.vault, () => this.settings.Identity, this.deliveries, farmId, data?.Parcels, this.now);
+        return new Farm(farmId, new SellOutbox(data?.SellBox), delivery) { Written = data };
     }
 
     private void Announce(SellReport report)
@@ -289,23 +311,26 @@ public sealed partial class StardewAdapter
         current.Written = data;
     }
 
-    private AdapterSaveData Snapshot(Farm current) => new(current.Box.Entries);
+    private AdapterSaveData Snapshot(Farm current) => new(current.Box.Entries, current.Delivery.Parcels);
 
-    private static bool IsEmpty(AdapterSaveData data) => data.SellBox.Count == 0;
+    private static bool IsEmpty(AdapterSaveData data) => data.SellBox.Count == 0 && data.Parcels is null or { Count: 0 };
 
     private static bool Same(AdapterSaveData first, AdapterSaveData second) =>
-        first.SellBox.SequenceEqual(second.SellBox);
+        first.SellBox.SequenceEqual(second.SellBox)
+        && (first.Parcels ?? Array.Empty<ParcelData>()).SequenceEqual(second.Parcels ?? Array.Empty<ParcelData>());
 
     private sealed class Farm
     {
-        public Farm(string id, SellOutbox box)
+        public Farm(string id, SellOutbox box, DeliveryMachine delivery)
         {
             this.Id = id;
             this.Box = box;
+            this.Delivery = delivery;
         }
 
         public string Id { get; }
         public SellOutbox Box { get; }
+        public DeliveryMachine Delivery { get; }
 
         /// <summary>What the game's copy of the adapter data holds.</summary>
         public AdapterSaveData? Written { get; set; }

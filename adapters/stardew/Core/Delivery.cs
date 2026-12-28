@@ -250,6 +250,13 @@ public sealed class DeliveryMachine
     /// <summary>The save is on disk. Now the vault can be told.</summary>
     public Task OnSavedAsync(CancellationToken cancel = default)
     {
+        this.CompleteSave();
+        return this.ResumeAsync(cancel);
+    }
+
+    /// <summary>The first half of <see cref="OnSavedAsync"/>, which makes no call.</summary>
+    public void CompleteSave()
+    {
         lock (this.gate)
         {
             if (this.pending is { InSave: true } going)
@@ -258,7 +265,6 @@ public sealed class DeliveryMachine
                 this.pending = null;
             }
         }
-        return this.ResumeAsync(cancel);
     }
 
     /// <summary>

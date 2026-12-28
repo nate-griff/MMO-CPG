@@ -29,7 +29,10 @@ public sealed class ModEntry : Mod
 
         this.game = new SmapiGame(helper, this.Monitor);
         this.client = new VaultClient(settings);
-        this.adapter = new StardewAdapter(this.game, this.client, settings, this.config.RefuseBesideMods);
+        // Outside the saves and the Mods folder, so that an older save or a mod
+        // update cannot take the records with it.
+        var deliveries = new DeliveryStore(Path.Combine(Constants.DataPath, "MmoCpg", "deliveries.json"));
+        this.adapter = new StardewAdapter(this.game, this.client, settings, deliveries, this.config.RefuseBesideMods);
         this.menus = new Menus(this.adapter, this.Run);
         this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
 
@@ -50,7 +53,8 @@ public sealed class ModEntry : Mod
         helper.Events.GameLoop.ReturnedToTitle += (_, _) =>
         {
             this.menus.Forget();
-            this.adapter.OnReturnedToTitle();
+            var closing = this.adapter.OnReturnedToTitle();
+            this.Run(_ => closing);
         };
         helper.Events.GameLoop.UpdateTicked += (_, _) => this.OnTick();
         helper.Events.Input.ButtonPressed += (_, e) =>

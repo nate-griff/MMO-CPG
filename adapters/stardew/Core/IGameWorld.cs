@@ -44,4 +44,4 @@ public interface IGameWorld
 }
 
 /// <summary>What the adapter keeps inside a save.</summary>
-public record AdapterSaveData(IReadOnlyList<SellEntry> SellBox);
+public record AdapterSaveData(IReadOnlyList<SellEntry> SellBox, IReadOnlyList<ParcelData>? Parcels = null);
