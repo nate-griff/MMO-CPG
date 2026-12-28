@@ -111,7 +111,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 
 ## Tiers at a glance
 
-- **Third class:** value moves at entry or exit, with no in-game screen and no items. Meets the All rows. The currency conversion it needs does not exist in the vault yet. †
+- **Third class:** value moves at entry or exit, with no in-game screen and no items. Meets the All rows. It cannot be earned until the vault has the currency conversion it needs. †
 - **Second class:** adds an in-game screen, common items both ways and selling. Meets All and 2+.
 - **First class:** adds a full, maintained catalog and a balanced shop. Meets All and 2+.
 
