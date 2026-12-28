@@ -33,9 +33,10 @@ func HashAdapterToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// RequireAdapterTokenOrSession accepts either an existing cookie session
-// (dashboard) or an `Authorization: Bearer <token>` adapter token (mod),
-// so both callers can share the same /api routes. On a valid bearer token it
+// RequireAdapterTokenOrSession accepts an existing cookie session (dashboard),
+// an `Authorization: Bearer <token>` adapter token (mod), or a game server
+// acting for a player who approved it (see servercred.go), so all of them can
+// share the same /api routes. On a valid Authorization header it
 // resolves the caller into the request context (see CallerFrom)
 // rather than the session store -- the mod never sends or stores cookies, so
 // writing to the session on every bearer-authenticated request would mint a
@@ -47,6 +48,15 @@ func RequireAdapterTokenOrSession(sessions *scs.SessionManager, queries *db.Quer
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if sessions.GetString(r.Context(), SessionKeyPlayerID) != "" {
 				next.ServeHTTP(w, r)
+				return
+			}
+
+			if secret, ok := serverSecret(r); ok {
+				caller, ok := requireServerCaller(w, r, queries, secret)
+				if !ok {
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerContextKey, caller)))
 				return
 			}
 

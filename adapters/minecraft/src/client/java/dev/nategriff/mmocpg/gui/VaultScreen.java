@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.LinkManager;
+import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.VaultApiClient;
 import dev.nategriff.mmocpg.WalletHud;
 import net.minecraft.client.gui.Font;
@@ -58,6 +59,9 @@ public class VaultScreen extends Screen {
     private final WalletHud walletHud;
     private final List<VaultTab> tabs;
     private VaultTab activeTab;
+    /** The server that does the vault work, or null on one that does not and in singleplayer. */
+    private final ServerGateway server;
+    private int seenVersion;
 
     /**
      * Built at most once per screen, by {@link #client()}. Every
@@ -86,11 +90,40 @@ public class VaultScreen extends Screen {
         super(Component.literal("MMO CPG Vault"));
         this.linkManager = linkManager;
         this.walletHud = walletHud;
+        this.server = ServerGateway.active() ? ServerGateway.get() : null;
+        if (server != null) {
+            this.tabs = List.of(new MyVaultTab(), new ServerImportTab(server), new ServerCheckoutTab(server),
+                new ServerShopTab(server), new ServerLinkTab(server));
+            boolean unlinked = server.status() != null && !server.status().linked();
+            this.activeTab = tabs.get(unlinked ? tabs.size() - 1 : 0);
+            this.seenVersion = server.version();
+            return;
+        }
         boolean linked = linkManager.getState() == LinkManager.State.LINKED;
         this.tabs = linked
             ? List.of(new MyVaultTab(), new ImportTab(), new CheckoutTab(), new ShopTab(), new LinkTab())
             : List.of(new LinkTab());
         this.activeTab = tabs.get(0);
+    }
+
+    /** Follows what the server says, and changes over if the server's offer arrived after this screen opened. */
+    @Override
+    public void tick() {
+        super.tick();
+        if ((server != null) != ServerGateway.active()) {
+            activeTab.discard();
+            this.minecraft.gui.setScreen(new VaultScreen(linkManager, walletHud));
+        } else if (server != null && server.version() != seenVersion) {
+            rebuild();
+        }
+    }
+
+    /** Builds the active tab again, as after a resize. */
+    void rebuild() {
+        if (server != null) {
+            seenVersion = server.version();
+        }
+        this.rebuildWidgets();
     }
 
     public LinkManager linkManager() {

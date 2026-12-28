@@ -210,6 +210,10 @@ public class WalletHud {
      * {@code CheckoutSessionKeeper.heartbeatTick} offers.
      */
     void pollTick() {
+        // The server sends the balance.
+        if (ServerGateway.active()) {
+            return;
+        }
         if (linkManager.getState() != LinkManager.State.LINKED) {
             // No token to authenticate with, so there is nothing this could ask.
             // Note this returns without publishing rather than clearing: an
@@ -263,7 +267,7 @@ public class WalletHud {
      * method reference.
      */
     void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
-        Long balance = this.lastKnownBalance;
+        Long balance = lastKnownBalance();
         if (balance == null) {
             // Nothing has come back yet. Drawing a placeholder would be claiming
             // to know something; drawing a zero would be claiming to know
@@ -292,7 +296,7 @@ public class WalletHud {
      * for free.
      */
     public Long lastKnownBalance() {
-        return lastKnownBalance;
+        return ServerGateway.active() ? ServerGateway.get().balance() : lastKnownBalance;
     }
 
     /**
