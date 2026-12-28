@@ -22,7 +22,16 @@ import (
 func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
-	sqlDB, err := sql.Open("sqlite", path)
+	// concurrencyDsnPragmas (discord_concurrency_test.go) duplicates
+	// cmd/vault/main.go's dsnPragmas constant. This harness used to open
+	// with no DSN pragmas at all, silently leaving foreign_keys at SQLite's
+	// default of OFF -- the same drift Should-fix #3 (rc.2 stabilization)
+	// fixed in internal/api/router_test.go and
+	// internal/reconcile/abandon_test.go, folded in here too since it's the
+	// identical green-CI/broken-live gap (issues #73, #88) regardless of
+	// which package's test harness has it. See
+	// TestNewTestQueriesEnforcesForeignKeys below.
+	sqlDB, err := sql.Open("sqlite", path+concurrencyDsnPragmas)
 	if err != nil {
 		t.Fatalf("opening db: %v", err)
 	}
@@ -31,6 +40,23 @@ func newTestQueries(t *testing.T) (*db.Queries, *sql.DB) {
 		t.Fatalf("running migrations: %v", err)
 	}
 	return db.New(sqlDB), sqlDB
+}
+
+// TestNewTestQueriesEnforcesForeignKeys proves newTestQueries now genuinely
+// enforces foreign keys, the same way
+// api.TestNewTestRouterEnforcesForeignKeys and
+// reconcile.TestNewTestQueriesEnforcesForeignKeys do for their own harnesses.
+func TestNewTestQueriesEnforcesForeignKeys(t *testing.T) {
+	queries, _ := newTestQueries(t)
+	_, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	if _, err := queries.CreateAdapterToken(t.Context(), db.CreateAdapterTokenParams{
+		TokenHash: "hash", PlayerID: "no-such-player", Label: "test",
+	}); err == nil {
+		t.Fatal("expected inserting an adapter_tokens row with a nonexistent player_id to fail under foreign_keys=on, but it succeeded")
+	}
 }
 
 // fakeDiscord serves both the OAuth token endpoint and the user-info endpoint.

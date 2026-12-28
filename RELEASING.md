@@ -1,0 +1,88 @@
+# Releasing
+
+This project publishes two artifacts per tagged release: the Minecraft mod's distributable jar (as a GitHub Release asset) and the vault service's Docker image (to GHCR). Both are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
+
+## Version scheme
+
+Tags follow semver: `vMAJOR.MINOR.PATCH`, optionally with a pre-release suffix.
+
+| Kind | Tag format | Example |
+| --- | --- | --- |
+| Full release | `vMAJOR.MINOR.PATCH` | `v1.0.0` |
+| Alpha | `vMAJOR.MINOR.PATCH-alpha` | `v0.2.0-alpha` |
+| Beta | `vMAJOR.MINOR.PATCH-beta` | `v0.2.0-beta` |
+| Release candidate | `vMAJOR.MINOR.PATCH-rc.N` | `v0.2.0-rc.1` |
+
+Release candidates are numbered (`-rc.1`, `-rc.2`, ...) since a version can go through more than one candidate before it ships. Alpha and beta are not numbered.
+
+## Cutting a release
+
+1. **Bump `mod_version` in [`adapters/minecraft/gradle.properties`](adapters/minecraft/gradle.properties)** to the version you're releasing, *without* the `v` prefix and *without* the pre-release suffix — `gradle.properties` only ever holds the bare `MAJOR.MINOR.PATCH`. For example, if you're tagging `v0.2.0-beta`, set `mod_version=0.2.0` (the same value you'd use for `v0.2.0-alpha`, `v0.2.0-rc.1`, or the eventual `v0.2.0`).
+2. **Commit that bump.** The release workflow (`.github/workflows/release.yml`) triggers purely on a `v*` tag push (`on: push: tags:`) — it has no branch restriction and checks out whatever commit the tag itself points to, so this commit does **not** need to be on `main` first. In practice: alpha/beta/rc tags are commonly cut directly from a long-running phase branch (see [AGENTS.md's workflow rules](AGENTS.md#workflow-rules) on phases living on one long-running draft PR, e.g. Phase 1's PR #19) while that phase is still being stabilized through live testing — only the eventual plain, no-suffix release should be cut from `main`, after that phase's PR has actually merged. `main` is treated as the release branch: don't merge a phase's PR into it until it's genuinely ready for that final tag.
+3. **Tag the commit and push the tag**, e.g.:
+   ```
+   git tag v0.2.0-beta
+   git push origin v0.2.0-beta
+   ```
+   Pushing the tag is what triggers the release workflow — nothing happens on the commit itself, only on `v*` tag pushes.
+
+The workflow's first job checks that `mod_version` matches the version encoded in the tag (suffix stripped) and fails fast if they've drifted — the most common mistake here is tagging without bumping `gradle.properties` first, so double-check step 1 before pushing the tag.
+
+## What gets published
+
+For any tag matching `v*`:
+
+- A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
+- A **Docker image** for the vault service, pushed to `ghcr.io/nate-griff/mmo-cpg-vault`, tagged with the exact version string from the tag (leading `v` stripped) — e.g. `ghcr.io/nate-griff/mmo-cpg-vault:0.2.0-beta`.
+
+Only a full release (no pre-release suffix) additionally moves the `ghcr.io/nate-griff/mmo-cpg-vault:latest` tag. Alpha, beta, and rc tags publish their version-tagged image but never touch `latest`.
+
+## Iterating on a pre-release during active testing
+
+A phase under live testing (see the [PR workflow](AGENTS.md#workflow-rules) note on long-running phase PRs) usually needs several rounds of fixes before it's ready to leave beta. Two different moves cover that, and they're not interchangeable:
+
+- **Re-cut the same tag** (delete the release, delete the tag, re-tag the same version at the new commit, push) when a round of fixes is small/iterative and you don't need the previous cut to remain independently addressable — e.g. a same-day follow-up after one testing pass. This is destructive to the old release/tag; only do it when nothing depends on the old one still existing.
+  ```
+  gh release delete v0.2.0-beta --yes
+  git push origin --delete v0.2.0-beta
+  git tag -d v0.2.0-beta
+  git tag v0.2.0-beta <commit>
+  git push origin v0.2.0-beta
+  ```
+- **Cut a new PATCH version instead** (bump `mod_version`, new tag, old release/tag untouched) once a round of fixes is substantial enough that testers should be able to tell the two apart, or you want the old build to stay available for comparison. A batch of bug fixes with no new features is exactly what a PATCH bump is for, even under a pre-1.0 (`0.x`) version — SemVer's "anything may change" carve-out for `0.x` doesn't mean you shouldn't still use PATCH/MINOR meaningfully once the project has settled into treating them that way.
+
+Either way, **verify the release is genuinely fresh before telling anyone to test it — job success alone isn't enough.** After the workflow completes: `gh release view <tag> --json publishedAt,assets` and confirm both a new `publishedAt` timestamp and a new asset digest, not just that the jobs went green (a workflow can succeed against stale/cached inputs). For a change you want extra confidence in, go a level deeper: download the actual release asset and inspect it directly — for the mod jar, `unzip` the relevant `.class` files and run them through `javap -p -c` to confirm the compiled bytecode actually reflects the source change (e.g. a new field, a changed constant value in a static initializer), rather than trusting that "built from the right commit" implies "contains the right code."
+
+## Self-hosting: exposing the admin surface
+
+The vault's `docker-compose.yml` / Docker image runs two independent HTTP listeners: the player-facing surface (`PORT`, default `8080`) and the admin surface (`ADMIN_PORT`, default `8081`). The admin surface is a genuinely separate origin, with its own static SPA build and its own Discord OAuth login — not a view inside the player-facing SPA, and not reachable cross-origin from it (see `docs/superpowers/specs/2026-08-18-admin-subdomain-design.md` for the full rationale). By default it's unreachable from anywhere but `localhost`, and getting it working outside that requires all three of the following:
+
+1. **Set `ADMIN_BASE_URL`** to the admin surface's own public origin, e.g. `https://mmo-cpg-admin.example.com` — a sibling hostname to `BASE_URL`, not a path or port suffix on it. This is required at startup (the vault fails to boot without it, the same as `BASE_URL`) because it's baked into the admin OAuth redirect URI at construction time; there's no default since guessing wrong here just produces a redirect URI mismatch that Discord will reject.
+2. **Register a second Discord OAuth redirect URI** on the *same* Discord application/client ID already used for the player-facing login: `<ADMIN_BASE_URL>/auth/discord/callback` (e.g. `https://mmo-cpg-admin.example.com/auth/discord/callback`), in the [Discord developer portal](https://discord.com/developers/applications) under that app's OAuth2 settings. This is a one-time manual step per deployment — Discord requires every redirect URI an app will ever use to be pre-registered, and the admin surface's callback URL is a new one even though it shares the player surface's client ID/secret.
+3. **Point a reverse proxy at `ADMIN_PORT`** for the admin hostname, terminating TLS there the same way it does for the player-facing hostname (the vault itself never speaks TLS on either listener — see `main.go`'s h2c comment).
+
+Skip any one of these three and the admin surface simply stays unreachable outside `localhost` — that's the intended behavior for an operator who doesn't want an admin surface exposed at all, not a bug to work around. There's no partial/degraded state: either all three are done and the admin surface works end to end, or none of them are and it's fully private.
+
+## Upgrade notes
+
+### Upgrading past v0.1.2-rc.2: update the vault before the mod
+
+The new mod previews an import and claims a checkout session in the vault before it moves any item. A vault without those endpoints does not confirm either one, so the new mod imports and gives nothing until the vault is updated. Older mods keep working against the new vault, but they do not take part in the claim lock, so two game windows on an old mod can still give the same items. On start the vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
+
+### v0.1.2-rc.2: vault fails to start with a `CHECK constraint failed` error
+
+Migration `00005_shop_price_guards_and_economy_expansion.sql` (shipped in `v0.1.2-rc.2`) adds non-negativity constraints to `shop_listings` by rebuilding the table, and that rebuild aborts — rolling back cleanly, leaving the database at version 4 — if any existing row already violates them. If the vault won't start after upgrading and the log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a pre-existing `shop_listings` row has a negative price. A negative price could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when the admin shop-replace endpoint started rejecting negative prices — so it's a narrow window, but possible for a deployment that ran `v0.1.2-beta` or `v0.1.2-rc.1`.
+
+To fix it, find the offending row(s) directly in the SQLite database file (with the vault stopped):
+
+```sql
+SELECT * FROM shop_listings WHERE sell_price < 0 OR buy_price < 0;
+```
+
+Correct the row — via the admin panel's shop editor once the vault is back up on the old version, or with a direct `UPDATE shop_listings SET sell_price = <non-negative>, buy_price = <non-negative, greater than sell_price> WHERE id = '<id>'` against the database file — then start the vault again. The migration is fully transactional, so retrying after the fix picks up cleanly from version 4 with no partial state to clean up.
+
+### Upgrading past v0.1.2-rc.2: the 11 original shop items are repriced to the tuned economy values
+
+Migration `00006_reprice_original_seed_items.sql` (the next release after `v0.1.2-rc.2`) reprices the 11 items seeded by the original Phase 1 catalog (Cobblestone, OakLog, Coal, CopperIngot, Redstone, LapisLazuli, IronIngot, GoldIngot, Emerald, Diamond, NetheriteScrap) to their rows in `docs/economy/initial-economy-table.csv` (#117), so they sit on the same price scale as the 150 items `v0.1.2-rc.2` added — e.g. Diamond goes from 25 / 50 to 2200 / 11000 (sell / buy). It also re-derives their catalog `base_tier` with the same `clamp(floor(2 * ln(sell_price)), 1, 10)` formula the 150 new items use (e.g. Diamond from 6 to 10).
+
+The migration only touches rows that are still at their original shipped defaults. A shop listing an admin has already retuned in the shop editor, or a tier already changed in the catalog editor, is left exactly as it was set; the other rows are still updated. Only newly created rows get the new tiers: items already in a player's vault keep the tier they were minted with. Importing stacks onto an existing vault row only when the tiers match, so newly imported Coal (for example) lands in its own stack next to a player's pre-upgrade Coal — an already-populated vault can use up to one extra slot per item type until the older stack is used up. (Shop purchases merge into an existing shop-bought row regardless of tier, so they keep that row's tier.) A fresh install is unaffected.

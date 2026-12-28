@@ -1,0 +1,55 @@
+# Cross-game translation: design notes
+
+Date: 2026-12-28
+
+**Status:** the choices under [Agreed](#agreed) were made by the maintainer. Everything under [Proposed](#proposed) is a design proposal that has not been approved. Schema and checkout changes still start with a design issue (see `AGENTS.md`, workflow rule 1).
+
+## Agreed
+
+1. **One shared item list** that every game maps to, not a translation table for each pair of games.
+2. **Nothing is lost on a round trip.** An item's game-specific characteristics, such as enchantments, are kept, so an item that visits another game and comes back is still the same item.
+3. **Coins first.** The main way value moves between games is selling resources in one game and spending the coins in another.
+4. **Item-to-item transfer comes later**, possibly with translation tables.
+
+## Where the code is today
+
+| Area | Today |
+|---|---|
+| Item list | `game_item_mappings` is per game: native id to (category, subcategory, material, base tier), with one native id per combination per game |
+| Identity | A claim marks the vault row `Consumed`, and a later import creates a new row. Nothing follows an item across a trip |
+| Characteristics kept | Enchantments (`enchant:<id>:<level>`, the item's real levels) and durability |
+| Characteristics dropped | Custom names, lore, armour trims, other item components, and the namespace of modded enchantments |
+| Shop | Prices are per (game, subcategory). Selling a vault item ignores which game it came from |
+| Import rules | Only category and maximum tier are checked |
+
+The wiki's Architecture page already describes per-game import rules with a translation field. The field exists in the schema, but nothing reads it.
+
+## Proposed
+
+### Shared item list
+
+The vault owns one list of item types (category, subcategory, material, base tier). Each game's catalog row points at one entry, and several native ids may point at the same entry.
+
+### Keeping characteristics
+
+- **Shared fields** the vault understands: type, tier, condition.
+- **One saved copy per game** of the item's full native state. The vault treats it as opaque, limits its size, and returns it only to that game. Other games never change it.
+- **Identity survives a trip.** Instead of `Consumed`, a claimed item becomes "out in game X". The adapter stamps the native item with the vault id and a one-time code (custom item data in Minecraft, `modData` in Stardew Valley). Importing it again uses up the code and returns the same record. A reused code never returns the saved copy.
+- **Stacked goods cannot carry a stamp.** They are one-way: used up on claim, and created again on import.
+- **Trust.** A client-side adapter can forge whatever it sends. Record what vouched for each item and coin, and enforce it before there is a shared server.
+
+### Coins
+
+- A price list per game, keyed by shared item type.
+- Across all games, the lowest buy price of a type must be higher than its highest sell price. Otherwise a player can buy in one game and sell in another without end. The admin save should reject a price that breaks this.
+- Buying, crafting or trading inside a game must not turn bought goods into a higher sale. Among the seeded Minecraft prices, the rocket recipe loop is closed, but trading bought goods to villagers for emeralds may still pay.
+
+### Item-to-item, later
+
+For an item arriving in a game, use in order: the saved copy for that game, the same type, a neighbour the catalog lists, and otherwise refuse before checkout with a reason. Never round a tier up.
+
+## Open questions
+
+1. Are upgrades gained in another game kept only there, or carried home?
+2. Can coins earned in a client-side game be spent on a shared server?
+3. Mojang's Usage Guidelines limit moving server currency between servers. See [issue #120](https://github.com/nate-griff/MMO-CPG/issues/120); settle it before hosting a public server.

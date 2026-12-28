@@ -8,7 +8,90 @@ package db
 import (
 	"context"
 	"database/sql"
+	"time"
 )
+
+const claimCheckoutSession = `-- name: ClaimCheckoutSession :one
+UPDATE checkout_sessions
+SET claim_id = ?1, last_heartbeat_at = CURRENT_TIMESTAMP
+WHERE id = ?2 AND player_id = ?3 AND status = 'Active'
+  AND (claim_id IS NULL OR claim_id = ?1)
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type ClaimCheckoutSessionParams struct {
+	ClaimID  sql.NullString `json:"claim_id"`
+	ID       string         `json:"id"`
+	PlayerID string         `json:"player_id"`
+}
+
+// ClaimCheckoutSession makes one game client the exclusive holder of an
+// Active session, and starts its heartbeat clock in the same write. It is a
+// compare-and-swap on claim_id: sql.ErrNoRows means the session is missing,
+// not this player's, not Active, or already claimed with a different id.
+// Repeating a claim with the same id matches again, so a client whose first
+// response was lost can safely retry. Stamping last_heartbeat_at here matters:
+// it moves the session onto the abandon sweep's Locked branch, so a client
+// that dies right after claiming cannot have its items returned to Stored.
+func (q *Queries) ClaimCheckoutSession(ctx context.Context, arg ClaimCheckoutSessionParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, claimCheckoutSession, arg.ClaimID, arg.ID, arg.PlayerID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const claimDeviceLink = `-- name: ClaimDeviceLink :one
+UPDATE device_links SET status = 'Claimed'
+WHERE code = ?1 AND status = 'Confirmed'
+RETURNING code, player_id, status, created_at, expires_at
+`
+
+func (q *Queries) ClaimDeviceLink(ctx context.Context, code string) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, claimDeviceLink, code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const confirmDeviceLink = `-- name: ConfirmDeviceLink :one
+UPDATE device_links SET player_id = ?1, status = 'Confirmed'
+WHERE code = ?2 AND status = 'Pending' AND expires_at > CURRENT_TIMESTAMP
+RETURNING code, player_id, status, created_at, expires_at
+`
+
+type ConfirmDeviceLinkParams struct {
+	PlayerID sql.NullString `json:"player_id"`
+	Code     string         `json:"code"`
+}
+
+func (q *Queries) ConfirmDeviceLink(ctx context.Context, arg ConfirmDeviceLinkParams) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, confirmDeviceLink, arg.PlayerID, arg.Code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
 
 const countStoredItemsByOwner = `-- name: CountStoredItemsByOwner :one
 SELECT COUNT(*) FROM canonical_items WHERE owner_id = ? AND vault_state IN ('Stored', 'CheckedOut')
@@ -19,6 +102,186 @@ func (q *Queries) CountStoredItemsByOwner(ctx context.Context, ownerID string) (
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createAdapterToken = `-- name: CreateAdapterToken :one
+INSERT INTO adapter_tokens (token_hash, player_id, label) VALUES (?, ?, ?) RETURNING token_hash, player_id, label, created_at, last_used_at, revoked_at
+`
+
+type CreateAdapterTokenParams struct {
+	TokenHash string `json:"token_hash"`
+	PlayerID  string `json:"player_id"`
+	Label     string `json:"label"`
+}
+
+func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterTokenParams) (AdapterToken, error) {
+	row := q.db.QueryRowContext(ctx, createAdapterToken, arg.TokenHash, arg.PlayerID, arg.Label)
+	var i AdapterToken
+	err := row.Scan(
+		&i.TokenHash,
+		&i.PlayerID,
+		&i.Label,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const createCanonicalItem = `-- name: CreateCanonicalItem :one
+INSERT INTO canonical_items
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type CreateCanonicalItemParams struct {
+	ID           string         `json:"id"`
+	OwnerID      string         `json:"owner_id"`
+	Category     string         `json:"category"`
+	Subcategory  string         `json:"subcategory"`
+	Tier         int64          `json:"tier"`
+	Material     sql.NullString `json:"material"`
+	StatsJson    string         `json:"stats_json"`
+	Quantity     int64          `json:"quantity"`
+	OriginGame   string         `json:"origin_game"`
+	OriginItemID string         `json:"origin_item_id"`
+	TagsJson     string         `json:"tags_json"`
+}
+
+func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, createCanonicalItem,
+		arg.ID,
+		arg.OwnerID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Tier,
+		arg.Material,
+		arg.StatsJson,
+		arg.Quantity,
+		arg.OriginGame,
+		arg.OriginItemID,
+		arg.TagsJson,
+	)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createCheckoutSession = `-- name: CreateCheckoutSession :one
+INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type CreateCheckoutSessionParams struct {
+	ID          string `json:"id"`
+	PlayerID    string `json:"player_id"`
+	GameID      string `json:"game_id"`
+	ItemIdsJson string `json:"item_ids_json"`
+}
+
+func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutSessionParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, createCheckoutSession,
+		arg.ID,
+		arg.PlayerID,
+		arg.GameID,
+		arg.ItemIdsJson,
+	)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const createDeviceLink = `-- name: CreateDeviceLink :one
+INSERT INTO device_links (code, expires_at) VALUES (?, ?) RETURNING code, player_id, status, created_at, expires_at
+`
+
+type CreateDeviceLinkParams struct {
+	Code      string    `json:"code"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+func (q *Queries) CreateDeviceLink(ctx context.Context, arg CreateDeviceLinkParams) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, createDeviceLink, arg.Code, arg.ExpiresAt)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
+const createGameItemMapping = `-- name: CreateGameItemMapping :one
+INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability
+`
+
+type CreateGameItemMappingParams struct {
+	ID            string         `json:"id"`
+	GameID        string         `json:"game_id"`
+	NativeItemID  string         `json:"native_item_id"`
+	Category      string         `json:"category"`
+	Subcategory   string         `json:"subcategory"`
+	BaseTier      int64          `json:"base_tier"`
+	Material      sql.NullString `json:"material"`
+	Element       sql.NullString `json:"element"`
+	MaxDurability sql.NullInt64  `json:"max_durability"`
+}
+
+func (q *Queries) CreateGameItemMapping(ctx context.Context, arg CreateGameItemMappingParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, createGameItemMapping,
+		arg.ID,
+		arg.GameID,
+		arg.NativeItemID,
+		arg.Category,
+		arg.Subcategory,
+		arg.BaseTier,
+		arg.Material,
+		arg.Element,
+		arg.MaxDurability,
+	)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
+	)
+	return i, err
 }
 
 const createPlayer = `-- name: CreatePlayer :one
@@ -48,6 +311,41 @@ func (q *Queries) CreatePlayer(ctx context.Context, arg CreatePlayerParams) (Pla
 		&i.Username,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const createShopListing = `-- name: CreateShopListing :one
+INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
+VALUES (?, ?, ?, ?, ?, ?) RETURNING id, game_id, category, subcategory, sell_price, buy_price
+`
+
+type CreateShopListingParams struct {
+	ID          string `json:"id"`
+	GameID      string `json:"game_id"`
+	Category    string `json:"category"`
+	Subcategory string `json:"subcategory"`
+	SellPrice   int64  `json:"sell_price"`
+	BuyPrice    int64  `json:"buy_price"`
+}
+
+func (q *Queries) CreateShopListing(ctx context.Context, arg CreateShopListingParams) (ShopListing, error) {
+	row := q.db.QueryRowContext(ctx, createShopListing,
+		arg.ID,
+		arg.GameID,
+		arg.Category,
+		arg.Subcategory,
+		arg.SellPrice,
+		arg.BuyPrice,
+	)
+	var i ShopListing
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.Category,
+		&i.Subcategory,
+		&i.SellPrice,
+		&i.BuyPrice,
 	)
 	return i, err
 }
@@ -113,6 +411,22 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 	return i, err
 }
 
+const creditWallet = `-- name: CreditWallet :one
+UPDATE wallets SET balance = balance + ?1, updated_at = CURRENT_TIMESTAMP WHERE player_id = ?2 RETURNING player_id, balance, updated_at
+`
+
+type CreditWalletParams struct {
+	Amount   int64  `json:"amount"`
+	PlayerID string `json:"player_id"`
+}
+
+func (q *Queries) CreditWallet(ctx context.Context, arg CreditWalletParams) (Wallet, error) {
+	row := q.db.QueryRowContext(ctx, creditWallet, arg.Amount, arg.PlayerID)
+	var i Wallet
+	err := row.Scan(&i.PlayerID, &i.Balance, &i.UpdatedAt)
+	return i, err
+}
+
 const debitWallet = `-- name: DebitWallet :one
 UPDATE wallets
 SET balance = balance - ?1, updated_at = CURRENT_TIMESTAMP
@@ -132,6 +446,179 @@ func (q *Queries) DebitWallet(ctx context.Context, arg DebitWalletParams) (Walle
 	return i, err
 }
 
+const deleteCanonicalItem = `-- name: DeleteCanonicalItem :exec
+DELETE FROM canonical_items WHERE id = ?
+`
+
+func (q *Queries) DeleteCanonicalItem(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteCanonicalItem, id)
+	return err
+}
+
+const deleteGameItemMappings = `-- name: DeleteGameItemMappings :exec
+DELETE FROM game_item_mappings WHERE game_id = ?
+`
+
+func (q *Queries) DeleteGameItemMappings(ctx context.Context, gameID string) error {
+	_, err := q.db.ExecContext(ctx, deleteGameItemMappings, gameID)
+	return err
+}
+
+const deleteShopListings = `-- name: DeleteShopListings :exec
+DELETE FROM shop_listings WHERE game_id = ?
+`
+
+func (q *Queries) DeleteShopListings(ctx context.Context, gameID string) error {
+	_, err := q.db.ExecContext(ctx, deleteShopListings, gameID)
+	return err
+}
+
+const expireStaleDeviceLinks = `-- name: ExpireStaleDeviceLinks :execrows
+UPDATE device_links SET status = 'Expired'
+WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
+`
+
+// ExpireStaleDeviceLinks is the device-link reaper's one write (issue #72
+// item 3b): no other code path ever writes status = 'Expired' (Poll only
+// ever *reads* expires_at to decide what to answer with -- see
+// adapterlink.go's Poll handler), so an unconfirmed or confirmed-but-never-
+// claimed code past its expires_at would otherwise sit in the table forever.
+//
+// now is passed in from Go (time.Now().UTC()) rather than compared against
+// SQLite's own CURRENT_TIMESTAMP, mirroring ListStaleActiveSessions'
+// sqlc.arg(cutoff) pattern above and Poll's own time.Now().UTC().After(...)
+// checks: everything that reasons about device_links.expires_at in this
+// codebase compares it against a Go-side UTC timestamp for the same reason
+// (SQLite stores these as text and CURRENT_TIMESTAMP is always UTC, so a
+// consistent UTC source on the Go side is what keeps every comparison --
+// Confirm's, Poll's, and this reaper's -- agreeing on what "expired" means).
+//
+// No compare-and-swap read-then-write dance is needed here the way
+// MarkCheckoutSessionAbandoned needs one: this single UPDATE's WHERE clause
+// already re-evaluates each row's real, current status and expires_at at
+// the instant it runs, so a concurrent Confirm or Poll that changes a row's
+// status out from under this statement (Confirmed -> Claimed, say) simply
+// stops matching the WHERE clause for that row -- there is no separate
+// "candidate list read earlier" to go stale, because there is no separate
+// read step at all.
+func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireStaleDeviceLinks, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
+`
+
+type GetActiveCheckoutSessionByPlayerAndGameParams struct {
+	PlayerID string `json:"player_id"`
+	GameID   string `json:"game_id"`
+}
+
+func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, arg GetActiveCheckoutSessionByPlayerAndGameParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, getActiveCheckoutSessionByPlayerAndGame, arg.PlayerID, arg.GameID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
+SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (AdapterToken, error) {
+	row := q.db.QueryRowContext(ctx, getAdapterTokenByHash, tokenHash)
+	var i AdapterToken
+	err := row.Scan(
+		&i.TokenHash,
+		&i.PlayerID,
+		&i.Label,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.RevokedAt,
+	)
+	return i, err
+}
+
+const getCanonicalItemByID = `-- name: GetCanonicalItemByID :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE id = ?
+`
+
+func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getCanonicalItemByID, id)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getCheckoutSessionByID = `-- name: GetCheckoutSessionByID :one
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE id = ?
+`
+
+func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, getCheckoutSessionByID, id)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const getDeviceLinkByCode = `-- name: GetDeviceLinkByCode :one
+SELECT code, player_id, status, created_at, expires_at FROM device_links WHERE code = ?
+`
+
+func (q *Queries) GetDeviceLinkByCode(ctx context.Context, code string) (DeviceLink, error) {
+	row := q.db.QueryRowContext(ctx, getDeviceLinkByCode, code)
+	var i DeviceLink
+	err := row.Scan(
+		&i.Code,
+		&i.PlayerID,
+		&i.Status,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const getEconomyConfig = `-- name: GetEconomyConfig :one
 SELECT id, starting_slots, slots_per_band, band_base_cost, band_growth_percent, max_slots, updated_at FROM economy_config WHERE id = 1
 `
@@ -147,6 +634,66 @@ func (q *Queries) GetEconomyConfig(ctx context.Context) (EconomyConfig, error) {
 		&i.BandGrowthPercent,
 		&i.MaxSlots,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getGameItemMappingByNativeID = `-- name: GetGameItemMappingByNativeID :one
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings WHERE game_id = ? AND native_item_id = ?
+`
+
+type GetGameItemMappingByNativeIDParams struct {
+	GameID       string `json:"game_id"`
+	NativeItemID string `json:"native_item_id"`
+}
+
+func (q *Queries) GetGameItemMappingByNativeID(ctx context.Context, arg GetGameItemMappingByNativeIDParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, getGameItemMappingByNativeID, arg.GameID, arg.NativeItemID)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
+	)
+	return i, err
+}
+
+const getGameItemMappingByReverseKey = `-- name: GetGameItemMappingByReverseKey :one
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings
+WHERE game_id = ? AND category = ? AND subcategory = ? AND COALESCE(material, '') = COALESCE(?, '')
+`
+
+type GetGameItemMappingByReverseKeyParams struct {
+	GameID      string         `json:"game_id"`
+	Category    string         `json:"category"`
+	Subcategory string         `json:"subcategory"`
+	Material    sql.NullString `json:"material"`
+}
+
+func (q *Queries) GetGameItemMappingByReverseKey(ctx context.Context, arg GetGameItemMappingByReverseKeyParams) (GameItemMapping, error) {
+	row := q.db.QueryRowContext(ctx, getGameItemMappingByReverseKey,
+		arg.GameID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Material,
+	)
+	var i GameItemMapping
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.NativeItemID,
+		&i.Category,
+		&i.Subcategory,
+		&i.BaseTier,
+		&i.Material,
+		&i.Element,
+		&i.MaxDurability,
 	)
 	return i, err
 }
@@ -180,6 +727,165 @@ func (q *Queries) GetPlayerByID(ctx context.Context, id string) (Player, error) 
 		&i.DiscordID,
 		&i.Username,
 		&i.AvatarUrl,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getShopListingBySubcategory = `-- name: GetShopListingBySubcategory :one
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? AND subcategory = ?
+`
+
+type GetShopListingBySubcategoryParams struct {
+	GameID      string `json:"game_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopListingBySubcategoryParams) (ShopListing, error) {
+	row := q.db.QueryRowContext(ctx, getShopListingBySubcategory, arg.GameID, arg.Subcategory)
+	var i ShopListing
+	err := row.Scan(
+		&i.ID,
+		&i.GameID,
+		&i.Category,
+		&i.Subcategory,
+		&i.SellPrice,
+		&i.BuyPrice,
+	)
+	return i, err
+}
+
+const getStoredItemByOwnerAndOrigin = `-- name: GetStoredItemByOwnerAndOrigin :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+LIMIT 1
+`
+
+type GetStoredItemByOwnerAndOriginParams struct {
+	OwnerID      string `json:"owner_id"`
+	OriginGame   string `json:"origin_game"`
+	OriginItemID string `json:"origin_item_id"`
+}
+
+// Finds an existing Stored row to stack a new shop purchase onto. Matched by
+// origin_item_id (always "shop:<subcategory>" for a shop-bought item, never
+// a real native item id an import would use) rather than subcategory alone:
+// Buy always mints with the exact same tier/material/stats/tags for a given
+// subcategory, so any two shop-bought rows for the same subcategory are
+// byte-identical and safe to merge, but an imported item of the same
+// subcategory can carry a different tier or material and must never be
+// silently folded into a shop-bought stack's quantity.
+func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStoredItemByOwnerAndOriginParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin, arg.OwnerID, arg.OriginGame, arg.OriginItemID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getStoredItemByOwnerAndShape = `-- name: GetStoredItemByOwnerAndShape :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
+    AND COALESCE(material, '') = COALESCE(?, '')
+    AND stats_json = ? AND tags_json = ?
+    AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1
+`
+
+type GetStoredItemByOwnerAndShapeParams struct {
+	OwnerID     string         `json:"owner_id"`
+	Category    string         `json:"category"`
+	Subcategory string         `json:"subcategory"`
+	Tier        int64          `json:"tier"`
+	Material    sql.NullString `json:"material"`
+	StatsJson   string         `json:"stats_json"`
+	TagsJson    string         `json:"tags_json"`
+}
+
+// Finds an existing Stored row with the exact same
+// category/subcategory/tier/material/stats/tags to stack a new import of a
+// stackable-in-Minecraft item onto. Unlike GetStoredItemByOwnerAndOrigin
+// (shop purchases, which are byte-identical by construction), an imported
+// item carries real per-unit data and must be compared for genuine equality
+// before two rows can be safely merged.
+func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStoredItemByOwnerAndShapeParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndShape,
+		arg.OwnerID,
+		arg.Category,
+		arg.Subcategory,
+		arg.Tier,
+		arg.Material,
+		arg.StatsJson,
+		arg.TagsJson,
+	)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at LIMIT 1
+`
+
+type GetStoredItemByOwnerAndSubcategoryParams struct {
+	OwnerID     string `json:"owner_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+func (q *Queries) GetStoredItemByOwnerAndSubcategory(ctx context.Context, arg GetStoredItemByOwnerAndSubcategoryParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -226,10 +932,88 @@ func (q *Queries) IncrementVaultCapacitySlots(ctx context.Context, arg Increment
 	return i, err
 }
 
-const listItemsByOwner = `-- name: ListItemsByOwner :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? ORDER BY created_at
+const listGameItemMappings = `-- name: ListGameItemMappings :many
+SELECT id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings WHERE game_id = ? ORDER BY native_item_id
 `
 
+func (q *Queries) ListGameItemMappings(ctx context.Context, gameID string) ([]GameItemMapping, error) {
+	rows, err := q.db.QueryContext(ctx, listGameItemMappings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GameItemMapping
+	for rows.Next() {
+		var i GameItemMapping
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.NativeItemID,
+			&i.Category,
+			&i.Subcategory,
+			&i.BaseTier,
+			&i.Material,
+			&i.Element,
+			&i.MaxDurability,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImportRulesByGameID = `-- name: ListImportRulesByGameID :many
+SELECT id, game_id, category, allowed, subcategory_allowlist_json, subcategory_denylist_json, max_tier, translation_json FROM import_rules WHERE game_id = ?
+`
+
+func (q *Queries) ListImportRulesByGameID(ctx context.Context, gameID string) ([]ImportRule, error) {
+	rows, err := q.db.QueryContext(ctx, listImportRulesByGameID, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ImportRule
+	for rows.Next() {
+		var i ImportRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Allowed,
+			&i.SubcategoryAllowlistJson,
+			&i.SubcategoryDenylistJson,
+			&i.MaxTier,
+			&i.TranslationJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listItemsByOwner = `-- name: ListItemsByOwner :many
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at
+`
+
+// Excludes Consumed: a claimed-and-given item is permanently gone from the
+// vault (see Reconcile), and "my items" should reflect what the player
+// currently has in the vault, not its full history. Locked items still
+// surface here on purpose, since they are inaccessible, not gone, and
+// hiding them would make a stuck item invisible instead of just unusable.
 func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]CanonicalItem, error) {
 	rows, err := q.db.QueryContext(ctx, listItemsByOwner, ownerID)
 	if err != nil {
@@ -268,6 +1052,628 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 		return nil, err
 	}
 	return items, nil
+}
+
+const listItemsByOwnerAndVaultState = `-- name: ListItemsByOwnerAndVaultState :many
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
+`
+
+type ListItemsByOwnerAndVaultStateParams struct {
+	OwnerID    string `json:"owner_id"`
+	VaultState string `json:"vault_state"`
+}
+
+func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListItemsByOwnerAndVaultStateParams) ([]CanonicalItem, error) {
+	rows, err := q.db.QueryContext(ctx, listItemsByOwnerAndVaultState, arg.OwnerID, arg.VaultState)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CanonicalItem
+	for rows.Next() {
+		var i CanonicalItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Category,
+			&i.Subcategory,
+			&i.Tier,
+			&i.Material,
+			&i.Element,
+			&i.StatsJson,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.OriginItemID,
+			&i.TagsJson,
+			&i.VaultState,
+			&i.CheckedOutToGameID,
+			&i.CheckedOutToSessionID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLockedItems = `-- name: ListLockedItems :many
+SELECT ci.id, ci.owner_id, p.username AS owner_username, ci.category, ci.subcategory,
+    ci.material, ci.quantity, ci.origin_game, ci.checked_out_to_session_id
+FROM canonical_items ci
+JOIN players p ON p.id = ci.owner_id
+WHERE ci.vault_state = 'Locked'
+ORDER BY ci.created_at, ci.id
+`
+
+type ListLockedItemsRow struct {
+	ID                    string         `json:"id"`
+	OwnerID               string         `json:"owner_id"`
+	OwnerUsername         string         `json:"owner_username"`
+	Category              string         `json:"category"`
+	Subcategory           string         `json:"subcategory"`
+	Material              sql.NullString `json:"material"`
+	Quantity              int64          `json:"quantity"`
+	OriginGame            string         `json:"origin_game"`
+	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
+}
+
+// ListLockedItems is the admin view of every item the abandon sweep stranded,
+// oldest first, with who owns it and which session it was checked out to.
+func (q *Queries) ListLockedItems(ctx context.Context) ([]ListLockedItemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLockedItems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLockedItemsRow
+	for rows.Next() {
+		var i ListLockedItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.OwnerUsername,
+			&i.Category,
+			&i.Subcategory,
+			&i.Material,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.CheckedOutToSessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listShopListings = `-- name: ListShopListings :many
+SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
+`
+
+func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopListing, error) {
+	rows, err := q.db.QueryContext(ctx, listShopListings, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ShopListing
+	for rows.Next() {
+		var i ShopListing
+		if err := rows.Scan(
+			&i.ID,
+			&i.GameID,
+			&i.Category,
+			&i.Subcategory,
+			&i.SellPrice,
+			&i.BuyPrice,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaleActiveSessions = `-- name: ListStaleActiveSessions :many
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions
+WHERE status = 'Active' AND ended_at IS NULL
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?1)
+    OR (last_heartbeat_at IS NULL AND started_at < ?2)
+  )
+`
+
+type ListStaleActiveSessionsParams struct {
+	HeartbeatCutoff      sql.NullTime `json:"heartbeat_cutoff"`
+	NeverHeartbeatCutoff time.Time    `json:"never_heartbeat_cutoff"`
+}
+
+// ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
+// sessions still Active whose adapter stopped heartbeating.
+//
+// The predicate is split into two independent branches by whether a
+// heartbeat ever arrived at all (issue: rc.2 stabilization B2):
+//
+//   - A session that DID heartbeat at least once is judged by
+//     heartbeat_cutoff (a short window, e.g. 5 minutes): once a live game
+//     proved it was there, a few minutes of silence really does mean the
+//     game vanished.
+//   - A session that has NEVER heartbeated is judged by
+//     never_heartbeat_cutoff (a much longer window) against started_at
+//     instead. The dashboard - where every checkout session is actually
+//     created - never calls the heartbeat endpoint at all (confirmed: no
+//     occurrence of "heartbeat" anywhere in dashboard/src/), so a player who
+//     checks an item out from the dashboard before launching Minecraft would
+//     otherwise get their session judged abandoned by a clock meant for
+//     "the game stopped calling in", not "the game hasn't been launched
+//     yet". Collapsing both cases onto one short cutoff (the pre-fix
+//     behavior) permanently Locked a perfectly normal dashboard checkout's
+//     items after 5 minutes, with no admin-unlock tooling in Phase 1 to
+//     recover them.
+//
+// This is only a candidate list. It is read outside any transaction, so a
+// concurrent heartbeat or reconcile can change any of these rows before the
+// sweep gets round to writing; MarkCheckoutSessionAbandoned below re-evaluates
+// this exact predicate as a compare-and-swap before anything is written.
+func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActiveSessionsParams) ([]CheckoutSession, error) {
+	rows, err := q.db.QueryContext(ctx, listStaleActiveSessions, arg.HeartbeatCutoff, arg.NeverHeartbeatCutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckoutSession
+	for rows.Next() {
+		var i CheckoutSession
+		if err := rows.Scan(
+			&i.ID,
+			&i.PlayerID,
+			&i.GameID,
+			&i.ItemIdsJson,
+			&i.StartedAt,
+			&i.LastHeartbeatAt,
+			&i.EndedAt,
+			&i.Status,
+			&i.ClaimID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStoredItemsByOwnerAndSubcategory = `-- name: ListStoredItemsByOwnerAndSubcategory :many
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
+ORDER BY created_at
+`
+
+type ListStoredItemsByOwnerAndSubcategoryParams struct {
+	OwnerID     string `json:"owner_id"`
+	Subcategory string `json:"subcategory"`
+}
+
+// ListStoredItemsByOwnerAndSubcategory is GetStoredItemByOwnerAndSubcategory's
+// multi-row counterpart (issue #67): stacking across Stored rows for the same
+// subcategory is conditional (a shop purchase and an import land in separate
+// rows, and imports that differ in any stat/tag are separate rows too), so a
+// player's holdings of a subcategory are routinely split across more than one
+// row. Sell sums every row here rather than trusting a single row to cover
+// the whole request. Same ORDER BY created_at (oldest first) as the :one
+// query above, so callers that debit oldest-first get the same row picked
+// first as the single-row lookup would have picked.
+func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg ListStoredItemsByOwnerAndSubcategoryParams) ([]CanonicalItem, error) {
+	rows, err := q.db.QueryContext(ctx, listStoredItemsByOwnerAndSubcategory, arg.OwnerID, arg.Subcategory)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CanonicalItem
+	for rows.Next() {
+		var i CanonicalItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.Category,
+			&i.Subcategory,
+			&i.Tier,
+			&i.Material,
+			&i.Element,
+			&i.StatsJson,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.OriginItemID,
+			&i.TagsJson,
+			&i.VaultState,
+			&i.CheckedOutToGameID,
+			&i.CheckedOutToSessionID,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
+UPDATE canonical_items SET vault_state = 'Locked'
+WHERE id = ?1 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+// MarkCanonicalItemLocked strands an item whose session was abandoned: it was
+// live in a game the vault lost contact with, so its true state is unknown and
+// it must not be spendable from the vault until an admin resolves it (see
+// ResolveLockedItem). Same CheckedOut
+// compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
+// structurally unable to drag an item that some other path already returned to
+// the vault back out of Stored.
+func (q *Queries) MarkCanonicalItemLocked(ctx context.Context, id string) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, markCanonicalItemLocked, id)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const markCheckoutSessionAbandoned = `-- name: MarkCheckoutSessionAbandoned :one
+UPDATE checkout_sessions SET status = 'Abandoned'
+WHERE id = ?1
+  AND status = 'Active' AND ended_at IS NULL
+  AND (
+    (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?2)
+    OR (last_heartbeat_at IS NULL AND started_at < ?3)
+  )
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type MarkCheckoutSessionAbandonedParams struct {
+	ID                   string       `json:"id"`
+	HeartbeatCutoff      sql.NullTime `json:"heartbeat_cutoff"`
+	NeverHeartbeatCutoff time.Time    `json:"never_heartbeat_cutoff"`
+}
+
+// MarkCheckoutSessionAbandoned is the sweep's decision point, and is a
+// compare-and-swap in the same style as UpdateCanonicalItemCheckedOut /
+// UpdateCanonicalItemReconciled: RETURNING + :one turns a row that no longer
+// matches into sql.ErrNoRows instead of a silent blind write.
+//
+// The WHERE clause deliberately repeats ListStaleActiveSessions' *whole*
+// staleness predicate (both branches - see that query's comment), not just
+// `status = 'Active'`. Between the candidate read and this write, the mod can
+// legitimately either reconcile the session (status stops being 'Active' -
+// caught by the status/ended_at clauses) or simply send a late heartbeat that
+// proves it is alive (status stays 'Active' - caught only by the heartbeat
+// clause, and also flips last_heartbeat_at from NULL to non-NULL, moving the
+// row from the never-heartbeat branch to the heartbeat branch out from under
+// this re-check). Re-checking staleness here is what makes "this session is
+// dead" a single atomic decision rather than a stale one carried over from
+// the earlier read.
+//
+// The caller tells the two branches apart on the row this returns: RETURNING
+// includes last_heartbeat_at, so `session.LastHeartbeatAt.Valid` is exactly
+// which branch matched - NULL means "never heartbeated", the only case where
+// it is safe to return the session's items straight to Stored instead of
+// Locked (see sweepSession).
+func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkCheckoutSessionAbandonedParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, markCheckoutSessionAbandoned, arg.ID, arg.HeartbeatCutoff, arg.NeverHeartbeatCutoff)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const resolveLockedItem = `-- name: ResolveLockedItem :one
+UPDATE canonical_items
+SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = ?2 AND vault_state = 'Locked'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type ResolveLockedItemParams struct {
+	VaultState string `json:"vault_state"`
+	ID         string `json:"id"`
+}
+
+// ResolveLockedItem is the only way out of Locked, and only the admin listener
+// calls it: whether the player still holds the item in game is something no
+// query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+// cannot both resolve one item. Clears the checked-out pointers either way,
+// as UpdateCanonicalItemReconciled does.
+func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, resolveLockedItem, arg.VaultState, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const touchAdapterToken = `-- name: TouchAdapterToken :exec
+UPDATE adapter_tokens SET last_used_at = CURRENT_TIMESTAMP WHERE token_hash = ?
+`
+
+func (q *Queries) TouchAdapterToken(ctx context.Context, tokenHash string) error {
+	_, err := q.db.ExecContext(ctx, touchAdapterToken, tokenHash)
+	return err
+}
+
+const updateCanonicalItemCheckedOut = `-- name: UpdateCanonicalItemCheckedOut :one
+UPDATE canonical_items
+SET vault_state = 'CheckedOut', checked_out_to_game_id = ?1, checked_out_to_session_id = ?2
+WHERE id = ?3 AND vault_state = 'Stored'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemCheckedOutParams struct {
+	GameID    sql.NullString `json:"game_id"`
+	SessionID sql.NullString `json:"session_id"`
+	ID        string         `json:"id"`
+}
+
+// The `AND vault_state = 'Stored'` predicate makes this a compare-and-swap
+// rather than a blind write: combined with RETURNING + :one, a row that is no
+// longer Stored yields sql.ErrNoRows instead of silently re-checking-out an
+// item that some other path already moved. The checkout handler re-reads and
+// validates each row inside the same transaction first, so this is defence in
+// depth against ever double-issuing one vault item into a game.
+func (q *Queries) UpdateCanonicalItemCheckedOut(ctx context.Context, arg UpdateCanonicalItemCheckedOutParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemCheckedOut, arg.GameID, arg.SessionID, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCanonicalItemLiveState = `-- name: UpdateCanonicalItemLiveState :one
+
+UPDATE canonical_items
+SET stats_json = ?1, quantity = ?2
+WHERE id = ?3 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemLiveStateParams struct {
+	StatsJson string `json:"stats_json"`
+	Quantity  int64  `json:"quantity"`
+	ID        string `json:"id"`
+}
+
+// NOTE (applies to this whole file): keep comments ASCII-only. A non-ASCII
+// byte in a comment attached to a query shifts the byte offsets sqlc uses to
+// rewrite sqlc.arg(), silently corrupting the generated SQL (an em dash here
+// produced `SET stats_json ?1`, dropping the `=`).
+// UpdateCanonicalItemLiveState writes an in-game item's reported live state
+// back onto its vault row mid-session. Like UpdateCanonicalItemCheckedOut it
+// is a compare-and-swap, here on `vault_state = 'CheckedOut'`: the handler has
+// already proved the item id belongs to the caller's active session, and this
+// makes the write itself structurally unable to touch a row that is not live
+// in a game, yielding sql.ErrNoRows instead of silently overwriting a Stored,
+// Consumed or Locked item.
+func (q *Queries) UpdateCanonicalItemLiveState(ctx context.Context, arg UpdateCanonicalItemLiveStateParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemLiveState, arg.StatsJson, arg.Quantity, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCanonicalItemQuantity = `-- name: UpdateCanonicalItemQuantity :one
+UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemQuantityParams struct {
+	Quantity int64  `json:"quantity"`
+	ID       string `json:"id"`
+}
+
+func (q *Queries) UpdateCanonicalItemQuantity(ctx context.Context, arg UpdateCanonicalItemQuantityParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemQuantity, arg.Quantity, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCanonicalItemReconciled = `-- name: UpdateCanonicalItemReconciled :one
+UPDATE canonical_items
+SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = ?2 AND vault_state = 'CheckedOut'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type UpdateCanonicalItemReconciledParams struct {
+	VaultState string `json:"vault_state"`
+	ID         string `json:"id"`
+}
+
+// UpdateCanonicalItemReconciled returns an item to the vault at the end of a
+// session (vault_state 'Stored', or 'Consumed' when the game reported it used
+// up) and clears the checked-out pointers. Same CheckedOut compare-and-swap as
+// above, so a row that some other path already moved cannot be quietly freed.
+func (q *Queries) UpdateCanonicalItemReconciled(ctx context.Context, arg UpdateCanonicalItemReconciledParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, updateCanonicalItemReconciled, arg.VaultState, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const updateCheckoutSessionHeartbeat = `-- name: UpdateCheckoutSessionHeartbeat :exec
+UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, updateCheckoutSessionHeartbeat, id)
+	return err
+}
+
+const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :one
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
+WHERE id = ?1 AND status = 'Active'
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+// UpdateCheckoutSessionReconciled closes out a session at the end of
+// Reconcile. Same compare-and-swap pattern as UpdateCanonicalItemCheckedOut /
+// UpdateCanonicalItemReconciled above: WHERE status = 'Active' + RETURNING +
+// :one turns a session some other path already moved (e.g. Task 10's abandon
+// sweep marking it Abandoned) into sql.ErrNoRows instead of silently
+// overwriting it back to Reconciled. Previously a blind :exec write, correct
+// today only because _txlock=immediate serialises it against the sweeper --
+// i.e. resting on a DSN query-string parameter rather than the statement
+// itself; this makes the statement itself the guarantee.
+func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, updateCheckoutSessionReconciled, id)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
 }
 
 const updateEconomyConfig = `-- name: UpdateEconomyConfig :one

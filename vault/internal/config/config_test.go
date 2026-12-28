@@ -6,6 +6,7 @@ func TestLoadFailsFastOnMissingRequiredVars(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_ID", "")
 	t.Setenv("DISCORD_CLIENT_SECRET", "")
 	t.Setenv("BASE_URL", "")
+	t.Setenv("ADMIN_BASE_URL", "")
 
 	_, err := Load()
 	if err == nil {
@@ -13,10 +14,27 @@ func TestLoadFailsFastOnMissingRequiredVars(t *testing.T) {
 	}
 }
 
+// TestLoadFailsFastOnMissingAdminBaseURL guards ADMIN_BASE_URL specifically:
+// every other required var present, only ADMIN_BASE_URL missing, still
+// fails fast rather than falling back to some default that would silently
+// build a wrong Discord OAuth redirect URI for the admin surface.
+func TestLoadFailsFastOnMissingAdminBaseURL(t *testing.T) {
+	t.Setenv("DISCORD_CLIENT_ID", "id")
+	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
+	t.Setenv("BASE_URL", "http://localhost:8080")
+	t.Setenv("ADMIN_BASE_URL", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected an error when ADMIN_BASE_URL is missing")
+	}
+}
+
 func TestLoadSucceedsWithRequiredVarsAndDefaults(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_ID", "id")
 	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
 	t.Setenv("BASE_URL", "http://localhost:8080")
+	t.Setenv("ADMIN_BASE_URL", "http://localhost:8081")
 	t.Setenv("PORT", "")
 	t.Setenv("DB_PATH", "")
 
@@ -30,12 +48,16 @@ func TestLoadSucceedsWithRequiredVarsAndDefaults(t *testing.T) {
 	if cfg.DBPath != "vault.db" {
 		t.Errorf("expected default db path vault.db, got %q", cfg.DBPath)
 	}
+	if cfg.AdminBaseURL != "http://localhost:8081" {
+		t.Errorf("expected admin base url http://localhost:8081, got %q", cfg.AdminBaseURL)
+	}
 }
 
 func TestLoadDefaultsAdminPortAndEmptyAllowlist(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_ID", "id")
 	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
 	t.Setenv("BASE_URL", "http://localhost:8080")
+	t.Setenv("ADMIN_BASE_URL", "http://localhost:8081")
 	t.Setenv("ADMIN_PORT", "")
 	t.Setenv("ADMIN_DISCORD_IDS", "")
 
@@ -55,6 +77,7 @@ func TestLoadParsesAdminAllowlist(t *testing.T) {
 	t.Setenv("DISCORD_CLIENT_ID", "id")
 	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
 	t.Setenv("BASE_URL", "http://localhost:8080")
+	t.Setenv("ADMIN_BASE_URL", "http://localhost:8081")
 	t.Setenv("ADMIN_DISCORD_IDS", " 111111111111111111, 222222222222222222 ,,333333333333333333")
 
 	cfg, err := Load()

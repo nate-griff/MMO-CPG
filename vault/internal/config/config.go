@@ -13,7 +13,16 @@ type Config struct {
 	DiscordClientSecret string
 	BaseURL             string
 	AdminPort           string
-	AdminDiscordIDs     map[string]struct{}
+	// AdminBaseURL is the admin surface's own public origin (e.g.
+	// "https://admin.example.com") -- a sibling hostname to BaseURL, not a
+	// path or port on it. It's used the same way BaseURL is used for the
+	// player-facing OAuth redirect: to build the admin router's own
+	// Discord OAuth redirect URI (see auth.NewDiscordOAuthConfig and
+	// cmd/vault/main.go). Required, no default, since guessing wrong here
+	// silently breaks admin login (a mismatched redirect URI fails the
+	// OAuth exchange) rather than failing loudly.
+	AdminBaseURL    string
+	AdminDiscordIDs map[string]struct{}
 }
 
 func Load() (Config, error) {
@@ -24,6 +33,7 @@ func Load() (Config, error) {
 		DiscordClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
 		BaseURL:             os.Getenv("BASE_URL"),
 		AdminPort:           getEnvDefault("ADMIN_PORT", "8081"),
+		AdminBaseURL:        os.Getenv("ADMIN_BASE_URL"),
 		AdminDiscordIDs:     parseAllowlist(os.Getenv("ADMIN_DISCORD_IDS")),
 	}
 
@@ -36,6 +46,9 @@ func Load() (Config, error) {
 	}
 	if cfg.BaseURL == "" {
 		missing = append(missing, "BASE_URL")
+	}
+	if cfg.AdminBaseURL == "" {
+		missing = append(missing, "ADMIN_BASE_URL")
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("missing required environment variables: %s", strings.Join(missing, ", "))

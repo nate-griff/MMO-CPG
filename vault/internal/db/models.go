@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+type AdapterToken struct {
+	TokenHash  string       `json:"token_hash"`
+	PlayerID   string       `json:"player_id"`
+	Label      string       `json:"label"`
+	CreatedAt  time.Time    `json:"created_at"`
+	LastUsedAt sql.NullTime `json:"last_used_at"`
+	RevokedAt  sql.NullTime `json:"revoked_at"`
+}
+
 type CanonicalItem struct {
 	ID                    string         `json:"id"`
 	OwnerID               string         `json:"owner_id"`
@@ -29,14 +38,23 @@ type CanonicalItem struct {
 }
 
 type CheckoutSession struct {
-	ID              string       `json:"id"`
-	PlayerID        string       `json:"player_id"`
-	GameID          string       `json:"game_id"`
-	ItemIdsJson     string       `json:"item_ids_json"`
-	StartedAt       time.Time    `json:"started_at"`
-	LastHeartbeatAt sql.NullTime `json:"last_heartbeat_at"`
-	EndedAt         sql.NullTime `json:"ended_at"`
-	Status          string       `json:"status"`
+	ID              string         `json:"id"`
+	PlayerID        string         `json:"player_id"`
+	GameID          string         `json:"game_id"`
+	ItemIdsJson     string         `json:"item_ids_json"`
+	StartedAt       time.Time      `json:"started_at"`
+	LastHeartbeatAt sql.NullTime   `json:"last_heartbeat_at"`
+	EndedAt         sql.NullTime   `json:"ended_at"`
+	Status          string         `json:"status"`
+	ClaimID         sql.NullString `json:"claim_id"`
+}
+
+type DeviceLink struct {
+	Code      string         `json:"code"`
+	PlayerID  sql.NullString `json:"player_id"`
+	Status    string         `json:"status"`
+	CreatedAt time.Time      `json:"created_at"`
+	ExpiresAt time.Time      `json:"expires_at"`
 }
 
 type EconomyConfig struct {
@@ -47,6 +65,18 @@ type EconomyConfig struct {
 	BandGrowthPercent int64     `json:"band_growth_percent"`
 	MaxSlots          int64     `json:"max_slots"`
 	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+type GameItemMapping struct {
+	ID            string         `json:"id"`
+	GameID        string         `json:"game_id"`
+	NativeItemID  string         `json:"native_item_id"`
+	Category      string         `json:"category"`
+	Subcategory   string         `json:"subcategory"`
+	BaseTier      int64          `json:"base_tier"`
+	Material      sql.NullString `json:"material"`
+	Element       sql.NullString `json:"element"`
+	MaxDurability sql.NullInt64  `json:"max_durability"`
 }
 
 type ImportRule struct {
@@ -72,6 +102,15 @@ type Session struct {
 	Token  string  `json:"token"`
 	Data   []byte  `json:"data"`
 	Expiry float64 `json:"expiry"`
+}
+
+type ShopListing struct {
+	ID          string `json:"id"`
+	GameID      string `json:"game_id"`
+	Category    string `json:"category"`
+	Subcategory string `json:"subcategory"`
+	SellPrice   int64  `json:"sell_price"`
+	BuyPrice    int64  `json:"buy_price"`
 }
 
 type VaultCapacity struct {

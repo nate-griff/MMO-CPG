@@ -1,0 +1,38 @@
+name: Dashboard CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "dashboard/**"
+      - ".github/workflows/ci-dashboard.yml"
+  push:
+    branches: [main]
+    paths:
+      - "dashboard/**"
+      - ".github/workflows/ci-dashboard.yml"
+  # Lets release.yml call this job as a reusable workflow so the release
+  # pipeline gates on the exact same dashboard test steps as ordinary PRs,
+  # without duplicating them. Path filters above only apply to the
+  # push/pull_request triggers, so this doesn't affect them.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm test
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
