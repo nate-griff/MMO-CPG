@@ -348,16 +348,16 @@ public sealed class DeliveryTests : IDisposable
     public async Task ACheckStillOutAfterQuitAndReloadNeverCopies(int first, int second)
     {
         var (old, onDisk) = await this.SavedAndAbandoned();
-        this.vault.Hold = "GetSession";
+        this.vault.HoldCalls = "GetSession";
         var checking = old.ResumeAsync();
         var closing = old.CloseAsync();
         var machine = this.Load(onDisk);
         var checks = new[] { checking, machine.ResumeAsync() };
-        this.vault.Hold = null;
+        this.vault.HoldCalls = null;
 
-        this.vault.Held[first]();
+        this.vault.HeldCalls[first]();
         await checks[first];
-        this.vault.Held[second]();
+        this.vault.HeldCalls[second]();
         await checks[second];
         await closing;
 
@@ -369,14 +369,14 @@ public sealed class DeliveryTests : IDisposable
     public async Task AParcelSentBackWhileItsReportWasOutNeverOpens()
     {
         var (machine, _) = await this.SavedAndAbandoned();
-        this.vault.Hold = "GetSession";
+        this.vault.HoldCalls = "GetSession";
         var checking = machine.ResumeAsync();
-        this.vault.Hold = null;
+        this.vault.HoldCalls = null;
         var record = this.store.All().Single();
         this.store.TrySave(record with { FullReturnSent = true });
         await this.vault.Reconcile(record.SessionId, record.ClaimId, Array.Empty<LiveItem>());
 
-        this.vault.Held[0]();
+        this.vault.HeldCalls[0]();
         await checking;
 
         Assert.Empty(machine.Parcels);

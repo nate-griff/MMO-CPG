@@ -89,20 +89,20 @@ internal sealed partial class StatefulVault : IVaultClient
     }
 
     /// <summary>Calls of this name made while it is set answer only when released.</summary>
-    public string? Hold { get; set; }
+    public string? HoldCalls { get; set; }
 
     /// <summary>Releases one held call each, which then answers from the vault as it is at that moment.</summary>
-    public List<Action> Held { get; } = new();
+    public List<Action> HeldCalls { get; } = new();
 
     private Task<VaultResult<T>> Run<T>(string name, Func<VaultResult<T>> act)
         where T : class
     {
-        if (name != this.Hold)
+        if (name != this.HoldCalls)
         {
             return Task.FromResult(this.Answer(name, act));
         }
         var held = new TaskCompletionSource<VaultResult<T>>();
-        this.Held.Add(() => held.SetResult(this.Answer(name, act)));
+        this.HeldCalls.Add(() => held.SetResult(this.Answer(name, act)));
         return held.Task;
     }
 
