@@ -33,6 +33,28 @@ public class AdapterSellTests
     }
 
     [Fact]
+    public async Task AStackBoxedForAnotherAccountWaitsAndSaysWhy()
+    {
+        await this.Box();
+        this.game.Settings.Link(new LinkGrant("token", "player-2", "https://vault.example"));
+        Assert.False(this.game.Adapter!.WaitsForAnotherVault(this.game.Adapter.SellBox[0].Key));
+
+        await this.game.Sleep();
+        await this.game.Tick();
+
+        var entry = Assert.Single(this.game.Adapter.SellBox);
+        Assert.True(this.game.Adapter.WaitsForAnotherVault(entry.Key));
+        Assert.Equal(0, this.vault.Coins);
+        Assert.Single(this.game.Messages, m => m.Contains("another vault or account"));
+
+        this.game.Settings.Link(new LinkGrant("token", "player-1", "https://vault.example"));
+        await this.game.Tick();
+
+        Assert.Equal(10, this.vault.Coins);
+        Assert.Empty(this.game.Adapter.SellBox);
+    }
+
+    [Fact]
     public async Task ANewFarmsFirstSaveHasNothingToLose()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));

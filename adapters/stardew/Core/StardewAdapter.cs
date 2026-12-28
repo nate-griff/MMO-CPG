@@ -194,6 +194,13 @@ public sealed partial class StardewAdapter
 
     public bool CanTakeBack(string key) => this.farm?.Box.CanTakeBack(key) == true;
 
+    /// <summary>Whether a saved stack is held because another vault or account is linked now.</summary>
+    public bool WaitsForAnotherVault(string key) =>
+        this.farm is { } current
+        && current.Box.Entries.FirstOrDefault(e => e.Key == key) is { Refused: false } entry
+        && !current.Box.CanTakeBack(key)
+        && !entry.Vault.Matches(this.settings.Identity);
+
     /// <summary>
     /// Links to the player's account with a one-time code (AUTH-1). Returns when
     /// the code is used or expires.
@@ -258,6 +265,7 @@ public sealed partial class StardewAdapter
         }
         var warning = report.VaultTooOld ? "Your vault is too old for this mod. Update it; nothing was sent."
             : report.Unauthorized ? "The vault no longer accepts your link. Link again."
+            : report.ForAnotherVault > 0 ? $"{report.ForAnotherVault} stack(s) in the sell box were boxed for another vault or account. Link that one again to sell them."
             : null;
         if (warning is not null && warning != this.lastWarning)
         {
