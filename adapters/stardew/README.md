@@ -42,6 +42,13 @@ A FAIL stays until you delete the `checks` folder.
 dotnet test adapters/stardew
 ```
 
+The contract tests run the adapter against a real vault and are skipped unless one is named. They also need the `sqlite3` command:
+
+```sh
+(cd vault && go build -o /tmp/vault ./cmd/vault)
+MMO_VAULT_BIN=/tmp/vault dotnet test adapters/stardew
+```
+
 `Mod` also needs the game's assemblies. Point `GamePath` at your game folder, or at a copy of the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies), which is what CI does:
 
 ```sh

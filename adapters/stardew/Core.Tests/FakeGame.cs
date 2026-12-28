@@ -22,12 +22,23 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     private const int MaxStack = 999;
 
     private readonly Dictionary<string, SaveFile> disk = new();
-    private readonly StatefulVault vault;
+    private readonly IVaultClient vault;
+    private readonly Func<DateTimeOffset> now;
 
     /// <summary>Where the delivery records go: outside every save, so a crash leaves them.</summary>
     private readonly string folder = Directory.CreateTempSubdirectory("mmocpg").FullName;
 
-    public FakeGame(StatefulVault vault) => this.vault = vault;
+    public FakeGame(StatefulVault vault)
+        : this(vault, () => vault.Now)
+    {
+    }
+
+    /// <summary>A fake game in front of any vault, with its clock.</summary>
+    public FakeGame(IVaultClient vault, Func<DateTimeOffset> now)
+    {
+        this.vault = vault;
+        this.now = now;
+    }
 
     public void Dispose() => Directory.Delete(this.folder, recursive: true);
 
@@ -49,7 +60,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     public string? FarmId { get; private set; }
     public StardewAdapter? Adapter { get; private set; }
 
-    public VaultSettings Settings { get; private set; } = Linked();
+    public VaultSettings Settings { get; set; } = Linked();
     public List<string> Messages { get; } = new();
     public List<string> LinkCodes { get; } = new();
     public List<string> Mods { get; } = new();
@@ -86,8 +97,8 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.Data = file.Data;
         var deliveries = new DeliveryStore(Path.Combine(this.folder, "deliveries.json"));
         // A new checker each load, as after a restart of the game.
-        var checker = this.Checked ? new HandRunChecker(this.folder, "fake game", now: () => this.vault.Now) : null;
-        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now, checker);
+        var checker = this.Checked ? new HandRunChecker(this.folder, "fake game", now: this.now) : null;
+        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, this.now, checker);
         this.Adapter.OnSaveLoaded(farmId, this.Data, this.Mods);
         await this.Adapter.SyncAsync();
         this.Adapter.Tick();

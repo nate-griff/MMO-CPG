@@ -31,6 +31,7 @@ type conformanceGame struct {
 	tool    string // a native id with durability, in an accepted category
 	toolMax int64  // the tool's full durability
 	stack   string // a stackable native id, in an accepted category
+	other   string // a second accepted native id, for a game without tools
 	sellAs  string // the stack's shop subcategory
 	enchant string // any enchantment id the game can report
 	seed    func(t *testing.T, sqlDB *sql.DB)
@@ -47,6 +48,18 @@ var conformanceGames = []conformanceGame{
 		stack: "conformance:ore", sellAs: "Coal", enchant: "conformance:keen",
 		seed: seedConformanceGame,
 	},
+	{
+		// Crops only: no tools, so nothing to wear or enchant.
+		id: "stardew", stack: "(O)24", other: "(O)190", sellAs: "Parsnip",
+	},
+}
+
+// second is an accepted item other than the stack: the game's tool if it has one.
+func (g conformanceGame) second() string {
+	if g.tool != "" {
+		return g.tool
+	}
+	return g.other
 }
 
 func seedConformanceGame(t *testing.T, sqlDB *sql.DB) {
@@ -274,7 +287,7 @@ func TestConformanceCON1PreviewWritesNothingAndRefusesBeforeRemoval(t *testing.T
 	forEachGame(t, func(t *testing.T, a *adapterClient) {
 		a.exec(`UPDATE vault_capacities SET slots = 1`)
 		body := a.importBody(
-			map[string]any{"nativeItemId": a.game.tool, "quantity": 1},
+			map[string]any{"nativeItemId": a.game.second(), "quantity": 1},
 			map[string]any{"nativeItemId": "nothing:here", "quantity": 1},
 			map[string]any{"nativeItemId": a.game.stack, "quantity": 5},
 		)
@@ -297,7 +310,7 @@ func TestConformanceCON1PreviewWritesNothingAndRefusesBeforeRemoval(t *testing.T
 func TestConformanceCON1ImportCanStillRefuseAfterPreview(t *testing.T) {
 	forEachGame(t, func(t *testing.T, a *adapterClient) {
 		a.exec(`UPDATE vault_capacities SET slots = 1`)
-		body := a.importBody(map[string]any{"nativeItemId": a.game.tool, "quantity": 1})
+		body := a.importBody(map[string]any{"nativeItemId": a.game.second(), "quantity": 1})
 		var preview struct {
 			Results []importVerdict `json:"results"`
 		}
@@ -308,8 +321,8 @@ func TestConformanceCON1ImportCanStillRefuseAfterPreview(t *testing.T) {
 
 		a.importOneStack(5) // the vault fills after the preview
 
-		out := a.importItems(map[string]any{"nativeItemId": a.game.tool, "quantity": 1})
-		if len(out.Imported) != 0 || len(out.Rejected) != 1 || out.Rejected[0].NativeItemID != a.game.tool || out.Rejected[0].Reason == "" {
+		out := a.importItems(map[string]any{"nativeItemId": a.game.second(), "quantity": 1})
+		if len(out.Imported) != 0 || len(out.Rejected) != 1 || out.Rejected[0].NativeItemID != a.game.second() || out.Rejected[0].Reason == "" {
 			t.Fatalf("expected a refusal naming the item and why, got %+v", out)
 		}
 	})
@@ -405,13 +418,20 @@ func TestConformanceCON7ReconcileAnswers(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "abandoned") {
 			t.Errorf("expected the answer to say the session was abandoned, got %s", rec.Body.String())
 		}
+		var read struct {
+			Status string `json:"status"`
+		}
+		a.decode(a.do(http.MethodGet, "/api/sessions/"+abandoned, nil), http.StatusOK, &read)
+		if read.Status != "Abandoned" {
+			t.Errorf("expected the session to read back as Abandoned, got %q", read.Status)
+		}
 	})
 }
 
 func TestConformanceCON9CheckedOutItemsCannotBeUsedTwice(t *testing.T) {
 	forEachGame(t, func(t *testing.T, a *adapterClient) {
 		id := a.importOneStack(5)
-		out := a.importItems(map[string]any{"nativeItemId": a.game.tool, "quantity": 1})
+		out := a.importItems(map[string]any{"nativeItemId": a.game.second(), "quantity": 1})
 		if len(out.Imported) != 1 {
 			t.Fatalf("expected the tool to be imported, got %+v", out)
 		}
@@ -429,6 +449,9 @@ func TestConformanceCON9CheckedOutItemsCannotBeUsedTwice(t *testing.T) {
 
 func TestConformanceCON11And12ItemComesBackAsItWas(t *testing.T) {
 	forEachGame(t, func(t *testing.T, a *adapterClient) {
+		if a.game.tool == "" {
+			t.Skip("this game has no tools to wear or enchant")
+		}
 		out := a.importItems(map[string]any{
 			"nativeItemId": a.game.tool, "quantity": 1,
 			"currentDurability": a.game.toolMax / 2, "maxDurability": a.game.toolMax,
