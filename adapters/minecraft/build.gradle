@@ -30,6 +30,17 @@ loom {
 	}
 }
 
+// Server game tests (src/gametest), which `./gradlew build` runs. The game test server
+// starts without the Minecraft EULA, so nothing here accepts it.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "mmocpg-test"
+		enableGameTests = true
+		enableClientGameTests = false
+	}
+}
+
 // The unit tests cover both sides.
 sourceSets.test {
 	compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
