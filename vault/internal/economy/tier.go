@@ -25,17 +25,11 @@ func ComputeTier(baseTier int64, enchantLevels []int64) int64 {
 	return tier
 }
 
-// ClampEnchantLevels applies, per element and in order, exactly the clamping
-// ComputeTier uses internally to turn raw client-reported enchant levels into
-// the values that actually contribute to a scored tier. Callers that need to
-// persist a representation of an item's enchantments alongside its scored
-// tier (itemsimport.go's tags_json, at the time of writing) must clamp
-// through this function rather than storing the raw levels, so the stored
-// representation always matches what was actually scored (issue #109) —
-// without it, two imports of "the same" absurdly-over-enchanted item could
-// produce different tags_json strings even though ComputeTier scores them
-// identically, breaking GetStoredItemByOwnerAndShape's stacking-equality
-// check.
+// ClampEnchantLevels applies, per element and in order, the clamping
+// ComputeTier uses to turn raw client-reported enchant levels into the values
+// that contribute to a scored tier. It is for scoring only: the levels stored
+// with an item must be the real ones, because a claim rebuilds the item from
+// them.
 //
 // The returned slice has exactly len(enchantLevels) entries, aligned
 // index-for-index with the input, so a caller can zip it back up against

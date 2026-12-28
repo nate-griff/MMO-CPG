@@ -59,6 +59,9 @@ type importRejection struct {
 // short-lived DB transaction (see importOne).
 const maxImportItems = 64
 
+// maxStoredEnchantLevel is the highest enchantment level Minecraft accepts.
+const maxStoredEnchantLevel = 255
+
 // importVerdict is Preview's answer for one item of the batch. Index is the
 // item's position in the request, because two stacks can share a nativeItemId.
 type importVerdict struct {
@@ -248,16 +251,12 @@ func importOneTx(
 	}
 	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
 
-	// Persist the clamped level -- the same value ComputeTier actually
-	// scored -- rather than the raw client-reported one (issue #109):
-	// without this, two imports of "the same" absurdly-over-enchanted item
-	// could produce different tags_json strings (breaking
-	// GetStoredItemByOwnerAndShape's stacking-equality check below) even
-	// though ComputeTier scores them identically.
-	clampedLevels := economy.ClampEnchantLevels(mapping.BaseTier, enchantLevels)
+	// Store the levels the item really has. The tier above is capped, but these
+	// tags are what a claim rebuilds the item from, so capping them too would
+	// strip enchantments on every round trip. The bound only rejects nonsense.
 	tags := make([]string, len(item.Enchantments))
 	for i, e := range item.Enchantments {
-		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, clampedLevels[i])
+		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, min(max(e.Level, 0), maxStoredEnchantLevel))
 	}
 
 	stats := models.Stats{}
