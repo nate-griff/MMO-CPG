@@ -415,6 +415,9 @@ class CheckoutTabTest {
 
     @BeforeEach
     void startFakeVault() throws IOException {
+        CheckoutTab.resetSharedStateForTests();
+        ImportTab.resetSharedStateForTests();
+        ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();
@@ -1378,7 +1381,7 @@ class CheckoutTabTest {
     private void claimServer(int status, List<String> requests) {
         server.createContext(CLAIM_PATH, exchange -> {
             requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            respond(exchange, status, status == 200 ? "" : "boom");
+            respond(exchange, status, status == 200 ? "{\"claimed\":true}" : "boom");
         });
     }
 
@@ -1485,6 +1488,74 @@ class CheckoutTabTest {
         assertFalse(reconcileRequests.getFirst().contains("row-1"), "nothing was given, so nothing is Consumed");
         assertTrue(reconcileRequests.getFirst().contains("\"claimId\":"), "the session was claimed, so its release needs the id");
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+    }
+
+    /** Import and Sell ask {@link InventoryBusy} before they move anything. */
+    @Test
+    void aRunningClaimKeepsImportAndSellWaiting() {
+        primeActiveSessionDetail();
+        claimServer(200, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+        assertNull(InventoryBusy.running());
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.claimFirst(client, SESSION_ID, button, () -> true, holding), button);
+
+        assertEquals("a claim", InventoryBusy.running());
+    }
+
+    // ------------------------------------------------------------------
+    // A row bigger than an empty inventory is the one row that is split.
+    // ------------------------------------------------------------------
+
+    @Test
+    void aRowTooBigToEverCarryIsGivenInPart() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 5000, List.of()));
+        List<CheckoutTab.GiveDispatch> sent = new ArrayList<>();
+        CheckoutTab.ClaimDispatcher emptyInventory = new CheckoutTab.ClaimDispatcher() {
+            @Override
+            public int emptySlots() {
+                return 36;
+            }
+
+            @Override
+            public void dispatchAndConfirm(
+                List<CheckoutTab.GiveDispatch> dispatches, Consumer<Map<CheckoutTab.ItemSpec, Long>> onConfirmedDeltas
+            ) {
+                sent.addAll(dispatches);
+                onConfirmedDeltas.accept(confirmAll(dispatches));
+            }
+        };
+
+        tab.dispatchClaim(items, enchantments, false, client, emptyInventory, claimButtonForTests());
+
+        assertEquals(1, sent.size());
+        assertEquals("give @s minecraft:coal 2304", sent.getFirst().command());
+        assertTrue(reconcileRequests.getFirst().contains("{\"itemId\":\"row-1\",\"quantity\":2696}"),
+            reconcileRequests.getFirst());
+        assertTrue(tab.statusMessage().contains("split"), tab.statusMessage());
+    }
+
+    @Test
+    void aRowThatWouldFitAnEmptyInventoryIsNeverSplit() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 2304, List.of()));
+        RoomLimitedDispatcher tenSlots = new RoomLimitedDispatcher(10, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, tenSlots, claimButtonForTests());
+
+        assertEquals(List.of(), tenSlots.givenIds);
+    }
+
+    private static String consumed(String itemId) {
+        return "{\"itemId\":\"" + itemId + "\",\"quantity\":0}";
+    }
+
+    private static String unconfirmed(String itemId) {
+        return "{\"itemId\":\"" + itemId + "\",\"unconfirmed\":true}";
     }
 
     /** Two game windows on one session: only the first claim is accepted. */
@@ -1677,8 +1748,9 @@ class CheckoutTabTest {
 
         assertEquals(1, reconcileRequests.size());
         String body = reconcileRequests.getFirst();
-        assertTrue(body.contains("row-a"), body);
-        assertFalse(body.contains("row-b"), "an item whose give never confirmed must never be reported Consumed: " + body);
+        assertTrue(body.contains(consumed("row-a")), body);
+        assertTrue(body.contains(unconfirmed("row-b")),
+            "an item whose give never confirmed must be reported unconfirmed, not Consumed or left to go back: " + body);
         assertTrue(tab.statusMessage().contains("1 confirmed"), tab.statusMessage());
         assertTrue(tab.statusMessage().contains("could not be confirmed"), tab.statusMessage());
     }
@@ -1700,8 +1772,8 @@ class CheckoutTabTest {
         tab.dispatchClaim(items, enchantments, false, client, confirmOnly("row-plain"), button);
 
         String body = reconcileRequests.getFirst();
-        assertTrue(body.contains("row-plain"), body);
-        assertFalse(body.contains("row-enchanted"),
+        assertTrue(body.contains(consumed("row-plain")), body);
+        assertTrue(body.contains(unconfirmed("row-enchanted")),
             "a different item spec sharing the native id must never be conflated with the confirmed one: " + body);
     }
 
@@ -1746,8 +1818,8 @@ class CheckoutTabTest {
         tab.dispatchClaim(items, enchantments, false, client, onlyOneUnitConfirms, button);
 
         String body = reconcileRequests.getFirst();
-        boolean row1 = body.contains("row-1");
-        boolean row2 = body.contains("row-2");
+        boolean row1 = body.contains(consumed("row-1"));
+        boolean row2 = body.contains(consumed("row-2"));
         assertNotEquals(row1, row2, "exactly one of the two interchangeable rows must be Consumed, never both or neither: " + body);
         assertTrue(tab.statusMessage().contains("1 confirmed"), tab.statusMessage());
         assertTrue(tab.statusMessage().contains("could not be confirmed"), tab.statusMessage());
@@ -1824,15 +1896,16 @@ class CheckoutTabTest {
 
         assertEquals(1, reconcileRequests.size(), "the failed attempt still reached reconcile exactly once");
         String firstBody = reconcileRequests.getFirst();
-        assertTrue(firstBody.contains("row-a"), firstBody);
-        assertFalse(firstBody.contains("row-b"), "the never-confirmed item must never even be offered to reconcile: " + firstBody);
+        assertTrue(firstBody.contains(consumed("row-a")), firstBody);
+        assertTrue(firstBody.contains(unconfirmed("row-b")), firstBody);
         assertEquals("Claim sent", button.getMessage().getString(),
             "a failed reconcile must not falsely claim the session closed");
 
         List<VaultApiClient.LiveItemState> pending = PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID);
         assertNotNull(pending, "a failed reconcile after a successful send must record a pending retry");
-        assertEquals(1, pending.size(), "only the confirmed item is recorded, not every item a give was sent for");
+        assertEquals(2, pending.size(), "every item a give was sent for is recorded");
         assertEquals("row-a", pending.getFirst().itemId());
+        assertEquals(Boolean.TRUE, pending.get(1).unconfirmed());
 
         reconcileResponseStatus = 200;
         Button retryButton = claimButtonForTests();
@@ -1841,8 +1914,8 @@ class CheckoutTabTest {
 
         assertEquals(2, reconcileRequests.size(), "the retry must reach reconcile again, and only reconcile");
         String retryBody = reconcileRequests.get(1);
-        assertTrue(retryBody.contains("row-a"), retryBody);
-        assertFalse(retryBody.contains("row-b"), "a retry must never resurrect an item that never confirmed: " + retryBody);
+        assertTrue(retryBody.contains(consumed("row-a")), retryBody);
+        assertTrue(retryBody.contains(unconfirmed("row-b")), "a retry must still say the item never confirmed: " + retryBody);
         assertFalse(retryButton.active);
         assertEquals("Claimed — vault session closed", retryButton.getMessage().getString());
         assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),

@@ -311,7 +311,13 @@ class VaultApiClientTest {
             assertEquals("POST", exchange.getRequestMethod());
             captured.append(new String(exchange.getRequestBody().readAllBytes()));
             boolean first = captured.toString().equals("{\"claimId\":\"claim-1\"}");
-            exchange.sendResponseHeaders(first ? 200 : 409, -1);
+            if (first) {
+                byte[] body = "{\"claimed\":true}".getBytes();
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } else {
+                exchange.sendResponseHeaders(409, -1);
+            }
             exchange.close();
         });
 
@@ -321,6 +327,20 @@ class VaultApiClientTest {
         VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
             () -> client.claimSession("session-1", "claim-2"));
         assertEquals(409, ex.statusCode);
+    }
+
+    @Test
+    void claimSessionRefusesAnOlderVaultsWebPage() {
+        server.createContext("/api/sessions/session-1/claim", exchange -> {
+            byte[] body = "<!doctype html><html></html>".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.claimSession("session-1", "claim-1"));
+        assertEquals(404, ex.statusCode);
     }
 
     @Test

@@ -444,9 +444,13 @@ class PendingReconcileTrackerTest {
             + ",\"claimedStates\":[{\"itemId\":\"item-a\",\"durability\":null,\"quantity\":null}]}";
     }
 
-    /** An entry older than {@code MAX_ENTRY_AGE} must be dropped on load, not restored as if the previous process had just set it. */
+    /**
+     * An in-flight marker older than {@code MAX_ENTRY_AGE} is dropped on load. A
+     * failed reconcile is kept however old, because its session is kept alive
+     * for the retry (issue #116).
+     */
     @Test
-    void loadFromDiskPrunesAnEntryOlderThanMaxEntryAge(@TempDir Path storageDir) throws Exception {
+    void loadFromDiskPrunesOnlyAnOldInFlightMarker(@TempDir Path storageDir) throws Exception {
         long staleTimestamp = System.currentTimeMillis()
             - PendingReconcileTracker.MAX_ENTRY_AGE.toMillis()
             - Duration.ofMinutes(5).toMillis();
@@ -456,8 +460,8 @@ class PendingReconcileTrackerTest {
 
         PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
 
-        assertNull(tracker.pendingClaimedStates("stale-sess"),
-            "a pending entry older than MAX_ENTRY_AGE must be dropped on load");
+        assertNotNull(tracker.pendingClaimedStates("stale-sess"),
+            "a failed reconcile must survive however old it is");
         assertFalse(tracker.isClaimInFlight("stale-inflight-sess"),
             "an in-flight marker older than MAX_ENTRY_AGE must be dropped on load too");
     }

@@ -1544,6 +1544,7 @@ public class ShopTab implements VaultTab {
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
+            .filter(stack -> stack.dataNotKept() == null)
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
@@ -1733,6 +1734,12 @@ public class ShopTab implements VaultTab {
             // instance. Not reachable by clicking, mirroring dispatchTrade's
             // identical guard and identical reasoning for why it is here as
             // enforcement rather than a hope.
+            return;
+        }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            inFlight.remove(key);
+            setStatus(InventoryBusy.waitMessage(busy), true);
             return;
         }
         inventorySellInFlight = true;
@@ -2043,21 +2050,30 @@ public class ShopTab implements VaultTab {
         }
         List<InventoryScanner.ScannedStack> sellable = new ArrayList<>();
         int notBought = 0;
+        int carriesData = 0;
         for (InventoryScanner.ScannedStack stack : scanned) {
             if (InventoryScanner.isWornSlot(stack.slotIndex())) {
                 continue;
             }
-            if (bought.contains(stack.item().nativeItemId())) {
-                sellable.add(stack);
-            } else {
+            if (!bought.contains(stack.item().nativeItemId())) {
                 notBought++;
+            } else if (stack.dataNotKept() != null) {
+                carriesData++;
+            } else {
+                sellable.add(stack);
             }
         }
         int left = notBought;
+        int kept = carriesData;
         sellFromInventory(client, sellable, remover, button, result -> {
             if (left > 0) {
                 setInventorySellStatus(
                     inventorySellStatus + " Left " + left + " stack(s) the shop does not buy.", inventorySellIsError);
+            }
+            if (kept > 0) {
+                setInventorySellStatus(
+                    inventorySellStatus + " Left " + kept + " stack(s) with a name, trim or other data.",
+                    inventorySellIsError);
             }
             onComplete.accept(result);
         });
@@ -2214,6 +2230,11 @@ public class ShopTab implements VaultTab {
         if (scanned.isEmpty()) {
             setInventorySellStatus("Nothing in your inventory to sell.", false);
             onComplete.accept(new InventorySellResult(0, 0, 0, null));
+            return;
+        }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            setInventorySellStatus(InventoryBusy.waitMessage(busy), true);
             return;
         }
         inventorySellInFlight = true;
@@ -2529,6 +2550,10 @@ public class ShopTab implements VaultTab {
      * see state leak across tests, since the fields it would naturally expect
      * to be reinitialised now belong to the class, not the instance.
      */
+    static boolean inventorySellRunning() {
+        return inventorySellInFlight;
+    }
+
     static void resetSharedStateForTests() {
         inFlight.clear();
         tradeButtons.clear();

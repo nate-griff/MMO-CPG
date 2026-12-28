@@ -42,3 +42,7 @@ No formal style guide exists. The vault service (Go), web dashboard (React), and
 ## Code of Conduct
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md). Participation implies agreement to it.
+
+## License of contributions
+
+By contributing, you agree that your contribution is licensed under the same license as the part of the project it changes (see the License section of the README).

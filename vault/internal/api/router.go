@@ -3,6 +3,7 @@ package api
 import (
 	"database/sql"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/alexedwards/scs/v2"
@@ -168,8 +169,21 @@ func NewRouter(deps Dependencies) http.Handler {
 	})
 
 	if deps.StaticHandler != nil {
-		r.NotFound(deps.StaticHandler.ServeHTTP)
+		r.NotFound(spaFallback(deps.StaticHandler))
 	}
 
 	return deps.Sessions.LoadAndSave(r)
+}
+
+// spaFallback serves the single-page app for any path no route matched, except
+// under /api/, where an unknown route must be a plain 404 so that a client can
+// tell this vault does not have it.
+func spaFallback(static http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			http.NotFound(w, r)
+			return
+		}
+		static.ServeHTTP(w, r)
+	}
 }

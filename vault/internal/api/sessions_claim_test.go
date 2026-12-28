@@ -67,6 +67,32 @@ func TestClaimIsExclusiveAndRepeatable(t *testing.T) {
 	f.mustClaim(t, "client-a")
 }
 
+// The mod gives nothing without this body: a vault that has no claim route
+// answers 200 with its web page.
+func TestClaimConfirmsInJSON(t *testing.T) {
+	f := newClaimFixture(t)
+	rec := f.post(t, "claim", map[string]any{"claimId": "client-a"})
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"claimed":true}` {
+		t.Errorf("body = %q", got)
+	}
+}
+
+func TestUnknownAPIPathsAre404NotTheWebPage(t *testing.T) {
+	page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("page")) })
+	for path, want := range map[string]int{
+		"/api":                 http.StatusNotFound,
+		"/api/sessions/x/nope": http.StatusNotFound,
+		"/":                    http.StatusOK,
+		"/apiary":              http.StatusOK,
+	} {
+		rec := httptest.NewRecorder()
+		spaFallback(page)(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: got %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
 func TestClaimRejectsBadBody(t *testing.T) {
 	f := newClaimFixture(t)
 	for name, body := range map[string]any{
@@ -214,5 +240,42 @@ func TestConcurrentClaimsHaveOneWinner(t *testing.T) {
 	}
 	if got := getCheckoutSession(t, queries, sessionID).ClaimID.String; got != winner {
 		t.Errorf("claim_id = %q, want the winner %q", got, winner)
+	}
+}
+
+// An adapter that sent an item into the game but never saw it arrive does not
+// know whether the player has it. Returning it to Stored could duplicate it and
+// Consumed could destroy it, so it is Locked for an administrator to settle.
+func TestReconcileLocksAnUnconfirmedItem(t *testing.T) {
+	f := newClaimFixture(t)
+	f.mustClaim(t, "client-a")
+
+	rec := f.post(t, "reconcile", map[string]any{
+		"claimId": "client-a", "items": []map[string]any{{"itemId": "item-1", "unconfirmed": true}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, f.queries, "item-1"); item.VaultState != "Locked" || item.Quantity != 10 {
+		t.Errorf("after reconcile: state=%s qty=%d, want Locked 10", item.VaultState, item.Quantity)
+	}
+	if status := getCheckoutSession(t, f.queries, f.sessionID).Status; status != "Reconciled" {
+		t.Errorf("session status = %s, want Reconciled", status)
+	}
+}
+
+// Unconfirmed wins over a reported quantity: a report that says both must not
+// write the item off.
+func TestReconcileNeverConsumesAnUnconfirmedItem(t *testing.T) {
+	f := newClaimFixture(t)
+
+	rec := f.post(t, "reconcile", map[string]any{
+		"items": []map[string]any{{"itemId": "item-1", "quantity": 0, "unconfirmed": true}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, f.queries, "item-1"); item.VaultState != "Locked" || item.Quantity != 10 {
+		t.Errorf("after reconcile: state=%s qty=%d, want Locked 10", item.VaultState, item.Quantity)
 	}
 }

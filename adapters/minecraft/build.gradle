@@ -66,6 +66,15 @@ java {
 	targetCompatibility = JavaVersion.VERSION_25
 }
 
+// LGPL-3.0 adds permissions on top of GPL-3.0, so the jar carries both texts.
+tasks.withType(Jar).configureEach {
+	from("LICENSE") { into "META-INF" }
+	from("../../LICENSE") {
+		into "META-INF"
+		rename { "LICENSE.GPL" }
+	}
+}
+
 // configure the maven publication
 publishing {
 	publications {
