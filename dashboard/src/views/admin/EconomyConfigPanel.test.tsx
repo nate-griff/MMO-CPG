@@ -5,8 +5,14 @@ import EconomyConfigPanel from "./EconomyConfigPanel";
 
 const initialConfig = { startingSlots: 10, slotsPerBand: 2, bandBaseCost: 20, bandGrowthPercent: 10, maxSlots: 500 };
 
-function jsonResponse(body: unknown, status = 200) {
-  return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+function jsonResponse(body: unknown, status = 200, etag?: string) {
+  return Promise.resolve({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(etag ? { ETag: etag } : {}),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
 }
 
 function textResponse(text: string, status: number) {
@@ -23,7 +29,7 @@ describe("EconomyConfigPanel", () => {
     const fetchMock = vi.fn().mockImplementationOnce(() => jsonResponse({ ...initialConfig, startingSlots: 15 }));
     globalThis.fetch = fetchMock;
 
-    render(<EconomyConfigPanel initialConfig={initialConfig} />);
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
 
     const input = screen.getByLabelText("Starting slots");
     await user.clear(input);
@@ -39,7 +45,7 @@ describe("EconomyConfigPanel", () => {
     const user = userEvent.setup();
     globalThis.fetch = vi.fn().mockImplementationOnce(() => textResponse("invalid economy config values", 400));
 
-    render(<EconomyConfigPanel initialConfig={initialConfig} />);
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
 
     await user.click(screen.getByRole("button", { name: /save economy config/i }));
 
@@ -59,7 +65,7 @@ describe("EconomyConfigPanel", () => {
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock;
 
-    render(<EconomyConfigPanel initialConfig={initialConfig} />);
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
 
     const input = screen.getByLabelText("Starting slots");
     await user.clear(input);
@@ -74,7 +80,7 @@ describe("EconomyConfigPanel", () => {
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock;
 
-    render(<EconomyConfigPanel initialConfig={initialConfig} />);
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
 
     const input = screen.getByLabelText("Band growth percent");
     // fireEvent.change sets the value directly rather than typing character
@@ -104,7 +110,7 @@ describe("EconomyConfigPanel", () => {
     const fetchMock = vi.fn().mockImplementationOnce(() => saveResponse);
     globalThis.fetch = fetchMock;
 
-    render(<EconomyConfigPanel initialConfig={initialConfig} />);
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
 
     const saveButton = screen.getByRole("button", { name: /save economy config/i });
     expect(saveButton).toBeEnabled();
@@ -119,10 +125,60 @@ describe("EconomyConfigPanel", () => {
     await user.click(saveButton);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    resolveSave({ ok: true, status: 200, json: async () => initialConfig, text: async () => JSON.stringify(initialConfig) });
+    resolveSave({ ok: true, status: 200, headers: new Headers(), json: async () => initialConfig, text: async () => JSON.stringify(initialConfig) });
 
     expect(await screen.findByText("Economy config saved.")).toBeInTheDocument();
     expect(saveButton).toBeEnabled();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends the loaded version as If-Match, then the saved one", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse(initialConfig, 200, '"v2"'))
+      .mockImplementationOnce(() => jsonResponse(initialConfig, 200, '"v3"'));
+    globalThis.fetch = fetchMock;
+
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
+
+    const save = screen.getByRole("button", { name: /save economy config/i });
+    await user.click(save);
+    await screen.findByText("Economy config saved.");
+    await user.click(save);
+
+    expect(fetchMock.mock.calls[0][1].headers["If-Match"]).toBe('"v1"');
+    expect(fetchMock.mock.calls[1][1].headers["If-Match"]).toBe('"v2"');
+  });
+
+  it("keeps the edits on a conflict and reloads only when asked", async () => {
+    const user = userEvent.setup();
+    const theirs = { ...initialConfig, bandBaseCost: 99 };
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => textResponse("The economy config was changed after you loaded it.", 409))
+      .mockImplementationOnce(() => jsonResponse(theirs, 200, '"v2"'))
+      .mockImplementationOnce(() => jsonResponse(theirs, 200, '"v3"'));
+    globalThis.fetch = fetchMock;
+
+    render(<EconomyConfigPanel initialConfig={initialConfig} initialEtag={'"v1"'} />);
+
+    const input = screen.getByLabelText("Band base cost");
+    await user.clear(input);
+    await user.type(input, "30");
+    await user.click(screen.getByRole("button", { name: /save economy config/i }));
+
+    expect(await screen.findByText("The economy config was changed after you loaded it.")).toBeInTheDocument();
+    expect(input).toHaveValue(30);
+
+    await user.click(screen.getByRole("button", { name: /discard my changes and reload/i }));
+
+    expect(await screen.findByText("Loaded the latest economy config.")).toBeInTheDocument();
+    expect(input).toHaveValue(99);
+    expect(screen.queryByRole("button", { name: /discard my changes/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /save economy config/i }));
+    await screen.findByText("Economy config saved.");
+    expect(fetchMock.mock.calls[2][1].headers["If-Match"]).toBe('"v2"');
   });
 });
