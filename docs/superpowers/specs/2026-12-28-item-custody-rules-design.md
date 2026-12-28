@@ -6,13 +6,13 @@ Date: 2026-12-28
 
 These are the rules any vault, adapter or schema change follows when it moves, stores or translates an item. A change that needs to break one starts with a design issue (see `AGENTS.md`, workflow rule 1).
 
-Read them with [Cross-game translation: design notes](2026-12-28-cross-game-translation-design.md), which arrives with [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19).
+Read them with [Cross-game translation: design notes](2026-12-28-cross-game-translation-design.md).
 
 ## Rules
 
 ### 1. Items move. They are never copied.
 
-- Taking an item into the vault removes it from the game, and only once the vault has accepted it.
+- Taking an item into the vault removes it from the game first, and the vault records it only after that. A failure in between may lose the item, but never copies it.
 - Sending an item to a game marks its record as out. While it is out, it cannot be sent anywhere else or sold.
 
 ### 2. One item, one record, one owner.
@@ -33,6 +33,7 @@ A player owns one thing: the vault record. The item seen in a game is that recor
 
 ### 5. Translation uses fixed tables.
 
+- Each game has one table into the shared item list, not one table per pair of games.
 - Tables are written and reviewed ahead of time, and the same input always gives the same result.
 - No AI model creates or chooses an item while a player is moving one. Using AI tools to help write code or tables beforehand is fine when a person reviews the result.
 
@@ -48,11 +49,12 @@ The vault database is the only record of ownership.
 
 ## Where the code does not meet these yet
 
+- On a remote server, a crash before the server's next save can bring a removed stack back while the vault keeps what it credited for it (rule 1).
 - A claim marks the vault row `Consumed`, and a later import creates a new row, so no record follows an item across a trip (rules 2 and 3).
 - Custom names, lore, armour trims, other item components and the namespace of modded enchantments are dropped (rule 3).
 
 ## To settle
 
-The translation notes propose one saved copy of an item's native state **per game**. Keeping the originating game's details satisfies rule 3. Saving what an item became in any other game would break rule 4. Decide this before item-to-item transfer is designed, along with the notes' first open question (whether upgrades gained elsewhere carry home).
+It is open whether upgrades gained in another game should ever carry home. They are not kept for now. Decide before item-to-item transfer is designed.
 
-The notes' open questions on coins apply before coins move between servers.
+The translation notes' open questions on coins apply before coins move between servers.
