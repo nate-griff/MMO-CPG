@@ -1186,3 +1186,43 @@ func TestSellRejects400ForUnlistedSubcategoryButReturns500ForGenuineDriverFailur
 		t.Fatalf("expected 500 for a genuine driver failure loading the listing, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// Buying more of a stack the vault already holds takes no slot. A purchase
+// that would need a new one is refused and must not touch the wallet.
+func TestBuyInAFullVaultOnlyStacks(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 1})
+	if _, err := sqlDB.Exec(`UPDATE wallets SET balance = 100000 WHERE player_id = ?`, player.ID); err != nil {
+		t.Fatalf("funding wallet: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	buy := func(subcategory string) *httptest.ResponseRecorder {
+		return postSessionJSON(t, router, cookie, "/api/shop/minecraft/buy", map[string]any{"subcategory": subcategory, "quantity": 2})
+	}
+
+	for i := range 2 {
+		if rec := buy("Coal"); rec.Code != http.StatusOK {
+			t.Fatalf("coal purchase %d: expected 200, got %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	items, err := queries.ListItemsByOwner(t.Context(), player.ID)
+	if err != nil {
+		t.Fatalf("ListItemsByOwner: %v", err)
+	}
+	if len(items) != 1 || items[0].Quantity != 4 {
+		t.Fatalf("expected one coal stack of 4, got %+v", items)
+	}
+
+	before := walletBalance(t, queries, player.ID)
+	if rec := buy("Diamond"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a purchase that needs a new slot, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if after := walletBalance(t, queries, player.ID); after != before {
+		t.Errorf("a refused purchase changed the balance from %d to %d", before, after)
+	}
+	if n := countOwnedItems(t, sqlDB, player.ID); n != 1 {
+		t.Errorf("expected no new row, found %d rows", n)
+	}
+}

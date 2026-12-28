@@ -382,20 +382,6 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "insufficient balance", http.StatusBadRequest)
 		return
 	}
-	used, err := txQueries.CountStoredItemsByOwner(r.Context(), playerID)
-	if err != nil {
-		http.Error(w, "failed to check capacity", http.StatusInternalServerError)
-		return
-	}
-	cap, err := txQueries.GetVaultCapacityByPlayerID(r.Context(), playerID)
-	if err != nil {
-		http.Error(w, "failed to load capacity", http.StatusInternalServerError)
-		return
-	}
-	if !economy.HasCapacity(used, cap.Slots) {
-		http.Error(w, "vault full", http.StatusBadRequest)
-		return
-	}
 
 	newWallet, err := txQueries.DebitWallet(r.Context(), db.DebitWalletParams{Amount: cost, PlayerID: playerID})
 	if err != nil {
@@ -427,6 +413,23 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
+		// Only a new row takes a slot, so a full vault can still buy more of
+		// a stack it already holds (handled above). Refusing here is safe
+		// after the debit: the deferred rollback undoes it.
+		used, err := txQueries.CountStoredItemsByOwner(r.Context(), playerID)
+		if err != nil {
+			http.Error(w, "failed to check capacity", http.StatusInternalServerError)
+			return
+		}
+		cap, err := txQueries.GetVaultCapacityByPlayerID(r.Context(), playerID)
+		if err != nil {
+			http.Error(w, "failed to load capacity", http.StatusInternalServerError)
+			return
+		}
+		if !economy.HasCapacity(used, cap.Slots) {
+			http.Error(w, "vault full", http.StatusBadRequest)
+			return
+		}
 		// The listing's base tier comes from the catalog, the same
 		// ReverseLookup call List makes above, resolved inside this
 		// transaction (txQueries, not h.Queries). A missing mapping degrades
