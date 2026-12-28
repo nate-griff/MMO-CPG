@@ -364,6 +364,7 @@ func importOneTx(
 		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
 			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
+			OriginGame: gameID,
 		})
 		switch {
 		case err == nil:
