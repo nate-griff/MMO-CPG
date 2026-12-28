@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { putEconomyConfig, type EconomyConfig } from "../../adminApi";
+import {
+  AdminEditConflictError,
+  getEconomyConfig,
+  putEconomyConfig,
+  type EconomyConfig,
+} from "../../adminApi";
 
 const FIELDS: { key: keyof EconomyConfig; label: string }[] = [
   { key: "startingSlots", label: "Starting slots" },
@@ -63,14 +68,41 @@ function validateEconomyConfig(raw: RawValues): { values: EconomyConfig; errors:
   return { values: parsed, errors: {} };
 }
 
-export default function EconomyConfigPanel({ initialConfig }: { initialConfig: EconomyConfig }) {
+export default function EconomyConfigPanel({
+  initialConfig,
+  initialEtag,
+}: {
+  initialConfig: EconomyConfig;
+  initialEtag: string | null;
+}) {
   const [raw, setRaw] = useState<RawValues>(() => toRawValues(initialConfig));
   const [errors, setErrors] = useState<FieldErrors>({});
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The version of the config these fields started from, sent back on save.
+  const [etag, setEtag] = useState(initialEtag);
+  const [conflict, setConflict] = useState(false);
 
   function handleChange(key: keyof EconomyConfig, text: string) {
     setRaw((prev) => ({ ...prev, [key]: text }));
+  }
+
+  // Only offered after a conflict. It replaces the admin's unsaved edits, so it
+  // never runs on its own: they stay on screen until the admin chooses this.
+  async function handleReload() {
+    setSaving(true);
+    try {
+      const loaded = await getEconomyConfig();
+      setRaw(toRawValues(loaded.config));
+      setEtag(loaded.etag);
+      setErrors({});
+      setConflict(false);
+      setStatus("Loaded the latest economy config.");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Reload failed");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -82,14 +114,17 @@ export default function EconomyConfigPanel({ initialConfig }: { initialConfig: E
     setSaving(true);
     setStatus(null);
     try {
-      const saved = await putEconomyConfig(values);
-      setRaw(toRawValues(saved));
+      const saved = await putEconomyConfig(values, etag);
+      setRaw(toRawValues(saved.config));
+      setEtag(saved.etag);
+      setConflict(false);
       setStatus("Economy config saved.");
     } catch (err) {
       // The vault 400s with a plain-text validation message (e.g.
       // "invalid economy config values") -- errorMessage() in adminApi.ts
       // already surfaces that text as err.message, so it just needs to be
       // shown as-is.
+      if (err instanceof AdminEditConflictError) setConflict(true);
       setStatus(err instanceof Error ? err.message : "Save failed");
     } finally {
       setSaving(false);
@@ -117,6 +152,11 @@ export default function EconomyConfigPanel({ initialConfig }: { initialConfig: E
         </button>
       </form>
       {status && <p>{status}</p>}
+      {conflict && (
+        <button type="button" onClick={handleReload} disabled={saving}>
+          Discard my changes and reload
+        </button>
+      )}
     </section>
   );
 }
