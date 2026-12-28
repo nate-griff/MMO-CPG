@@ -18,6 +18,20 @@ export interface GameItemMapping {
   maxDurability?: number | null;
 }
 
+export interface LockedItem {
+  id: string;
+  ownerId: string;
+  ownerUsername: string;
+  category: string;
+  subcategory: string;
+  material?: string;
+  quantity: number;
+  originGame: string;
+  sessionId?: string;
+}
+
+export type LockedItemAction = "return" | "discard";
+
 // AdminAccessDeniedError marks a 403 from the admin API specifically, the
 // same way getMe() in api.ts treats a 401 as "logged out" rather than as a
 // generic error: the nav button that opens the admin view isn't gated on a
@@ -123,4 +137,21 @@ export async function putGameItemMappings(gameId: string, mappings: GameItemMapp
     }),
   );
   if (!res.ok) throw new Error(await errorMessage(res, `PUT game-item-mappings failed: ${res.status}`));
+}
+
+export async function getLockedItems(): Promise<LockedItem[]> {
+  const res = checkAdminResponse(await adminFetch("/admin/locked-items"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET locked-items failed: ${res.status}`));
+  return res.json();
+}
+
+export async function resolveLockedItem(id: string, action: LockedItemAction): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/locked-items/${encodeURIComponent(id)}/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST resolve locked item failed: ${res.status}`));
 }

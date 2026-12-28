@@ -755,8 +755,8 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // closes out *every* id in item_ids_json, not just the reported ones:
 // finalising only the reported subset while still flipping the session to
 // Reconciled would leave the rest CheckedOut with nothing left to free them —
-// Task 10's abandon sweep only looks at Active sessions, and Phase 1 ships no
-// admin unlock tooling. Un-reported items keep whatever state the last
+// Task 10's abandon sweep only looks at Active sessions, and the admin
+// tooling only at Locked items. Un-reported items keep whatever state the last
 // heartbeat wrote (heartbeats keep canonical_items current continuously) and
 // simply go back to Stored — never Consumed, since destroying an item the mod
 // never reported as used up would be worse than returning it as-is.

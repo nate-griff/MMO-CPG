@@ -1103,6 +1103,62 @@ func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListIte
 	return items, nil
 }
 
+const listLockedItems = `-- name: ListLockedItems :many
+SELECT ci.id, ci.owner_id, p.username AS owner_username, ci.category, ci.subcategory,
+    ci.material, ci.quantity, ci.origin_game, ci.checked_out_to_session_id
+FROM canonical_items ci
+JOIN players p ON p.id = ci.owner_id
+WHERE ci.vault_state = 'Locked'
+ORDER BY ci.created_at, ci.id
+`
+
+type ListLockedItemsRow struct {
+	ID                    string         `json:"id"`
+	OwnerID               string         `json:"owner_id"`
+	OwnerUsername         string         `json:"owner_username"`
+	Category              string         `json:"category"`
+	Subcategory           string         `json:"subcategory"`
+	Material              sql.NullString `json:"material"`
+	Quantity              int64          `json:"quantity"`
+	OriginGame            string         `json:"origin_game"`
+	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
+}
+
+// ListLockedItems is the admin view of every item the abandon sweep stranded,
+// oldest first, with who owns it and which session it was checked out to.
+func (q *Queries) ListLockedItems(ctx context.Context) ([]ListLockedItemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLockedItems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLockedItemsRow
+	for rows.Next() {
+		var i ListLockedItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.OwnerUsername,
+			&i.Category,
+			&i.Subcategory,
+			&i.Material,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.CheckedOutToSessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShopListings = `-- name: ListShopListings :many
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
 `
@@ -1279,8 +1335,8 @@ RETURNING id, owner_id, category, subcategory, tier, material, element, stats_js
 
 // MarkCanonicalItemLocked strands an item whose session was abandoned: it was
 // live in a game the vault lost contact with, so its true state is unknown and
-// it must not be spendable from the vault until a human resolves it (Phase 1
-// ships no admin unlock tooling - see the spec's scope cut). Same CheckedOut
+// it must not be spendable from the vault until an admin resolves it (see
+// ResolveLockedItem). Same CheckedOut
 // compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
 // structurally unable to drag an item that some other path already returned to
 // the vault back out of Stored.
@@ -1360,6 +1416,47 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 		&i.EndedAt,
 		&i.Status,
 		&i.ClaimID,
+	)
+	return i, err
+}
+
+const resolveLockedItem = `-- name: ResolveLockedItem :one
+UPDATE canonical_items
+SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = ?2 AND vault_state = 'Locked'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type ResolveLockedItemParams struct {
+	VaultState string `json:"vault_state"`
+	ID         string `json:"id"`
+}
+
+// ResolveLockedItem is the only way out of Locked, and only the admin listener
+// calls it: whether the player still holds the item in game is something no
+// query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+// cannot both resolve one item. Clears the checked-out pointers either way,
+// as UpdateCanonicalItemReconciled does.
+func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, resolveLockedItem, arg.VaultState, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
 	)
 	return i, err
 }

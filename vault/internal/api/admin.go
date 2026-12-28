@@ -95,6 +95,7 @@ func NewAdminRouter(deps Dependencies) http.Handler {
 	adminHandler := &AdminHandler{Queries: deps.Queries}
 	adminCatalogHandler := &AdminCatalogHandler{Queries: deps.Queries, DB: deps.DB}
 	adminShopHandler := &AdminShopHandler{Queries: deps.Queries, DB: deps.DB}
+	adminLockedItemsHandler := &AdminLockedItemsHandler{Queries: deps.Queries}
 
 	// The OAuth login/callback routes are unauthenticated, same as the
 	// player router's: a browser hitting this hostname for the first time
@@ -113,6 +114,8 @@ func NewAdminRouter(deps Dependencies) http.Handler {
 		r.Put("/admin/game-item-mappings/{gameId}", adminCatalogHandler.Replace)
 		r.Get("/admin/shop/{gameId}", adminShopHandler.List)
 		r.Put("/admin/shop/{gameId}", adminShopHandler.Replace)
+		r.Get("/admin/locked-items", adminLockedItemsHandler.List)
+		r.Post("/admin/locked-items/{id}/resolve", adminLockedItemsHandler.Resolve)
 	})
 
 	// Anything that isn't one of the routes above (in particular, "/" and

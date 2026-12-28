@@ -22,7 +22,7 @@ describe("AdminView", () => {
     vi.restoreAllMocks();
   });
 
-  it("loads and shows all three panels for an admin", async () => {
+  it("loads and shows every panel for an admin", async () => {
     globalThis.fetch = vi
       .fn()
       .mockImplementationOnce(() => jsonResponse(economyConfig))
@@ -31,13 +31,15 @@ describe("AdminView", () => {
       )
       .mockImplementationOnce(() =>
         jsonResponse([{ nativeItemId: "minecraft:coal", category: "Material", subcategory: "Coal", baseTier: 1 }]),
-      );
+      )
+      .mockImplementationOnce(() => jsonResponse([]));
 
     render(<AdminView />);
 
     expect(await screen.findByText("Economy config")).toBeInTheDocument();
     expect(await screen.findByText("Shop listings")).toBeInTheDocument();
     expect(await screen.findByText("Item catalog")).toBeInTheDocument();
+    expect(await screen.findByText("Locked items")).toBeInTheDocument();
     expect(screen.getByLabelText("Starting slots")).toHaveValue(10);
   });
 
