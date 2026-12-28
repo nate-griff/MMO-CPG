@@ -45,8 +45,12 @@ class ServerGatewayTest {
 
     @Test
     void aServerWithoutTheModIsAskedNothing() {
-        mode.open = false;
         ServerGateway plain = new ServerGateway(new ServerGateway.Channel() {
+            @Override
+            public Object connection() {
+                return this;
+            }
+
             @Override
             public boolean isOpen() {
                 return false;
@@ -169,6 +173,7 @@ class ServerGatewayTest {
         assertEquals(List.of(), gateway.report());
 
         mode.open = true;
+        mode.connection = new Object();
         gateway.tick();
         mode.sent.clear();
         CompletableFuture<Payloads.Response> answer = gateway.send(Op.VAULT_ITEMS, new Nothing());
@@ -176,6 +181,16 @@ class ServerGatewayTest {
         // The wait of the old connection's request 1 ends now.
         mode.timers.remove(0).run();
         assertFalse(answer.isDone());
+    }
+
+    @Test
+    void aConnectionThatFollowsAtOnceIsGreetedToo() {
+        gateway.act(Op.IMPORT, new Nothing());
+        mode.sent.clear();
+        mode.connection = new Object();
+        gateway.tick();
+        assertNull(gateway.acting());
+        assertEquals(List.of(new Payloads.Hello(Protocol.VERSION)), mode.sent);
     }
 
     @Test

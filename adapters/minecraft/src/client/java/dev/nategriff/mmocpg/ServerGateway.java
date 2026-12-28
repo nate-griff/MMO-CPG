@@ -7,7 +7,6 @@ import dev.nategriff.mmocpg.net.Protocol;
 import dev.nategriff.mmocpg.net.Protocol.Op;
 import dev.nategriff.mmocpg.net.Protocol.Result;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -39,6 +38,9 @@ public final class ServerGateway {
 
     /** Where the messages go. */
     public interface Channel {
+        /** What stands for the current connection, or null while there is none. */
+        Object connection();
+
         /** Whether the connected server takes requests. */
         boolean isOpen();
 
@@ -61,6 +63,11 @@ public final class ServerGateway {
 
     private static volatile ServerGateway current = new ServerGateway(new Channel() {
         @Override
+        public Object connection() {
+            return Minecraft.getInstance().getConnection();
+        }
+
+        @Override
         public boolean isOpen() {
             return ClientPlayNetworking.canSend(Payloads.Request.TYPE);
         }
@@ -76,8 +83,12 @@ public final class ServerGateway {
     private final Channel channel;
     private final Timer timer;
 
-    /** Read by the background loops too. Stays true until the connection has ended. */
+    /**
+     * Read by the background loops too. Stays true until the first tick after the
+     * connection has ended, so that a disconnect handler still sees which kind it was.
+     */
     private volatile boolean active;
+    private Object connection;
     private int lastRequestId;
     private final Map<Integer, CompletableFuture<Payloads.Response>> waiting = new HashMap<>();
     /** Actions that timed out here. The server may still answer them. */
@@ -111,29 +122,34 @@ public final class ServerGateway {
         current = gateway;
     }
 
-    /** Once, after everything that listens for a disconnect: they ask {@link #active()} about the server just left. */
     static void start() {
         Payloads.register();
         ClientPlayNetworking.registerGlobalReceiver(Payloads.Status.TYPE, (payload, context) -> current.onStatus(payload));
         ClientPlayNetworking.registerGlobalReceiver(Payloads.LinkCode.TYPE, (payload, context) -> current.onLinkCode(payload));
         ClientPlayNetworking.registerGlobalReceiver(Payloads.Response.TYPE, (payload, context) -> current.onResponse(payload));
         ClientTickEvents.START_CLIENT_TICK.register(client -> current.tick());
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> current.disconnected()));
     }
 
     // ---- The connection ----
 
     void tick() {
+        // Not from the disconnect event: that comes on a network thread when a connection
+        // breaks, and the game can drop what it was asked to run on the render thread then.
+        if (active && channel.connection() != connection) {
+            disconnected();
+        }
         if (!active && channel.isOpen()) {
             active = true;
+            connection = channel.connection();
             version++;
             channel.send(new Payloads.Hello(Protocol.VERSION));
         }
     }
 
     /** The server settles what was still running, and says so nowhere, so nothing of it may stay on screen. */
-    void disconnected() {
+    private void disconnected() {
         active = false;
+        connection = null;
         lastRequestId = 0;
         late.clear();
         status = null;
