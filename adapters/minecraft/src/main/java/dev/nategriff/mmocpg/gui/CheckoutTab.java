@@ -1808,7 +1808,7 @@ public class CheckoutTab implements VaultTab {
         String sessionId = sessionDetail != null ? sessionDetail.id() : null;
         dispatchClaim(items, enchantmentRegistry, screen.linkManager().useNamespacedCommands(),
             screen.client(),
-            claimFirst(screen.client(), sessionId, button, () -> Minecraft.getInstance().player == player,
+            claimFirst(screen.client(), sessionId, button, () -> InventoryScanner.isLivingPlayer(player),
                 productionClaimDispatcher(player)),
             button);
     }
@@ -2260,7 +2260,7 @@ public class CheckoutTab implements VaultTab {
                     }
                     abortClaim(sessionId, button, finalClosed, message);
                 } else if (!stillHere) {
-                    abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
+                    abortClaim(sessionId, button, false, "You left the world or died, so nothing was given.");
                 }
                 if (!finalAccepted || !stillHere) {
                     // Nothing was given. If the player is gone, the

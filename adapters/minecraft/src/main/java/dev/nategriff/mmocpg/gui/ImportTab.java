@@ -794,7 +794,7 @@ public class ImportTab implements VaultTab {
         importSelected(currentScreen.client(), new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
-                return Minecraft.getInstance().player == player;
+                return InventoryScanner.isLivingPlayer(player);
             }
 
             @Override

@@ -5,11 +5,16 @@ package dev.nategriff.mmocpg.gui;
  * defaults are for tests, which have no game.
  */
 interface RemovalContext {
-    String PLAYER_LEFT = "you left the world or respawned, so the rest was left alone";
+    String PLAYER_LEFT = "you left the world or died, so the rest was left alone";
 
     String NOT_SAVED = "the world could not be saved, so the rest was left alone";
 
-    /** Whether the player the run started with is still the one in the world. Render thread only. */
+    /**
+     * Whether the player the run started with is still in the world and alive.
+     * A dead player can still hold items when the world keeps inventories, but
+     * a removal can't be confirmed for them, so no further stack may be tried.
+     * Render thread only.
+     */
     default boolean playerStillHere() {
         return true;
     }

@@ -1551,7 +1551,7 @@ public class ShopTab implements VaultTab {
             new ConfirmingStackAdjuster() {
                 @Override
                 public boolean playerStillHere() {
-                    return Minecraft.getInstance().player == player;
+                    return InventoryScanner.isLivingPlayer(player);
                 }
 
                 @Override
@@ -2004,7 +2004,7 @@ public class ShopTab implements VaultTab {
         sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
-                return Minecraft.getInstance().player == player;
+                return InventoryScanner.isLivingPlayer(player);
             }
 
             @Override
