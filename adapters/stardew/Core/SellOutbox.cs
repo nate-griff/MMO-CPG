@@ -19,7 +19,8 @@ public record SellEntry(string Key, string NativeItemId, int Quantity, VaultIden
 /// <param name="Refused">How many stacks the vault turned down.</param>
 /// <param name="VaultTooOld">The vault answers but does not honour request keys, so nothing was sent (PLAT-5).</param>
 /// <param name="Unauthorized">The vault no longer accepts the link.</param>
-public record SellReport(int Sold, long? Balance, int Refused, bool VaultTooOld = false, bool Unauthorized = false);
+/// <param name="ForAnotherVault">How many saved stacks were boxed for a vault or account that is not linked now.</param>
+public record SellReport(int Sold, long? Balance, int Refused, bool VaultTooOld = false, bool Unauthorized = false, int ForAnotherVault = 0);
 
 /// <summary>
 /// The stacks waiting to be sold on one farm.
@@ -168,6 +169,7 @@ public sealed class SellOutbox
             {
                 if (!entry.Vault.Matches(linked()))
                 {
+                    report = report with { ForAnotherVault = report.ForAnotherVault + 1 };
                     continue;
                 }
                 if (!vault.SupportsRequestKeys)
