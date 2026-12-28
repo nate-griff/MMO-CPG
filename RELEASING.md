@@ -63,6 +63,21 @@ The vault's `docker-compose.yml` / Docker image runs two independent HTTP listen
 
 Skip any one of these three and the admin surface simply stays unreachable outside `localhost` — that's the intended behavior for an operator who doesn't want an admin surface exposed at all, not a bug to work around. There's no partial/degraded state: either all three are done and the admin surface works end to end, or none of them are and it's fully private.
 
+## Self-hosting: behind a reverse proxy or tunnel
+
+By default the player port is published on every interface and the vault reads no proxy headers, which suits players connecting to it directly. Behind a reverse proxy or a tunnel (for example Cloudflare Tunnel), two optional settings in `.env` change that. Remove them to go back.
+
+| Setting | Default | Behind a proxy or tunnel on the same machine |
+|---|---|---|
+| `PLAYER_PUBLISH` (Docker Compose only) | `8080` | `127.0.0.1:8080` |
+| `CLIENT_IP_HEADER` | unset | `CF-Connecting-IP` (Cloudflare), or the header your proxy sets, such as `X-Real-IP` |
+
+- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, or with the proxy on another machine, use a firewall to get the same effect.
+- **The header must be one your proxy sets itself.** A proxy that only passes on what the client sent gives no protection. For a list such as `X-Forwarded-For`, the vault reads the last entry, so it expects one proxy in front of it. With more than one, pick a header that holds the player's own address.
+- **A proxy in another container** reaches the vault over the Compose network, not through the published port.
+- **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.
+- **Admin surface:** Compose already publishes it on this machine only. To expose it, see the section above.
+
 ## Upgrade notes
 
 ### Upgrading past v0.1.2-rc.2: update the vault before the mod
