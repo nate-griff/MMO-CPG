@@ -211,6 +211,7 @@ public class VaultApiClient {
     /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
     public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
     public record ImportPreview(List<ImportVerdict> results) {}
+    public record HoldResult(List<CanonicalItem> held, List<ImportRejection> rejected) {}
     public record LiveItemState(
         @SerializedName("itemId") String itemId, Double durability, Long quantity, Boolean unconfirmed
     ) {
@@ -489,6 +490,18 @@ public class VaultApiClient {
     }
 
     /**
+     * Records an item as Locked: it may have left the game, but the mod could
+     * not confirm it. It cannot be used or sold, and pays nothing, until an
+     * admin returns or discards it. A vault too old to have this route answers
+     * 404. Sent under a request key, so a retry after a lost answer does not
+     * lock a second item.
+     */
+    public HoldResult holdItem(ImportItem item) throws IOException, InterruptedException {
+        return keyedRequest("/api/players/me/items/import/hold",
+            Map.of("gameId", "minecraft", "items", List.of(item)), HoldResult.class, newRequestKey());
+    }
+
+    /**
      * Asks the vault which of this player's {@code Stored} items may be checked
      * out into {@code gameId}.
      *
@@ -520,8 +533,13 @@ public class VaultApiClient {
         return request("GET", "/api/players/me/sessions/active?gameId=" + gameId, null, SessionResponse.class);
     }
 
-    public void heartbeat(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states), Void.class);
+    /**
+     * Keeps a session alive. If it was claimed with a different {@code claimId},
+     * the vault answers 409 and changes nothing. An unclaimed session, and a
+     * vault older than this field, ignore it.
+     */
+    public void heartbeat(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     /**

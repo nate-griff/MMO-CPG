@@ -270,19 +270,14 @@ class CheckoutTabTest {
         assertNull(CheckoutTab.buildGiveCommand(null, enchantments, false));
     }
 
-    /**
-     * Dropping one enchantment costs the player one enchantment; letting it
-     * through costs them the whole item, because a failed component parse fails
-     * the whole command.
-     */
+    /** Giving the item without the enchantment would lose the enchantment for good. */
     @Test
-    void unresolvableEnchantmentIsDroppedAndTheRestStillBuilds() {
-        String command = CheckoutTab.buildGiveCommand(
-            sessionItem("minecraft:diamond_sword", null, 1,
-                List.of("enchant:not_a_real_enchantment:2", "enchant:sharpness:5")),
-            enchantments, false);
+    void itemWithAnUnknownEnchantmentIsSkipped() {
+        VaultApiClient.SessionItem item = sessionItem("minecraft:diamond_sword", null, 1,
+            List.of("enchant:sharpness:5", "enchant:not_a_real_enchantment:2"));
 
-        assertEquals("give @s minecraft:diamond_sword[minecraft:enchantments={\"minecraft:sharpness\":5}] 1", command);
+        assertNull(CheckoutTab.buildGiveCommand(item, enchantments, false));
+        assertEquals("not_a_real_enchantment", CheckoutTab.unknownEnchantment(item.item(), enchantments));
     }
 
     /** {@code LEVEL_CODEC} is {@code Codec.intRange(1, 255)}; 999 would fail the component parse. */
@@ -1746,6 +1741,45 @@ class CheckoutTabTest {
         assertEquals(1, reconcileRequests.size());
         assertFalse(reconcileRequests.getFirst().contains("row-b"), reconcileRequests.getFirst());
         assertTrue(tab.statusMessage().contains("1 did not fit"), tab.statusMessage());
+    }
+
+    /** The vault returns every session item it is not told about to Stored. */
+    @Test
+    void anItemWithAnUnknownEnchantmentStaysInTheVaultAndIsNamed() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of("enchant:not_a_real_enchantment:2")),
+            sessionItem("row-b", "minecraft:coal", null, 1, List.of()));
+        RoomLimitedDispatcher roomy = new RoomLimitedDispatcher(9, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, roomy, claimButtonForTests());
+        drainClose();
+
+        assertEquals(List.of("row-b"), roomy.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertTrue(reconcileRequests.getFirst().contains("row-b"), reconcileRequests.getFirst());
+        assertFalse(reconcileRequests.getFirst().contains("row-a"), reconcileRequests.getFirst());
+        assertTrue(tab.statusMessage().contains("Iron Sword"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("stayed in the vault"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("\"not_a_real_enchantment\""), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("unknown item id"), tab.statusMessage());
+    }
+
+    /** With nothing to give, the session still closes so that the item returns to the vault. */
+    @Test
+    void aSessionOfOnlyUnknownEnchantmentsIsClosedWithNothingReported() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of("enchant:not_a_real_enchantment:2")));
+        RoomLimitedDispatcher roomy = new RoomLimitedDispatcher(9, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, roomy, claimButtonForTests());
+        drainClose();
+
+        assertEquals(List.of(), roomy.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-a"), reconcileRequests.getFirst());
+        assertTrue(tab.statusMessage().contains("stayed in the vault"), tab.statusMessage());
     }
 
     @Test

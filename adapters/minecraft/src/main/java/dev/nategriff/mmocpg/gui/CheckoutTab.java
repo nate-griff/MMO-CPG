@@ -203,7 +203,7 @@ import java.util.function.Supplier;
  * {@code Consumed} — the item leaves the vault for good — and that is the honest
  * model for Phase 1: this mod does not track a claimed item afterwards, so a claim
  * <em>is</em> the item permanently leaving the vault, and it comes back only through
- * a fresh Import. Items deliberately skipped (an id this game cannot honour) are
+ * a fresh Import. Items deliberately skipped (an item id or enchantment this game lacks) are
  * left out of the reported list on purpose: {@code Reconcile} returns every session
  * item it was <em>not</em> told about to {@code Stored}, which is exactly right for
  * something that never reached the player. An item whose {@code give} was sent but
@@ -2081,10 +2081,19 @@ public class CheckoutTab implements VaultTab {
         }
         List<GiveDispatch> resolved = new ArrayList<>();
         int skipped = 0;
+        List<String> heldBack = new ArrayList<>();
         for (VaultApiClient.SessionItem sessionItem : items) {
             String command = buildGiveCommand(sessionItem, enchantmentRegistry, useNamespacedCommands);
             if (command == null) {
-                skipped++;
+                String unknownEnchantment = sessionItem == null
+                    ? null : unknownEnchantment(sessionItem.item(), enchantmentRegistry);
+                if (unknownEnchantment != null) {
+                    heldBack.add(ItemDisplay.name(sessionItem.item())
+                        + " stayed in the vault (this game does not have the enchantment \""
+                        + unknownEnchantment + "\").");
+                } else {
+                    skipped++;
+                }
                 continue;
             }
             resolved.add(new GiveDispatch(
@@ -2109,7 +2118,7 @@ public class CheckoutTab implements VaultTab {
         int skippedFinal = skipped;
         int noRoom = resolved.size() - dispatches.size();
         dispatcher.dispatchAndConfirm(dispatches, confirmedDeltas ->
-            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, noRoom, client, button, sessionId));
+            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, heldBack, noRoom, client, button, sessionId));
     }
 
     /**
@@ -2362,6 +2371,7 @@ public class CheckoutTab implements VaultTab {
         Map<ItemSpec, Long> confirmedDeltas,
         int totalItems,
         int skipped,
+        List<String> heldBack,
         int noRoom,
         VaultApiClient client,
         Button button,
@@ -2436,6 +2446,9 @@ public class CheckoutTab implements VaultTab {
             // Silent skips would look like the vault lost the item, so name them.
             status.append(' ').append(skipped)
                 .append(" skipped (unknown item id — this game may not have that item).");
+        }
+        for (String note : heldBack) {
+            status.append(' ').append(note);
         }
 
         // Always attempt to close the session, even when sent == 0 (every item was
@@ -3084,7 +3097,9 @@ public class CheckoutTab implements VaultTab {
 
     /**
      * Builds the {@code give} for one session item, or returns {@code null} to skip
-     * it when its native id does not resolve to an item this game actually has.
+     * it when its native id does not resolve to an item this game actually has, or
+     * when it carries an enchantment this game does not have. A skipped item is
+     * left out of the closing report, so the vault returns it to Stored.
      *
      * <p>Note the command carries the raw {@code nativeItemId}, not an id derived
      * from the resolved holder: the lookup is only there to (a) reject ids this
@@ -3131,6 +3146,9 @@ public class CheckoutTab implements VaultTab {
         if (itemHolder.isEmpty()) {
             return null;
         }
+        if (unknownEnchantment(sessionItem.item(), enchantmentRegistry) != null) {
+            return null;
+        }
         ItemStack referenceStack = new ItemStack(itemHolder.get(), 1);
 
         List<String> overrides = new ArrayList<>();
@@ -3172,11 +3190,40 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
+     * The id of the first enchantment on {@code item} that this game does not
+     * have, or {@code null} if it has them all. Giving the item without it would
+     * lose the enchantment for good, so {@link #buildGiveCommand} skips the item
+     * instead. Malformed tags name no enchantment and do not count.
+     */
+    static String unknownEnchantment(
+        VaultApiClient.CanonicalItem item,
+        Registry<Enchantment> enchantmentRegistry
+    ) {
+        if (item == null || item.tags() == null) {
+            return null;
+        }
+        for (String tag : item.tags()) {
+            if (tag == null || !tag.startsWith(ItemDisplay.ENCHANT_TAG_PREFIX)) {
+                continue;
+            }
+            String[] parts = tag.split(":");
+            if (parts.length != ItemDisplay.ENCHANT_TAG_PARTS || parts[1].isEmpty()) {
+                continue;
+            }
+            Identifier enchantmentId = Identifier.tryParse("minecraft:" + parts[1]);
+            if (enchantmentId == null || enchantmentRegistry.get(enchantmentId).isEmpty()) {
+                return parts[1];
+            }
+        }
+        return null;
+    }
+
+    /**
      * Renders the item's {@code enchant:<id>:<level>} tags as the component's bare
-     * id-to-level map. Malformed <em>and</em> unresolvable tags are skipped
-     * individually rather than aborting the item: one bad level or one enchantment
-     * this game does not have would otherwise cost the player the whole stack, and
-     * an item minus one enchantment beats no item at all.
+     * id-to-level map. Malformed tags are skipped individually rather than
+     * aborting the item. An enchantment this game does not have never gets this
+     * far in a claim: {@link #buildGiveCommand} skips the item first, see
+     * {@link #unknownEnchantment}.
      *
      * <p>The tag format and the codec's level range are {@link ItemDisplay}'s
      * constants rather than private copies: it parses the same
@@ -3238,9 +3285,8 @@ public class CheckoutTab implements VaultTab {
             // row was written on) still fails Enchantment.CODEC's registry lookup,
             // and because that codec is nested inside the enchantments component's
             // map codec, that one bad key fails the entire component and with it the
-            // entire give — the player gets nothing. Dropping the tag instead costs
-            // one enchantment, mirroring how the nativeItemId path above skips an
-            // item id this game cannot honour rather than sending it and hoping.
+            // entire give. buildGiveCommand has already skipped such an item, so this
+            // only keeps the string built here valid on its own.
             //
             // Registry.get(Identifier) is the right lookup here for the same reason
             // it is on the item side: it returns a genuine Optional.empty() for an

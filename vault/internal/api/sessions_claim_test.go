@@ -304,3 +304,63 @@ func TestReconcileNeverConsumesAnUnconfirmedItem(t *testing.T) {
 		t.Errorf("after reconcile: state=%s qty=%d, want Locked 10", item.VaultState, item.Quantity)
 	}
 }
+
+// Once a session is claimed, only the claiming client's heartbeats change its
+// items. One without a claim id, as older adapters send, still keeps it alive.
+func TestHeartbeatOfClaimedSessionChangesItemsOnlyForTheClaimingClient(t *testing.T) {
+	report := []map[string]any{{"itemId": "item-1", "quantity": 4, "durability": 0.5}}
+	for name, tc := range map[string]struct {
+		body         map[string]any
+		wantCode     int
+		wantQuantity int64
+		wantAlive    bool
+	}{
+		"claiming client":     {map[string]any{"claimId": "client-a", "items": report}, http.StatusOK, 4, true},
+		"other claim":         {map[string]any{"claimId": "client-b", "items": report}, http.StatusConflict, 10, false},
+		"other claim, empty":  {map[string]any{"claimId": "client-b", "items": []any{}}, http.StatusConflict, 10, false},
+		"no claim id":         {map[string]any{"items": report}, http.StatusOK, 10, true},
+		"no claim id, empty":  {map[string]any{"items": []any{}}, http.StatusOK, 10, true},
+		"no claim, bad item":  {map[string]any{"items": []map[string]any{{"itemId": "not-in-session"}}}, http.StatusBadRequest, 10, false},
+		"own claim, bad item": {map[string]any{"claimId": "client-a", "items": []map[string]any{{"itemId": "not-in-session"}}}, http.StatusBadRequest, 10, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newClaimFixture(t)
+			f.mustClaim(t, "client-a")
+			if _, err := f.sqlDB.Exec(`UPDATE checkout_sessions SET last_heartbeat_at = datetime('now', '-4 minutes') WHERE id = ?`, f.sessionID); err != nil {
+				t.Fatalf("backdating heartbeat: %v", err)
+			}
+			before := getCheckoutSession(t, f.queries, f.sessionID).LastHeartbeatAt.Time
+
+			rec := f.post(t, "heartbeat", tc.body)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("expected %d, got %d: %s", tc.wantCode, rec.Code, rec.Body.String())
+			}
+			item := getItem(t, f.queries, "item-1")
+			if item.VaultState != "CheckedOut" || item.Quantity != tc.wantQuantity {
+				t.Errorf("item: state=%s qty=%d, want CheckedOut %d", item.VaultState, item.Quantity, tc.wantQuantity)
+			}
+			if changed := item.StatsJson != "{}"; changed != (tc.wantQuantity != 10) {
+				t.Errorf("stats_json = %s", item.StatsJson)
+			}
+			if alive := getCheckoutSession(t, f.queries, f.sessionID).LastHeartbeatAt.Time.After(before); alive != tc.wantAlive {
+				t.Errorf("heartbeat recorded = %v, want %v", alive, tc.wantAlive)
+			}
+		})
+	}
+}
+
+func TestHeartbeatOfUnclaimedSessionIgnoresClaimID(t *testing.T) {
+	f := newClaimFixture(t)
+	rec := f.post(t, "heartbeat", map[string]any{
+		"claimId": "client-a", "items": []map[string]any{{"itemId": "item-1", "quantity": 4}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, f.queries, "item-1"); item.Quantity != 4 {
+		t.Errorf("quantity = %d, want 4", item.Quantity)
+	}
+	if getCheckoutSession(t, f.queries, f.sessionID).ClaimID.Valid {
+		t.Error("a heartbeat claimed the session")
+	}
+}

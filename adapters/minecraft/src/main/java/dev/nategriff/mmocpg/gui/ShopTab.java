@@ -317,7 +317,7 @@ import java.util.function.Consumer;
  *       listings; what the player is carrying is not a listing, and a "sell
  *       mine too" button on the Coal row would still only cover the one
  *       subcategory that row names. A single action that sells every stack
- *       the loaded listings buy, worn equipment excepted, is less UI (see
+ *       the loaded listings buy, worn and enchanted items excepted, is less UI (see
  *       {@link #sellListedFromInventory}).</li>
  *   <li><b>It ignores {@link #selectedQuantity}.</b> That field is the row
  *       buttons' trade size. The inventory run always sells a full stack, the
@@ -486,7 +486,7 @@ import java.util.function.Consumer;
  * either way; the actual fix is a read-back confirmation between sending the
  * removal and calling the vault. See {@link #sellFromInventory}'s and {@link
  * #sellRowFromInventory(VaultApiClient, String, long, List,
- * ConfirmingStackAdjuster, Button)}'s own javadoc for the full mechanics,
+ * ConfirmingStackAdjuster, Button, Consumer)}'s own javadoc for the full mechanics,
  * {@link InventoryScanner#confirmSlotState} for the retry/backoff/marshalling
  * primitive both build on, and {@code sdd/issues-76-78-report.md} for the
  * residual once-confirmed-then-vault-fails loss case this reordering
@@ -1503,7 +1503,7 @@ public class ShopTab implements VaultTab {
      * the player, the inventory scan, the removal/reduce-and-confirm command
      * — lives here, so the dispatch loop itself ({@link
      * #sellRowFromInventory(VaultApiClient, String, long, List,
-     * ConfirmingStackAdjuster, Button)} below) stays drivable from a unit
+     * ConfirmingStackAdjuster, Button, Consumer)} below) stays drivable from a unit
      * test, the same production/testable split {@link #runInventorySell} and
      * {@link #sellFromInventory} already use for the bulk button.
      *
@@ -1559,11 +1559,16 @@ public class ShopTab implements VaultTab {
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
-            .filter(stack -> stack.dataNotKept() == null)
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
-        sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
+        HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, tradeExecutor, renderThreadExecutor);
+        sellPlainStacksFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
             new ConfirmingStackAdjuster() {
+                @Override
+                public String unconfirmedNote() {
+                    return held.note();
+                }
+
                 @Override
                 public boolean playerStillHere() {
                     return InventoryScanner.isLivingPlayer(player);
@@ -1584,19 +1589,53 @@ public class ShopTab implements VaultTab {
                     InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
                 ) {
                     if (!InventoryScanner.slotStillHolds(player, stack.slotIndex(), stack.item())) {
-                        onConfirmed.accept(false);
+                        held.notRemoved(onConfirmed);
                     } else if (remainingQuantity <= 0) {
                         InventoryScanner.removeImportedStackAndConfirm(
                             player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
-                            onConfirmed);
+                            outcome -> held.settle(outcome, stack.item(), onConfirmed));
                     } else {
                         InventoryScanner.reduceImportedStackAndConfirm(
                             player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
-                            confirmScheduler, renderThreadExecutor, onConfirmed);
+                            confirmScheduler, renderThreadExecutor,
+                            outcome -> held.settle(outcome, HeldRemovals.withQuantity(stack.item(),
+                                stack.item().quantity() - remainingQuantity), onConfirmed));
                     }
                 }
             },
-            button);
+            button, result -> { });
+    }
+
+    /**
+     * Sells a row from the matching stacks that are neither enchanted nor carry
+     * data the vault does not keep. The shop pays the same list price either way,
+     * so enchanted stacks are kept and the player is told how many.
+     */
+    void sellPlainStacksFromInventory(
+        VaultApiClient client,
+        String subcategory,
+        long targetQuantity,
+        List<InventoryScanner.ScannedStack> matchingStacks,
+        ConfirmingStackAdjuster adjustStack,
+        Button button,
+        Consumer<RowSellResult> onComplete
+    ) {
+        List<InventoryScanner.ScannedStack> plain = matchingStacks.stream()
+            .filter(stack -> !InventoryScanner.isEnchanted(stack))
+            .filter(stack -> stack.dataNotKept() == null)
+            .toList();
+        long enchanted = matchingStacks.stream().filter(InventoryScanner::isEnchanted).count();
+        if (plain.isEmpty() && enchanted > 0) {
+            setStatus("Nothing sold. Kept " + enchanted + " enchanted stack(s) of " + subcategory + ".", true);
+            onComplete.accept(new RowSellResult(0, false, null));
+            return;
+        }
+        sellRowFromInventory(client, subcategory, targetQuantity, plain, adjustStack, button, result -> {
+            if (enchanted > 0) {
+                setStatus(statusMessage + " Kept " + enchanted + " enchanted stack(s).", statusIsError);
+            }
+            onComplete.accept(result);
+        });
     }
 
     /**
@@ -1607,26 +1646,6 @@ public class ShopTab implements VaultTab {
      * stops the run outright rather than leaving it merely short.
      */
     record RowSellResult(long soldQuantity, boolean reachedTarget, String abortReason) {}
-
-    /**
-     * Production entry point's testable counterpart, taking already-scanned-
-     * and-filtered stacks rather than a {@code LocalPlayer} — same
-     * testability seam {@link #sellFromInventory} provides for the bulk
-     * button. This four/five-argument pair mirrors that method's exactly:
-     * the four-argument overload is production's "fire and forget" (see
-     * {@link #sellFromInventory(VaultApiClient, List, ConfirmingRemover, Button)}),
-     * the five-argument one below adds the completion callback a test needs.
-     */
-    void sellRowFromInventory(
-        VaultApiClient client,
-        String subcategory,
-        long targetQuantity,
-        List<InventoryScanner.ScannedStack> matchingStacks,
-        ConfirmingStackAdjuster adjustStack,
-        Button button
-    ) {
-        sellRowFromInventory(client, subcategory, targetQuantity, matchingStacks, adjustStack, button, result -> { });
-    }
 
     /**
      * Sells matching stacks, one request at a time, until the running total
@@ -1831,6 +1850,15 @@ public class ShopTab implements VaultTab {
                 // nothing was actually removed/reduced, so this stack is safe to
                 // skip — the same "leave it exactly where it is" treatment a 400
                 // used to get before this fix, just detected a different way.
+                // If it may be gone after all, stop: the next stack would be
+                // sold on top of it.
+                String note = adjustStack.unconfirmedNote();
+                if (note != null) {
+                    lossNotes.add(note);
+                    finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                        "a removal could not be confirmed", onComplete);
+                    return;
+                }
                 dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
                     soldQuantity, adjustStack, button, lossNotes, onComplete);
                 return;
@@ -2073,7 +2101,13 @@ public class ShopTab implements VaultTab {
             expected.put(stack.slotIndex(), stack.item());
         }
         IntegratedServer server = WorldSave.hostedServer();
+        HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, tradeExecutor, renderThreadExecutor);
         sellListedFromInventory(currentScreen.client(), current, scanned, new ConfirmingRemover() {
+            @Override
+            public String unconfirmedNote() {
+                return held.note();
+            }
+
             @Override
             public boolean playerStillHere() {
                 return InventoryScanner.isLivingPlayer(player);
@@ -2094,11 +2128,12 @@ public class ShopTab implements VaultTab {
                 // The run takes a while, and an emptied slot reads as a
                 // confirmed removal even if the player moved the stack.
                 if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
-                    onConfirmed.accept(false);
+                    held.notRemoved(onConfirmed);
                     return;
                 }
                 InventoryScanner.removeImportedStackAndConfirm(
-                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                    outcome -> held.settle(outcome, expected.get(slotIndex), onConfirmed));
             }
         }, button, result -> { });
     }
@@ -2118,7 +2153,8 @@ public class ShopTab implements VaultTab {
     /**
      * Sells only what {@code current} buys. A stack is removed before the
      * vault is asked, so anything the shop would refuse has to be left out here.
-     * Worn equipment is never sold. With no listings, nothing is.
+     * Worn equipment and enchanted stacks are never sold. With no listings,
+     * nothing is.
      */
     void sellListedFromInventory(
         VaultApiClient client,
@@ -2141,12 +2177,15 @@ public class ShopTab implements VaultTab {
         List<InventoryScanner.ScannedStack> sellable = new ArrayList<>();
         int notBought = 0;
         int carriesData = 0;
+        int enchantedCount = 0;
         for (InventoryScanner.ScannedStack stack : scanned) {
             if (InventoryScanner.isWornSlot(stack.slotIndex())) {
                 continue;
             }
             if (!bought.contains(stack.item().nativeItemId())) {
                 notBought++;
+            } else if (InventoryScanner.isEnchanted(stack)) {
+                enchantedCount++;
             } else if (stack.dataNotKept() != null) {
                 carriesData++;
             } else {
@@ -2155,6 +2194,7 @@ public class ShopTab implements VaultTab {
         }
         int left = notBought;
         int kept = carriesData;
+        int enchanted = enchantedCount;
         sellFromInventory(client, sellable, remover, button, result -> {
             if (left > 0) {
                 setInventorySellStatus(
@@ -2164,6 +2204,10 @@ public class ShopTab implements VaultTab {
                 setInventorySellStatus(
                     inventorySellStatus + " Left " + kept + " stack(s) with a name, trim or other data.",
                     inventorySellIsError);
+            }
+            if (enchanted > 0) {
+                setInventorySellStatus(
+                    inventorySellStatus + " Kept " + enchanted + " enchanted stack(s).", inventorySellIsError);
             }
             onComplete.accept(result);
         });
@@ -2381,7 +2425,17 @@ public class ShopTab implements VaultTab {
                 // The read-back never matched the expected post-removal state —
                 // nothing was actually removed, so this is safe to skip and move
                 // on to the next stack, the same "one bad stack does not end the
-                // run" property a 400 used to provide before this fix.
+                // run" property a 400 used to provide before this fix. A stack
+                // that may be gone after all is reported on its own instead.
+                String note = remover.unconfirmedNote();
+                if (note != null) {
+                    dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                        soldCount, skippedCount, lostCount, lossNotes, result -> {
+                            setInventorySellStatus(inventorySellStatus + " " + note, true);
+                            onComplete.accept(result);
+                        });
+                    return;
+                }
                 dispatchInventorySellStack(client, scanned, index + 1, remover, button,
                     soldCount, skippedCount + 1, lostCount, lossNotes, onComplete);
                 return;
