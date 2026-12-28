@@ -9,6 +9,7 @@ import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
+import GameServersPanel from "./admin/GameServersPanel";
 import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
@@ -73,6 +74,7 @@ export default function AdminView() {
       <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
       <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
       <LockedItemsPanel />
+      <GameServersPanel />
     </div>
   );
 }

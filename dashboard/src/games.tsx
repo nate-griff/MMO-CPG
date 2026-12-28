@@ -21,8 +21,9 @@ function storedGame(): GameId {
   return "minecraft";
 }
 
-export function gameName(id: GameId): string {
-  return GAMES.find((game) => game.id === id)!.name;
+/** A game's display name, or its id when this dashboard does not know it. */
+export function gameName(id: string): string {
+  return GAMES.find((game) => game.id === id)?.name ?? id;
 }
 
 /** The chosen game, remembered from one view to the next. */

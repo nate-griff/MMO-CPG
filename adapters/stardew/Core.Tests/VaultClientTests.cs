@@ -213,4 +213,15 @@ public class VaultClientTests
             "{\"claimId\":\"claim-1\",\"items\":[{\"itemId\":\"a\",\"quantity\":0},{\"itemId\":\"b\"}]}",
             this.vault.Requests.Single().Text);
     }
+
+    [Fact]
+    public async Task TheOpenCheckoutIsAskedForThisGame()
+    {
+        this.vault.Body = "{\"id\":\"session-2\",\"gameId\":\"stardew\",\"status\":\"Active\"}";
+
+        var result = await this.client.GetActiveSession();
+
+        Assert.Equal("session-2", result.Value?.Id);
+        Assert.Equal("https://vault.example/api/players/me/sessions/active?gameId=stardew", this.vault.Requests.Single().Url);
+    }
 }

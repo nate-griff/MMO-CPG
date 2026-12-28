@@ -10,7 +10,8 @@ import (
 
 // ExpireStaleDeviceLinks flips any device_links row still 'Pending' or
 // 'Confirmed' whose expires_at has passed to 'Expired' (issue #72 item 3b).
-// It returns the number of rows actually flipped.
+// It returns the number of rows actually flipped. It does the same for the
+// codes game servers show, in server_link_codes.
 //
 // Unlike SweepAbandonedSessions in abandon.go, this needs no *sql.DB and no
 // explicit transaction: the underlying query is a single UPDATE whose WHERE
@@ -21,7 +22,13 @@ import (
 // session also has to lock that session's items, so a second table's write
 // never needs to land inside the same transaction as this one.
 func ExpireStaleDeviceLinks(ctx context.Context, q *db.Queries) (int64, error) {
-	return q.ExpireStaleDeviceLinks(ctx, time.Now().UTC())
+	now := time.Now().UTC()
+	devices, err := q.ExpireStaleDeviceLinks(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	servers, err := q.ExpireStaleServerLinkCodes(ctx, now)
+	return devices + servers, err
 }
 
 // StartDeviceLinkSweeper runs ExpireStaleDeviceLinks on a fixed interval
@@ -43,7 +50,7 @@ func StartDeviceLinkSweeper(ctx context.Context, q *db.Queries, interval time.Du
 			// instead of the other.
 			count, err := ExpireStaleDeviceLinks(ctx, q)
 			if count > 0 {
-				log.Printf("device link sweep: expired %d stale device link(s)", count)
+				log.Printf("device link sweep: expired %d stale link code(s)", count)
 			}
 			if err != nil {
 				log.Printf("device link sweep failed: %v", err)

@@ -122,7 +122,8 @@ func newAdapterClient(t *testing.T, game conformanceGame) *adapterClient {
 func (a *adapterClient) startLink() string {
 	a.t.Helper()
 	rec := httptest.NewRecorder()
-	a.router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/adapter/link/start", nil))
+	body, _ := json.Marshal(map[string]string{"gameId": a.game.id})
+	a.router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/adapter/link/start", bytes.NewReader(body)))
 	var started struct {
 		Code string `json:"code"`
 	}

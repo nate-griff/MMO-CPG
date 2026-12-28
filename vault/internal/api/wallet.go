@@ -117,6 +117,7 @@ func (h *WalletHandler) PurchaseSlots(w http.ResponseWriter, r *http.Request) {
 		Amount:       -cost,
 		BalanceAfter: newWallet.Balance,
 		Reason:       "slot_purchase",
+		VouchedBy:    auth.VouchedByVault,
 	}); err != nil {
 		http.Error(w, "failed to record wallet transaction", http.StatusInternalServerError)
 		return

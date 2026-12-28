@@ -84,6 +84,9 @@ public sealed class VaultClient : IVaultClient, IDisposable
     public Task<VaultResult<VaultSession>> GetSession(string sessionId, CancellationToken cancel = default) =>
         this.Send(HttpMethod.Get, SessionPath(sessionId), null, true, null, ReadSession, cancel);
 
+    public Task<VaultResult<VaultSession>> GetActiveSession(CancellationToken cancel = default) =>
+        this.Send(HttpMethod.Get, "/api/players/me/sessions/active?gameId=" + GameId, null, true, null, ReadSession, cancel);
+
     public Task<VaultResult<VaultAck>> Claim(string sessionId, string claimId, CancellationToken cancel = default) =>
         this.Send(HttpMethod.Post, SessionPath(sessionId) + "/claim", new { claimId }, true, null, (text, _) =>
             Read<ClaimAnswer>(text) is { Claimed: true } ? new VaultAck() : null, cancel);

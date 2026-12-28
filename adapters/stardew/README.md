@@ -1,12 +1,22 @@
 # Stardew Valley adapter
 
-The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it. Nothing is playable yet.
+The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it. This is an early test build that has not been run in the game.
 
 | Folder | What it is |
 |---|---|
-| `Core/` | Vault client and rules, with no game or SMAPI types |
-| `Core.Tests/` | Tests for `Core` |
-| `Mod/` | The SMAPI mod, still empty |
+| `Core/` | Vault client, rules and the adapter itself, with no game or SMAPI types |
+| `Core.Tests/` | Tests for `Core`, against a fake vault and a fake game |
+| `Mod/` | The SMAPI mod: connects `Core` to the game and draws the menus |
+
+## Playing
+
+Press F8 to open the menu. Link to your vault once, then hold a stack of normal quality crops and box it. It sells after you sleep; quit without sleeping and you keep it.
+
+`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
+
+## The fake game
+
+`Core.Tests/FakeGame.cs` stands in for Stardew Valley. It keeps a save the way the [save checks](SPIKE.md) found the game does, and can also crash during a save or save mid-day. It runs the adapter's code only, never the game's, so it cannot show how menus, inventory calls or other mods behave.
 
 ## Build and test
 
