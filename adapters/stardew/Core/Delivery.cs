@@ -54,7 +54,9 @@ public enum SealedReason
 /// The deliveries of one loaded farm. The vault records the goods as gone only
 /// once the save holds them, and a parcel opens only after that.
 ///
-/// Make one when a save loads and close it on return to title. The async
+/// Make one when a save loads and close it on return to title. A closed one
+/// does nothing more with its parcels, even when a call it made is still out:
+/// the farm may have loaded again, and that copy settles them. The async
 /// methods may run off the game thread and take turns. <see cref="OnSaving"/>
 /// and <see cref="Open"/> are for the game thread.
 /// </summary>
@@ -453,6 +455,10 @@ public sealed class DeliveryMachine
         }
         foreach (var parcel in waiting)
         {
+            if (this.IsClosed)
+            {
+                return;
+            }
             // Without its record nothing says whether it was sent back, so it stays sealed.
             if (this.store.Find(parcel.SessionId) is not { } record || !this.Ours(record))
             {
@@ -468,6 +474,10 @@ public sealed class DeliveryMachine
 
         foreach (var record in this.store.All())
         {
+            if (this.IsClosed)
+            {
+                return;
+            }
             if (record.Closed || !this.Ours(record))
             {
                 continue;
@@ -488,6 +498,10 @@ public sealed class DeliveryMachine
     private async Task ReportAsync(ParcelData parcel, DeliveryRecord record, CancellationToken cancel)
     {
         var read = await this.vault.GetSession(record.SessionId, cancel).ConfigureAwait(false);
+        if (this.IsClosed)
+        {
+            return;
+        }
         if (read.Outcome == VaultOutcome.NotFound)
         {
             this.Discard(parcel);
@@ -512,6 +526,10 @@ public sealed class DeliveryMachine
         }
 
         var beat = await this.vault.Heartbeat(record.SessionId, record.ClaimId, Array.Empty<LiveItem>(), cancel).ConfigureAwait(false);
+        if (this.IsClosed)
+        {
+            return;
+        }
         if (beat.Outcome == VaultOutcome.Conflict)
         {
             this.Discard(parcel);
@@ -522,6 +540,11 @@ public sealed class DeliveryMachine
         }
         var gone = parcel.Items.Select(i => new LiveItem(i.ItemId, 0)).ToList();
         var sent = await this.vault.Reconcile(record.SessionId, record.ClaimId, gone, cancel).ConfigureAwait(false);
+        if (this.IsClosed)
+        {
+            // The record stays open, so the copy loaded now asks the vault itself.
+            return;
+        }
         if (sent.Outcome == VaultOutcome.Ok)
         {
             this.Unseal(parcel, record);
@@ -559,6 +582,12 @@ public sealed class DeliveryMachine
         {
             return;
         }
+        // Sent back while this report was out: the vault has the goods.
+        if (this.store.Find(record.SessionId) is { FullReturnSent: true })
+        {
+            this.Discard(parcel);
+            return;
+        }
         lock (this.gate)
         {
             var index = this.parcels.IndexOf(parcel);
@@ -577,6 +606,17 @@ public sealed class DeliveryMachine
             if (this.parcels.Remove(parcel))
             {
                 this.news.Enqueue(DeliveryNews.Cancelled);
+            }
+        }
+    }
+
+    private bool IsClosed
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.closed;
             }
         }
     }
