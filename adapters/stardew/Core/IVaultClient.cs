@@ -32,6 +32,9 @@ public interface IVaultClient
 
     Task<VaultResult<VaultSession>> GetSession(string sessionId, CancellationToken cancel = default);
 
+    /// <summary>The open checkout for this game, or <see cref="VaultOutcome.NotFound"/> when there is none.</summary>
+    Task<VaultResult<VaultSession>> GetActiveSession(CancellationToken cancel = default);
+
     /// <summary>Give nothing unless this answers <see cref="VaultOutcome.Ok"/> (CON-2).</summary>
     Task<VaultResult<VaultAck>> Claim(string sessionId, string claimId, CancellationToken cancel = default);
 

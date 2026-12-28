@@ -139,9 +139,9 @@ func (q *Queries) CreateAdapterToken(ctx context.Context, arg CreateAdapterToken
 
 const createCanonicalItem = `-- name: CreateCanonicalItem :one
 INSERT INTO canonical_items
-    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+    (id, owner_id, category, subcategory, tier, material, stats_json, quantity, origin_game, origin_item_id, tags_json, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type CreateCanonicalItemParams struct {
@@ -156,6 +156,7 @@ type CreateCanonicalItemParams struct {
 	OriginGame   string         `json:"origin_game"`
 	OriginItemID string         `json:"origin_item_id"`
 	TagsJson     string         `json:"tags_json"`
+	VouchedBy    string         `json:"vouched_by"`
 }
 
 func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalItemParams) (CanonicalItem, error) {
@@ -171,6 +172,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 		arg.OriginGame,
 		arg.OriginItemID,
 		arg.TagsJson,
+		arg.VouchedBy,
 	)
 	var i CanonicalItem
 	err := row.Scan(
@@ -190,6 +192,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -411,9 +414,9 @@ func (q *Queries) CreateWallet(ctx context.Context, playerID string) (Wallet, er
 }
 
 const createWalletTransaction = `-- name: CreateWalletTransaction :one
-INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason)
-VALUES (?, ?, ?, ?, ?)
-RETURNING id, player_id, amount, balance_after, reason, created_at
+INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason, vouched_by)
+VALUES (?, ?, ?, ?, ?, ?)
+RETURNING id, player_id, amount, balance_after, reason, created_at, vouched_by
 `
 
 type CreateWalletTransactionParams struct {
@@ -422,6 +425,7 @@ type CreateWalletTransactionParams struct {
 	Amount       int64  `json:"amount"`
 	BalanceAfter int64  `json:"balance_after"`
 	Reason       string `json:"reason"`
+	VouchedBy    string `json:"vouched_by"`
 }
 
 func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletTransactionParams) (WalletTransaction, error) {
@@ -431,6 +435,7 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 		arg.Amount,
 		arg.BalanceAfter,
 		arg.Reason,
+		arg.VouchedBy,
 	)
 	var i WalletTransaction
 	err := row.Scan(
@@ -440,6 +445,7 @@ func (q *Queries) CreateWalletTransaction(ctx context.Context, arg CreateWalletT
 		&i.BalanceAfter,
 		&i.Reason,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -605,7 +611,7 @@ func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (
 }
 
 const getCanonicalItemByID = `-- name: GetCanonicalItemByID :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE id = ?
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE id = ?
 `
 
 func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (CanonicalItem, error) {
@@ -628,6 +634,7 @@ func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (Canonica
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -825,8 +832,8 @@ func (q *Queries) GetShopListingBySubcategory(ctx context.Context, arg GetShopLi
 }
 
 const getStoredItemByOwnerAndOrigin = `-- name: GetStoredItemByOwnerAndOrigin :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
-WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vault_state = 'Stored'
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
+WHERE owner_id = ? AND origin_game = ? AND origin_item_id = ? AND vouched_by = ? AND vault_state = 'Stored'
 LIMIT 1
 `
 
@@ -834,6 +841,7 @@ type GetStoredItemByOwnerAndOriginParams struct {
 	OwnerID      string `json:"owner_id"`
 	OriginGame   string `json:"origin_game"`
 	OriginItemID string `json:"origin_item_id"`
+	VouchedBy    string `json:"vouched_by"`
 }
 
 // Finds an existing Stored row to stack a new shop purchase onto. Matched by
@@ -843,9 +851,15 @@ type GetStoredItemByOwnerAndOriginParams struct {
 // subcategory, so any two shop-bought rows for the same subcategory are
 // byte-identical and safe to merge, but an imported item of the same
 // subcategory can carry a different tier or material and must never be
-// silently folded into a shop-bought stack's quantity.
+// silently folded into a shop-bought stack's quantity. vouched_by
+// has to match too, so that a stack has one answer to who vouched for it.
 func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStoredItemByOwnerAndOriginParams) (CanonicalItem, error) {
-	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin, arg.OwnerID, arg.OriginGame, arg.OriginItemID)
+	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndOrigin,
+		arg.OwnerID,
+		arg.OriginGame,
+		arg.OriginItemID,
+		arg.VouchedBy,
+	)
 	var i CanonicalItem
 	err := row.Scan(
 		&i.ID,
@@ -864,15 +878,16 @@ func (q *Queries) GetStoredItemByOwnerAndOrigin(ctx context.Context, arg GetStor
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const getStoredItemByOwnerAndShape = `-- name: GetStoredItemByOwnerAndShape :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND category = ? AND subcategory = ? AND tier = ?
     AND COALESCE(material, '') = COALESCE(?, '')
-    AND stats_json = ? AND tags_json = ? AND origin_game = ?
+    AND stats_json = ? AND tags_json = ? AND origin_game = ? AND vouched_by = ?
     AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1
 `
@@ -886,6 +901,7 @@ type GetStoredItemByOwnerAndShapeParams struct {
 	StatsJson   string         `json:"stats_json"`
 	TagsJson    string         `json:"tags_json"`
 	OriginGame  string         `json:"origin_game"`
+	VouchedBy   string         `json:"vouched_by"`
 }
 
 // Finds an existing Stored row with the exact same
@@ -894,7 +910,8 @@ type GetStoredItemByOwnerAndShapeParams struct {
 // (shop purchases, which are byte-identical by construction), an imported
 // item carries real per-unit data and must be compared for genuine equality
 // before two rows can be safely merged. Rows from different games are never
-// merged, because a row checks out only to the game it came from.
+// merged, because a row checks out only to the game it came from,
+// and neither are rows that different callers vouched for.
 func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStoredItemByOwnerAndShapeParams) (CanonicalItem, error) {
 	row := q.db.QueryRowContext(ctx, getStoredItemByOwnerAndShape,
 		arg.OwnerID,
@@ -905,6 +922,7 @@ func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStore
 		arg.StatsJson,
 		arg.TagsJson,
 		arg.OriginGame,
+		arg.VouchedBy,
 	)
 	var i CanonicalItem
 	err := row.Scan(
@@ -924,12 +942,13 @@ func (q *Queries) GetStoredItemByOwnerAndShape(ctx context.Context, arg GetStore
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const getStoredItemByOwnerAndSubcategory = `-- name: GetStoredItemByOwnerAndSubcategory :one
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND vault_state = 'Stored'
 ORDER BY created_at LIMIT 1
 `
@@ -959,6 +978,7 @@ func (q *Queries) GetStoredItemByOwnerAndSubcategory(ctx context.Context, arg Ge
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1078,7 +1098,7 @@ func (q *Queries) ListImportRulesByGameID(ctx context.Context, gameID string) ([
 }
 
 const listItemsByOwner = `-- name: ListItemsByOwner :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE owner_id = ? AND vault_state != 'Consumed' ORDER BY created_at
 `
 
 // Excludes Consumed: a claimed-and-given item is permanently gone from the
@@ -1112,6 +1132,7 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1127,7 +1148,7 @@ func (q *Queries) ListItemsByOwner(ctx context.Context, ownerID string) ([]Canon
 }
 
 const listItemsByOwnerAndVaultState = `-- name: ListItemsByOwnerAndVaultState :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items WHERE owner_id = ? AND vault_state = ? ORDER BY created_at
 `
 
 type ListItemsByOwnerAndVaultStateParams struct {
@@ -1161,6 +1182,7 @@ func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListIte
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1374,7 +1396,7 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActi
 }
 
 const listStoredItemsByOwnerAndSubcategory = `-- name: ListStoredItemsByOwnerAndSubcategory :many
-SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at FROM canonical_items
+SELECT id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by FROM canonical_items
 WHERE owner_id = ? AND subcategory = ? AND origin_game = ? AND vault_state = 'Stored'
 ORDER BY created_at
 `
@@ -1421,6 +1443,7 @@ func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg 
 			&i.CheckedOutToGameID,
 			&i.CheckedOutToSessionID,
 			&i.CreatedAt,
+			&i.VouchedBy,
 		); err != nil {
 			return nil, err
 		}
@@ -1438,7 +1461,7 @@ func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg 
 const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = ?1 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 // MarkCanonicalItemLocked strands an item whose session was abandoned: it was
@@ -1468,6 +1491,7 @@ func (q *Queries) MarkCanonicalItemLocked(ctx context.Context, id string) (Canon
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1531,7 +1555,7 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 const reopenLockedSessionItem = `-- name: ReopenLockedSessionItem :one
 UPDATE canonical_items SET vault_state = 'CheckedOut'
 WHERE id = ?1 AND vault_state = 'Locked' AND checked_out_to_session_id = ?2
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type ReopenLockedSessionItemParams struct {
@@ -1563,6 +1587,7 @@ func (q *Queries) ReopenLockedSessionItem(ctx context.Context, arg ReopenLockedS
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1571,7 +1596,7 @@ const resolveLockedItem = `-- name: ResolveLockedItem :one
 UPDATE canonical_items
 SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
 WHERE id = ?2 AND vault_state = 'Locked'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type ResolveLockedItemParams struct {
@@ -1604,6 +1629,7 @@ func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemPa
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1634,7 +1660,7 @@ const updateCanonicalItemCheckedOut = `-- name: UpdateCanonicalItemCheckedOut :o
 UPDATE canonical_items
 SET vault_state = 'CheckedOut', checked_out_to_game_id = ?1, checked_out_to_session_id = ?2
 WHERE id = ?3 AND vault_state = 'Stored'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemCheckedOutParams struct {
@@ -1669,6 +1695,7 @@ func (q *Queries) UpdateCanonicalItemCheckedOut(ctx context.Context, arg UpdateC
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1678,7 +1705,7 @@ const updateCanonicalItemLiveState = `-- name: UpdateCanonicalItemLiveState :one
 UPDATE canonical_items
 SET stats_json = ?1, quantity = ?2
 WHERE id = ?3 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemLiveStateParams struct {
@@ -1718,12 +1745,13 @@ func (q *Queries) UpdateCanonicalItemLiveState(ctx context.Context, arg UpdateCa
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
 
 const updateCanonicalItemQuantity = `-- name: UpdateCanonicalItemQuantity :one
-UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+UPDATE canonical_items SET quantity = ?1 WHERE id = ?2 RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemQuantityParams struct {
@@ -1751,6 +1779,7 @@ func (q *Queries) UpdateCanonicalItemQuantity(ctx context.Context, arg UpdateCan
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
@@ -1759,7 +1788,7 @@ const updateCanonicalItemReconciled = `-- name: UpdateCanonicalItemReconciled :o
 UPDATE canonical_items
 SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
 WHERE id = ?2 AND vault_state = 'CheckedOut'
-RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at, vouched_by
 `
 
 type UpdateCanonicalItemReconciledParams struct {
@@ -1791,6 +1820,7 @@ func (q *Queries) UpdateCanonicalItemReconciled(ctx context.Context, arg UpdateC
 		&i.CheckedOutToGameID,
 		&i.CheckedOutToSessionID,
 		&i.CreatedAt,
+		&i.VouchedBy,
 	)
 	return i, err
 }
