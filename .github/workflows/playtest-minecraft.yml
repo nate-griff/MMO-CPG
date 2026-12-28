@@ -17,7 +17,7 @@ concurrency:
 jobs:
   playtest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
@@ -37,21 +37,26 @@ jobs:
         run: |
           (cd vault && go build -o /tmp/vault ./cmd/vault)
           mkdir -p /tmp/playtest
-          DISCORD_CLIENT_ID=unused DISCORD_CLIENT_SECRET=unused BASE_URL=http://localhost:8080 \
+          DISCORD_CLIENT_ID=unused DISCORD_CLIENT_SECRET=unused BASE_URL=http://localhost:8080 ADMIN_DISCORD_IDS=playtest \
           ADMIN_BASE_URL=http://localhost:8081 PORT=8082 DB_PATH=/tmp/playtest/vault.db \
             nohup /tmp/vault > /tmp/playtest/vault.log 2>&1 &
-          nohup python3 scripts/playtest/harness.py /tmp/playtest/vault.db > /tmp/playtest/harness.log 2>&1 &
+          nohup python3 scripts/playtest/harness.py /tmp/playtest/vault.db /tmp/playtest/admin-session \
+            > /tmp/playtest/harness.log 2>&1 &
           for i in $(seq 1 60); do
             curl -sf http://localhost:8080/healthz && break
             sleep 1
           done
           curl -sf http://localhost:8080/healthz
+          # A signed-in admin session, so the locked-item routes can be tested without Discord.
+          mkdir -p vault/cmd/playtest-adminsession
+          cp scripts/playtest/adminsession/main.go vault/cmd/playtest-adminsession/
+          (cd vault && go run ./cmd/playtest-adminsession /tmp/playtest/vault.db > /tmp/playtest/admin-session)
       - name: Play the game
         working-directory: adapters/minecraft
-        timeout-minutes: 11
+        timeout-minutes: 15
         run: |
           set -o pipefail
-          timeout --kill-after=15 600 xvfb-run -a -s "-screen 0 1280x720x24" \
+          timeout --kill-after=15 840 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew runClientGameTest --no-daemon 2>&1 | tee /tmp/playtest/gradle.log
       - name: Summarise
         if: ${{ !cancelled() }}

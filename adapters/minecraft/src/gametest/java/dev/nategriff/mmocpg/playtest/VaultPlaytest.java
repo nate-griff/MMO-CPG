@@ -36,6 +36,7 @@ import java.util.function.Consumer;
 @SuppressWarnings("UnstableApiUsage")
 public class VaultPlaytest implements FabricClientGameTest {
     private static final String BASE = "http://localhost:8080";
+    private static final String ADMIN = "http://localhost:8081";
     private static final int KEY_V = 86;
     private static final int KEY_ESCAPE = 256;
     private static final int MOUSE_LEFT = 0;
@@ -74,6 +75,7 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("singleplayer: import and start a checkout", () -> roundTrip(command, "singleplayer", false));
                 scenario("#118 an item the vault rejects must survive import", () -> rejectedItemSurvives(command));
                 scenario("Sell inventory leaves what the shop does not buy", () -> sellInventory(command));
+                scenario("names, trims and contents survive Import and Sell", () -> extraDataStays(command));
             }
 
             // A dedicated server in the same JVM: the multiplayer path, where the
@@ -88,6 +90,12 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("dedicated server: import, check out and claim", () -> roundTrip(command, "server", true));
                 scenario("claim with almost no room takes only what fits", () -> fullInventoryClaim(command));
                 scenario("a second game window holds the checkout", () -> secondWindow(command));
+                scenario("an unseen delivery is Locked; admin returns or discards it", () -> unseenDelivery(command));
+                scenario("a stack too big to carry is given in part", () -> oversizedStack(command));
+                scenario("a running claim blocks Import and Sell", () -> claimBlocksOthers(command));
+                scenario("a running import blocks Sell", () -> importBlocksSell(command));
+                scenario("a failed session close is kept and can be retried", () -> failedClose(command));
+                scenario("an unconfirmed claim gives nothing", () -> blankClaim(command));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
             }
@@ -203,14 +211,7 @@ public class VaultPlaytest implements FabricClientGameTest {
         check("the other two are back in the vault " + vault,
             vault.stream().filter(l -> l.startsWith("item=") && l.endsWith(",Stored")).count() == 2
                 && vault.stream().noneMatch(l -> l.endsWith(",CheckedOut")));
-        check("nothing was dropped on the ground", context.computeOnClient(mc -> {
-            for (var entity : mc.level.entitiesForRendering()) {
-                if (entity instanceof ItemEntity) {
-                    return false;
-                }
-            }
-            return true;
-        }));
+        check("nothing was dropped on the ground", nothingOnGround());
         command.accept("clear @a");
     }
 
@@ -229,6 +230,190 @@ public class VaultPlaytest implements FabricClientGameTest {
         check("the session stays with the other window",
             vaultState().stream().anyMatch(l -> l.startsWith("session=Active"))
                 && vaultState().contains("item=minecraft:diamond,3,CheckedOut"));
+        closeScreen();
+    }
+
+    private void extraDataStays(Consumer<String> command) {
+        harness("reset");
+        stock(command,
+            "minecraft:diamond 3",
+            "minecraft:diamond[minecraft:custom_name=\"Lucky\"] 2",
+            "minecraft:diamond_pickaxe[minecraft:custom_name=\"Digger\"] 1",
+            "minecraft:iron_chestplate[minecraft:trim={material:\"minecraft:gold\",pattern:\"minecraft:coast\"}] 1",
+            "minecraft:shulker_box[minecraft:container=[{slot:0,item:{id:\"minecraft:diamond\",count:1}}]] 1");
+        openVault();
+        press("Import");
+        context.waitTicks(10);
+        shot("extra-import-before");
+        long locked = context.computeOnClient(mc -> widgets(mc).stream()
+            .filter(w -> w instanceof Checkbox && !w.active && w.getMessage().getString().contains("(kept:")).count());
+        report.add("  info: rows " + context.computeOnClient(mc -> checkboxes(mc).stream()
+            .map(w -> w.getMessage().getString()).toList()));
+        check("the four special stacks are greyed out (" + locked + ")", locked == 4);
+        press("Select All");
+        press("Send Selected (");
+        await("the plain diamonds to be stored", () -> stored("minecraft:diamond", 3));
+        settle(3);
+        shot("extra-import-after");
+        closeScreen();
+        check("Import left all four special stacks (" + specialStacks() + ")", specialStacks() == 4
+            && count("minecraft:diamond") == 2);
+        check("only the plain diamonds reached the vault " + vaultState(),
+            vaultState().stream().filter(l -> l.startsWith("item=")).count() == 1);
+
+        command.accept("give @a minecraft:diamond 1");
+        await("one more plain diamond", () -> count("minecraft:diamond") == 3);
+        long before = wallet();
+        openVault();
+        press("Shop");
+        settle(3);
+        press("Sell inventory");
+        await("the plain diamond to be sold", () -> count("minecraft:diamond") == 2 && wallet() > before);
+        settle(3);
+        shot("extra-sell-after");
+        closeScreen();
+        check("Sell left all four special stacks (" + specialStacks() + ")", specialStacks() == 4
+            && count("minecraft:diamond") == 2);
+    }
+
+    private void unseenDelivery(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3", "minecraft:coal 12");
+        importEverything("unseen");
+        startCheckout("unseen");
+        // Hold the claim call, then take operator rights away so the server refuses the gives.
+        harness("delay-claim");
+        press("Claim");
+        command.accept("deop @a");
+        try {
+            await("the vault session to close", 60, this::sessionClosed);
+        } finally {
+            command.accept("op @a");
+        }
+        settle(2);
+        shot("unseen-after");
+        closeScreen();
+        check("nothing arrived", count("minecraft:diamond") == 0 && count("minecraft:coal") == 0);
+        check("both items are Locked " + vaultState(),
+            vaultState().stream().filter(l -> l.startsWith("item=") && l.endsWith(",Locked")).count() == 2);
+
+        check("the admin list refuses a visitor with no session",
+            status(HttpRequest.newBuilder(URI.create(ADMIN + "/admin/locked-items")).GET()) == 401);
+        String cookie = "session=" + send(HttpRequest.newBuilder(URI.create(BASE + "/__harness/admin-session")).GET());
+        String list = send(HttpRequest.newBuilder(URI.create(ADMIN + "/admin/locked-items"))
+            .header("Cookie", cookie).GET());
+        String diamonds = lockedId(list, "Diamond");
+        String coal = lockedId(list, "Coal");
+        check("admin return is accepted", resolve(cookie, diamonds, "return") == 200);
+        check("admin discard is accepted", resolve(cookie, coal, "discard") == 200);
+        check("resolving the same item twice is refused", resolve(cookie, coal, "return") == 409);
+        check("returned item is Stored and discarded one is Consumed " + vaultState(),
+            stored("minecraft:diamond", 3) && vaultState().contains("item=minecraft:coal,12,Consumed"));
+    }
+
+    private void oversizedStack(Consumer<String> command) {
+        harness("reset");
+        harness("rich");
+        command.accept("clear @a");
+        await("an empty inventory", () -> count("minecraft:diamond") == 0 && count("minecraft:coal") == 0);
+        post("/api/shop/minecraft/buy", "{\"subcategory\":\"Coal\",\"quantity\":3000}");
+        openVault();
+        startCheckout("oversized");
+        press("Claim");
+        await("the vault session to close", 60, this::sessionClosed);
+        settle(3);
+        shot("oversized-claimed");
+        closeScreen();
+        check("a full inventory of coal arrived (" + count("minecraft:coal") + " of 2304)",
+            count("minecraft:coal") == 2304);
+        check("the other 696 stayed in the vault " + vaultState(),
+            vaultState().contains("item=shop:Coal,696,Stored"));
+        check("nothing was dropped on the ground", nothingOnGround());
+        command.accept("clear @a");
+    }
+
+    private void claimBlocksOthers(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        importEverything("busy");
+        startCheckout("busy");
+        command.accept("give @a minecraft:coal 12");
+        await("the coal", () -> count("minecraft:coal") == 12);
+        harness("delay-claim");
+        press("Claim");
+        press("Import");
+        press("Send Selected (");
+        context.waitTicks(5);
+        check("Import during a claim removed nothing", count("minecraft:coal") == 12);
+        check("the claim was still running then", count("minecraft:diamond") == 0 && !sessionClosed());
+        press("Shop");
+        context.waitTicks(10);
+        press("Sell inventory");
+        context.waitTicks(5);
+        check("Sell during a claim removed nothing", count("minecraft:coal") == 12);
+        check("the claim was still running then", count("minecraft:diamond") == 0 && !sessionClosed());
+        await("the claim to finish", 60, () -> count("minecraft:diamond") == 3 && sessionClosed());
+        check("the coal never reached the vault " + vaultState(),
+            vaultState().stream().noneMatch(l -> l.startsWith("item=minecraft:coal")));
+        settle(2);
+        press("Sell inventory");
+        await("Sell to work again once the claim is done", () -> count("minecraft:coal") == 0);
+        settle(2);
+        closeScreen();
+    }
+
+    private void importBlocksSell(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        openVault();
+        press("Shop");
+        settle(3);
+        press("Import");
+        harness("delay-preview");
+        press("Send Selected (");
+        press("Shop");
+        context.waitTicks(10);
+        press("Sell inventory");
+        context.waitTicks(5);
+        check("Sell during an import removed nothing", count("minecraft:diamond") == 3);
+        await("the import to finish", () -> count("minecraft:diamond") == 0 && stored("minecraft:diamond", 3));
+        settle(2);
+        closeScreen();
+    }
+
+    private void failedClose(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        importEverything("close");
+        startCheckout("close");
+        harness("fail-reconcile");
+        press("Claim");
+        await("the diamonds", () -> count("minecraft:diamond") == 3);
+        settle(3);
+        closeScreen();
+        check("the session is still open after the failed close", !sessionClosed());
+        openVault();
+        press("Checkout");
+        press("Retry closing session");
+        await("the retry to close the session", this::sessionClosed);
+        check("the item is marked used up, not Stored " + vaultState(),
+            vaultState().stream().noneMatch(l -> l.startsWith("item=minecraft:diamond") && l.endsWith(",Stored"))
+                && count("minecraft:diamond") == 3);
+        closeScreen();
+    }
+
+    private void blankClaim(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        importEverything("blank");
+        startCheckout("blank");
+        harness("blank-claim");
+        press("Claim");
+        settle(5);
+        shot("blank-claim");
+        check("nothing was given", count("minecraft:diamond") == 0);
+        check("the item is still checked out, not lost " + vaultState(),
+            vaultState().contains("item=minecraft:diamond,3,CheckedOut"));
         closeScreen();
     }
 
@@ -419,6 +604,64 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     // ---- the vault side -----------------------------------------------------
+
+    private boolean sessionClosed() {
+        return vaultState().stream().anyMatch(l -> l.startsWith("session=") && !l.startsWith("session=Active"));
+    }
+
+    /** Stacks carrying anything beyond what the plain item has. */
+    private int specialStacks() {
+        return context.computeOnClient(mc -> {
+            int found = 0;
+            for (int i = 0; i < mc.player.getInventory().getContainerSize(); i++) {
+                ItemStack stack = mc.player.getInventory().getItem(i);
+                if (!stack.isEmpty() && !stack.getComponentsPatch().isEmpty()) {
+                    found++;
+                }
+            }
+            return found;
+        });
+    }
+
+    private boolean nothingOnGround() {
+        return context.computeOnClient(mc -> {
+            for (var entity : mc.level.entitiesForRendering()) {
+                if (entity instanceof ItemEntity) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
+
+    private static String lockedId(String list, String subcategory) {
+        for (String row : list.split("\\},")) {
+            if (row.contains("\"subcategory\":\"" + subcategory + "\"")) {
+                int start = row.indexOf("\"id\":\"") + 6;
+                return row.substring(start, row.indexOf('"', start));
+            }
+        }
+        throw new AssertionError("no locked " + subcategory + " in " + list);
+    }
+
+    private int resolve(String cookie, String id, String action) {
+        return status(HttpRequest.newBuilder(URI.create(ADMIN + "/admin/locked-items/" + id + "/resolve"))
+            .header("Cookie", cookie)
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{\"action\":\"" + action + "\"}")));
+    }
+
+    private int status(HttpRequest.Builder request) {
+        try {
+            return http.send(request.timeout(Duration.ofSeconds(20)).build(), HttpResponse.BodyHandlers.discarding())
+                .statusCode();
+        } catch (IOException e) {
+            throw new AssertionError("vault admin unreachable", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
+        }
+    }
 
     private long wallet() {
         return vaultState().stream().filter(l -> l.startsWith("wallet="))

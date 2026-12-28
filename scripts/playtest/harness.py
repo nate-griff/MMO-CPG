@@ -11,6 +11,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,10 @@ DB_PATH = sys.argv[1]
 VAULT = "http://127.0.0.1:8082"
 PLAYER = "playtest-player"
 DASHBOARD_TOKEN = "playtest-dashboard-token"  # throwaway, only ever valid on this runner
-state = {"crash_armed": False, "dead": False}
+ADMIN_TOKEN_FILE = sys.argv[2] if len(sys.argv) > 2 else None
+# One-shot faults: each applies to the next matching request only.
+FAULTS = ("delay-claim", "delay-preview", "blank-claim", "fail-reconcile")
+state = {"crash_armed": False, "dead": False, "faults": set()}
 
 
 def db():
@@ -61,8 +65,18 @@ class Handler(BaseHTTPRequestHandler):
             with db() as c:
                 c.execute("DELETE FROM canonical_items")
                 c.execute("DELETE FROM checkout_sessions")
-            state.update(crash_armed=False, dead=False)
+            state.update(crash_armed=False, dead=False, faults=set())
             return self.json({"ok": True})
+        if path[len("/__harness/"):] in FAULTS:
+            state["faults"].add(path[len("/__harness/"):])
+            return self.json({"ok": True})
+        if path == "/__harness/rich":
+            with db() as c:
+                c.execute("UPDATE wallets SET balance = 1000000 WHERE player_id = ?", (PLAYER,))
+            return self.json({"ok": True})
+        if path == "/__harness/admin-session":
+            with open(ADMIN_TOKEN_FILE) as f:
+                return self.reply(200, f.read().strip().encode(), "text/plain")
         if path == "/__harness/arm-crash":
             state.update(crash_armed=True, dead=False)
             return self.json({"ok": True})
@@ -86,6 +100,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "\n".join(lines).encode(), "text/plain")
         return self.reply(404)
 
+    def take(self, fault, suffix):
+        if fault in state["faults"] and self.path.endswith(suffix):
+            state["faults"].discard(fault)
+            self.log_message("FAULT %s on %s", fault, self.path)
+            return True
+        return False
+
     def forward(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
@@ -97,6 +118,13 @@ class Handler(BaseHTTPRequestHandler):
             self.log_message("DROPPED (game is 'dead') %s %s", self.command, self.path)
             self.close_connection = True
             return
+        if self.take("blank-claim", "/claim"):
+            return self.reply(200, b"{}")
+        if self.take("fail-reconcile", "/reconcile"):
+            return self.reply(500, b"injected failure", "text/plain")
+        # Under the mod's 10 s request timeout.
+        if self.take("delay-claim", "/claim") or self.take("delay-preview", "/import/preview"):
+            time.sleep(9)
         req = urllib.request.Request(VAULT + self.path, data=body, method=self.command)
         for name in ("Authorization", "Content-Type"):
             if self.headers.get(name):
