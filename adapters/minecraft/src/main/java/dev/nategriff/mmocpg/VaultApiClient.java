@@ -328,11 +328,11 @@ public class VaultApiClient {
         try {
             resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (IOException | InterruptedException e) {
-            MmoCpgMod.LOGGER.debug("vault {} {} failed after {}ms: {}",
+            Log.LOGGER.debug("vault {} {} failed after {}ms: {}",
                 method, path, elapsedMillis(startNanos), e.toString());
             throw e;
         }
-        MmoCpgMod.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
+        Log.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
 
         boolean fromKeyedVault = resp.headers().firstValue(REQUEST_KEYS_HEADER).isPresent();
         if (fromKeyedVault) {
@@ -475,7 +475,7 @@ public class VaultApiClient {
                 return me.id();
             }
         } catch (IOException | JsonParseException e) {
-            MmoCpgMod.LOGGER.debug("could not read the linked player", e);
+            Log.LOGGER.debug("could not read the linked player", e);
         }
         return null;
     }

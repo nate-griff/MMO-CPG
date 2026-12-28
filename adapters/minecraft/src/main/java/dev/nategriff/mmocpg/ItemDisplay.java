@@ -44,7 +44,7 @@ public final class ItemDisplay {
     /**
      * An enchantment tag is {@code enchant:<id>:<level>} with a bare path for
      * the id ({@code sharpness}, not {@code minecraft:sharpness}) — see
-     * {@link InventoryScanner}'s note on why the namespace is stripped on the
+     * {@link StackRules}'s note on why the namespace is stripped on the
      * way in, which is exactly what makes this split land on three parts.
      *
      * <p>These constants live here rather than on the one class that happens to

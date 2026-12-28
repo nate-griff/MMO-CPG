@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.PendingRequests;
+import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -1558,7 +1559,7 @@ public class ShopTab implements VaultTab {
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
-            .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
+            .filter(stack -> !StackRules.isWornSlot(stack.slotIndex()))
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
         HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, tradeExecutor, renderThreadExecutor);
@@ -2179,7 +2180,7 @@ public class ShopTab implements VaultTab {
         int carriesData = 0;
         int enchantedCount = 0;
         for (InventoryScanner.ScannedStack stack : scanned) {
-            if (InventoryScanner.isWornSlot(stack.slotIndex())) {
+            if (StackRules.isWornSlot(stack.slotIndex())) {
                 continue;
             }
             if (!bought.contains(stack.item().nativeItemId())) {

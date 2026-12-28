@@ -22,7 +22,7 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 
 | Step | Call | Notes |
 |---|---|---|
-| Link | `POST /api/adapter/link/start`, then `POST /api/adapter/link/poll` `{code}` | The player enters the code on the dashboard. Poll answers 202 while pending, 200 `{token, playerId}` once, 404 or 410 when the code is unknown or used up |
+| Link | `POST /api/adapter/link/start` `{gameId}`, then `POST /api/adapter/link/poll` `{code}` | The player enters the code on the dashboard. Poll answers 202 while pending, 200 `{token, playerId}` once, 404 or 410 when the code is unknown or used up. The token works for that game only; with no `gameId` it is `minecraft` |
 | Authenticate | `Authorization: Bearer <token>` | Every call below except the shop list |
 | Preview import | `POST /api/players/me/items/import/preview` `{gameId, items[]}` | Writes nothing. One verdict per item |
 | Import | `POST /api/players/me/items/import` `{gameId, items[]}` | At most 64 items, each at most 10,000 in quantity. Returns `imported` and `rejected` |

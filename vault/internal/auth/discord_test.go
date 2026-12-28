@@ -55,7 +55,7 @@ func TestNewTestQueriesEnforcesForeignKeys(t *testing.T) {
 		t.Fatalf("CreatePlayer: %v", err)
 	}
 	if _, err := queries.CreateAdapterToken(t.Context(), db.CreateAdapterTokenParams{
-		TokenHash: "hash", PlayerID: "no-such-player", Label: "test",
+		TokenHash: "hash", PlayerID: "no-such-player", Label: "test", GameID: "minecraft",
 	}); err == nil {
 		t.Fatal("expected inserting an adapter_tokens row with a nonexistent player_id to fail under foreign_keys=on, but it succeeded")
 	}

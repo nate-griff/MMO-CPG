@@ -29,6 +29,7 @@ func TestExpireStaleDeviceLinksFlipsPendingPastExpiry(t *testing.T) {
 	if _, err := q.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
 		Code:      "pending-expired",
 		ExpiresAt: time.Now().UTC().Add(-20 * time.Minute),
+		GameID:    "minecraft",
 	}); err != nil {
 		t.Fatalf("CreateDeviceLink: %v", err)
 	}
@@ -79,6 +80,7 @@ func TestExpireStaleDeviceLinksIgnoresUnexpiredRow(t *testing.T) {
 	if _, err := q.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
 		Code:      "still-valid",
 		ExpiresAt: time.Now().UTC().Add(10 * time.Minute),
+		GameID:    "minecraft",
 	}); err != nil {
 		t.Fatalf("CreateDeviceLink: %v", err)
 	}
@@ -131,6 +133,7 @@ func TestStartDeviceLinkSweeperRunsOnIntervalAndStopsOnCancel(t *testing.T) {
 	if _, err := q.CreateDeviceLink(t.Context(), db.CreateDeviceLinkParams{
 		Code:      "ticker-expired",
 		ExpiresAt: time.Now().UTC().Add(-20 * time.Minute),
+		GameID:    "minecraft",
 	}); err != nil {
 		t.Fatalf("CreateDeviceLink: %v", err)
 	}
