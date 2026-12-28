@@ -381,6 +381,7 @@ func importOneTx(
 		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
 			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
+			OriginGame: gameID,
 		})
 		switch {
 		case err == nil:
@@ -439,7 +440,8 @@ func importOneTx(
 		full = !slices.ContainsFunc(checkedOut, func(row db.CanonicalItem) bool {
 			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
 				row.Tier == tier && row.Material.String == mapping.Material.String &&
-				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON)
+				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON) &&
+				row.OriginGame == gameID
 		})
 	}
 	if full {

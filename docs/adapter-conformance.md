@@ -31,7 +31,7 @@ The checks run for Minecraft and for a made-up game seeded by the test.
 | CON-4 | `unconfirmed: true` locks the item |
 | CON-5 | The reported remainder stays in the vault |
 | CON-6 | A closed session refuses heartbeats. The silence timeouts are tested in `vault/internal/reconcile` |
-| CON-7 | 200 and a safe repeat, 400, 404, and both 409 answers |
+| CON-7 | 200 and a safe repeat, 400, 404, and both 409 answers. A late report for locked items is not checked here; it is tested in `vault/internal/api/sessions_late_reconcile_test.go` |
 | CON-9 | A checked-out item cannot be checked out again or sold, and a second session is refused |
 | CON-11, CON-12 | A session read returns the catalog's native id, wear and `enchant:` tags, over two trips |
 | NET-5 | A request over 1 MiB gets 400 and imports nothing |
@@ -52,6 +52,7 @@ These are about what happens inside the game or on the player's machine, so they
 
 Not checked here for other reasons:
 
-- **CON-8** (no blind retry) and **CON-10** (leave a stack the vault cannot keep in the game) are adapter behavior, and the spec marks part of each as waiting on vault work.
+- **CON-8** (retry only under a request key): the vault's half, that a repeated key acts once and a key reused for anything else gets 409, is tested in `vault/internal/api/requestkey_test.go`. Saving and resending requests is the adapter's job.
+- **CON-10** (leave a stack the vault cannot keep in the game) is adapter behavior, and the spec marks part of it as waiting on vault work.
 - **AUTH-6** is a vault rule, tested in `vault/internal/api/adaptertoken_access_test.go` (what a token can reach, expiry, revoke) and `gamescope_test.go` (one game per token). An adapter only has to send its `gameId` to `link/start`.
 - **Third-class** games move value without items, which the vault does not support yet.
