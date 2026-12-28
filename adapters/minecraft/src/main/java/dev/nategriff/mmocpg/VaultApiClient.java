@@ -423,10 +423,12 @@ public class VaultApiClient {
     /**
      * Closes a session. If it was claimed with a different {@code claimId}, the
      * vault answers 409 and changes nothing. An unclaimed session ignores it.
+     * {@code null} means this process has not claimed the session: the vault
+     * then closes it only if nobody has.
      */
     public void reconcile(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
         request("POST", "/api/sessions/" + sessionId + "/reconcile",
-            Map.of("items", states, "claimId", claimId), Void.class);
+            claimId == null ? Map.of("items", states) : Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     public List<ShopListing> getShopListing(String gameId) throws IOException, InterruptedException {
