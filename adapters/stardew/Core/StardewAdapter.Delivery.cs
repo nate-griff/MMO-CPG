@@ -78,6 +78,7 @@ public sealed partial class StardewAdapter
                 OrderOutcome.NotRecorded => this.deliveries.CanRead
                     ? "The order could not be written to disk, so nothing was taken from the vault."
                     : $"Nothing was taken from the vault: {UnreadableRecords}.",
+                OrderOutcome.HeldElsewhere => "That delivery cannot be claimed from here. Another game may be holding it, so try again in a few minutes.",
                 OrderOutcome.Refused => "The vault would not send it.",
                 _ => "Could not reach the vault. Nothing was delivered.",
             });

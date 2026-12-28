@@ -19,7 +19,7 @@ vault/                  vault service (Go), SQLite via sqlc+goose, go:embed's th
 dashboard/              web dashboard (React/Vite SPA)
 adapters/
   minecraft/             Minecraft adapter (Fabric mod, Java)
-  stardew/               Stardew Valley adapter (SMAPI mod, C#); only its core library so far
+  stardew/               Stardew Valley adapter (SMAPI mod, C#); early test build
 docs/
   superpowers/
     specs/               per-phase/feature implementation-design docs, written before coding starts
