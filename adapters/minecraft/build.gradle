@@ -80,3 +80,16 @@ publishing {
 		// Add repositories to publish to here.
 	}
 }
+
+// In-game play tests (src/gametest). Run with `./gradlew runClientGameTest`; they
+// need a vault behind scripts/playtest/harness.py on http://localhost:8080.
+// `eula = true` accepts the Minecraft EULA for the throwaway test server.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "mmocpg-playtest"
+		enableGameTests = false
+		enableClientGameTests = true
+		eula = true
+	}
+}

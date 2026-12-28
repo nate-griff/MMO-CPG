@@ -1,0 +1,12 @@
+{
+	"schemaVersion": 1,
+	"id": "mmocpg-playtest",
+	"version": "1.0.0",
+	"name": "MMO CPG play test",
+	"environment": "client",
+	"entrypoints": {
+		"fabric-client-gametest": [
+			"dev.nategriff.mmocpg.playtest.VaultPlaytest"
+		]
+	}
+}
