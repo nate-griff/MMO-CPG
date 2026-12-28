@@ -120,8 +120,8 @@ import java.util.function.Supplier;
  * <h2>Why the claim issues a {@code /give} command instead of building an ItemStack</h2>
  *
  * <p>This is the grant-direction mirror of {@link InventoryScanner#removeImportedStack},
- * and it fails the same way if done naively. The mod is {@code "environment": "client"}
- * (see {@code fabric.mod.json}) with no server-side half, not even in singleplayer,
+ * and it fails the same way if done naively. This flow runs in the player's
+ * own game with no server-side half, not even in singleplayer,
  * where the integrated server is a logically separate environment reached over the
  * ordinary network protocol. {@link LocalPlayer}'s inventory is the client's own
  * prediction and rendering copy; the authoritative stacks live on the server's
