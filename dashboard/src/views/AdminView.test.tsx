@@ -33,6 +33,7 @@ describe("AdminView", () => {
       .mockImplementationOnce(() =>
         jsonResponse([{ nativeItemId: "minecraft:coal", category: "Material", subcategory: "Coal", baseTier: 1 }]),
       )
+      .mockImplementationOnce(() => jsonResponse([]))
       .mockImplementationOnce(() => jsonResponse([]));
 
     render(<AdminView />);
@@ -41,6 +42,7 @@ describe("AdminView", () => {
     expect(await screen.findByText("Shop listings")).toBeInTheDocument();
     expect(await screen.findByText("Item catalog")).toBeInTheDocument();
     expect(await screen.findByText("Locked items")).toBeInTheDocument();
+    expect(await screen.findByText("Game servers")).toBeInTheDocument();
     expect(screen.getByLabelText("Starting slots")).toHaveValue(10);
   });
 

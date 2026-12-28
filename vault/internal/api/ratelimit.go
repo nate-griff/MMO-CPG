@@ -50,6 +50,8 @@ func newIPRateLimiter(r rate.Limit, b int, ipHeader string) *ipRateLimiter {
 	return rl
 }
 
+// getLimiter returns the bucket for one caller. middleware keys it on the
+// client's IP; ServerLinkHandler calls it directly with a key of its own.
 func (rl *ipRateLimiter) getLimiter(ip string) *rate.Limiter {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
