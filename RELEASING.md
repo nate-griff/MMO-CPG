@@ -65,6 +65,10 @@ Skip any one of these three and the admin surface simply stays unreachable outsi
 
 ## Upgrade notes
 
+### Upgrading past v0.1.2-rc.2: update the vault before the mod
+
+The new mod previews an import and claims a checkout session in the vault before it moves any item. A vault without those endpoints answers 404, so the new mod imports and gives nothing until the vault is updated. Older mods keep working against the new vault, but they do not take part in the claim lock, so two game windows on an old mod can still give the same items. On start the vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
+
 ### v0.1.2-rc.2: vault fails to start with a `CHECK constraint failed` error
 
 Migration `00005_shop_price_guards_and_economy_expansion.sql` (shipped in `v0.1.2-rc.2`) adds non-negativity constraints to `shop_listings` by rebuilding the table, and that rebuild aborts — rolling back cleanly, leaving the database at version 4 — if any existing row already violates them. If the vault won't start after upgrading and the log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a pre-existing `shop_listings` row has a negative price. A negative price could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when the admin shop-replace endpoint started rejecting negative prices — so it's a narrow window, but possible for a deployment that ran `v0.1.2-beta` or `v0.1.2-rc.1`.
