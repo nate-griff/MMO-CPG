@@ -92,6 +92,7 @@ func NewAdminRouter(deps Dependencies) http.Handler {
 	// caller-supplied JSON array of arbitrary length the same shape
 	// itemsimport.go's Import does.
 	r.Use(limitRequestBody(maxRequestBodyBytes))
+	r.Use(sameOriginWrites(deps.AdminAuth))
 	adminHandler := &AdminHandler{Queries: deps.Queries}
 	adminCatalogHandler := &AdminCatalogHandler{Queries: deps.Queries, DB: deps.DB}
 	adminShopHandler := &AdminShopHandler{Queries: deps.Queries, DB: deps.DB}

@@ -42,6 +42,20 @@ func TestBandCostSaturatesInsteadOfOverflowingNegative(t *testing.T) {
 	}
 }
 
+// A curve that lands on exactly 2^63 is the first value that no longer fits.
+func TestBandCostSaturatesAtTheFirstValueThatDoesNotFit(t *testing.T) {
+	cfg := testConfig()
+	cfg.BandBaseCost = 1
+	cfg.BandGrowthPercent = 100
+
+	if got := BandCost(cfg, 63); got != 1<<62 {
+		t.Errorf("BandCost(band=63) = %d, want %d", got, int64(1<<62))
+	}
+	if got := BandCost(cfg, 64); got != math.MaxInt64 {
+		t.Errorf("BandCost(band=64) = %d, want %d", got, int64(math.MaxInt64))
+	}
+}
+
 func TestNextBandCostDerivesBandFromCurrentSlots(t *testing.T) {
 	cfg := testConfig()
 

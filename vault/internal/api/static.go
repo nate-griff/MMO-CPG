@@ -12,7 +12,9 @@ func NewStaticHandler(webFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(webFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		if path != "/" {
+		// An absolute-form request target ("GET http://host HTTP/1.1") arrives
+		// with an empty path.
+		if path != "/" && path != "" {
 			if f, err := webFS.Open(path[1:]); err == nil {
 				f.Close()
 				fileServer.ServeHTTP(w, r)
