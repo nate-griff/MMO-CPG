@@ -11,6 +11,10 @@
   --shadow:
     rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
 
+  /* Inventory slots are recessed wells, not raised cards — see .item-card. */
+  --slot-bevel:
+    inset 0 2px 0 rgba(0, 0, 0, 0.05), inset 0 -1px 0 rgba(255, 255, 255, 0.8);
+
   --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
   --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
   --mono: ui-monospace, Consolas, monospace;
@@ -43,6 +47,8 @@
     --social-bg: rgba(47, 48, 58, 0.5);
     --shadow:
       rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
+    --slot-bevel:
+      inset 0 2px 0 rgba(0, 0, 0, 0.35), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
   }
 
   #social .button-icon {
@@ -108,4 +114,155 @@ code {
   line-height: 135%;
   padding: 4px 8px;
   background: var(--code-bg);
+}
+
+/* ── Badges ──────────────────────────────────────────────────────────────
+   Small machine-fact chips. Shared by the item grid and the checkout list so
+   a tier reads identically wherever a player meets it. */
+
+.badge {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-h);
+  white-space: nowrap;
+}
+
+/* Tier is the one thing that survives crossing games, so it gets the one
+   accent colour on the page. */
+.badge-tier {
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+}
+
+/* ── Item grid ───────────────────────────────────────────────────────────
+   The vault drawn as inventory slots. */
+
+.item-grid {
+  display: grid;
+  /* min() keeps a single column from overflowing viewports narrower than the
+     track floor. */
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+  /* Keeps slots off #root's border rule on narrow screens. */
+  padding: 0 12px;
+  list-style: none;
+  /* #root centres everything; item copy reads as left-aligned blocks. */
+  text-align: left;
+}
+
+.item-card {
+  display: grid;
+  /* The middle row absorbs slack so every foot — and so every stack count —
+     lines up across a row, the way a real inventory grid does. */
+  grid-template-rows: auto 1fr auto;
+  gap: 10px;
+  min-height: 148px;
+  box-sizing: border-box;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--code-bg);
+  box-shadow: var(--slot-bevel);
+}
+
+.item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.item-category {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.item-name {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 130%;
+  letter-spacing: 0;
+  color: var(--text-h);
+  overflow-wrap: anywhere;
+}
+
+.item-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.item-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* Filled dot: the vault is holding it. */
+.item-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Hollow dot: it is out in a game right now, so the slot is empty. */
+.item-card[data-state='CheckedOut'] .item-state::before {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text);
+}
+
+/* Bottom-right, mono, tabular — the corner a player already reads for a
+   stack size. */
+.item-qty {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-h);
+}
+
+/* ── Checkout list ───────────────────────────────────────────────────── */
+
+.checkout-list {
+  margin: 0 0 16px;
+  padding: 0 12px;
+  list-style: none;
+  text-align: left;
+}
+
+.checkout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.checkout-name {
+  font-weight: 500;
+  color: var(--text-h);
+  overflow-wrap: anywhere;
+}
+
+.checkout-row[data-ineligible] .checkout-name {
+  color: var(--text);
+  font-weight: 400;
+}
+
+.checkout-reason {
+  font-size: 14px;
+  color: var(--text);
 }

@@ -37,7 +37,7 @@ type purchaseResponse struct {
 }
 
 func (h *WalletHandler) Wallet(w http.ResponseWriter, r *http.Request) {
-	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	wallet, err := h.Queries.GetWalletByPlayerID(r.Context(), playerID)
 	if err != nil {
 		http.Error(w, "failed to load wallet", http.StatusInternalServerError)
@@ -48,7 +48,7 @@ func (h *WalletHandler) Wallet(w http.ResponseWriter, r *http.Request) {
 
 func (h *WalletHandler) VaultCapacity(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 
 	cap, err := h.Queries.GetVaultCapacityByPlayerID(ctx, playerID)
 	if err != nil {
@@ -71,7 +71,7 @@ func (h *WalletHandler) VaultCapacity(w http.ResponseWriter, r *http.Request) {
 
 func (h *WalletHandler) PurchaseSlots(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := h.Sessions.GetString(ctx, auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {

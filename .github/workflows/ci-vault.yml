@@ -1,0 +1,83 @@
+name: Vault CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "vault/**"
+      # The vault job builds and go:embeds the dashboard (see the `npm run
+      # build` + `cp` steps below), so a dashboard-only change can still
+      # break this job even though it doesn't touch vault/.
+      - "dashboard/**"
+      - ".github/workflows/ci-vault.yml"
+  push:
+    branches: [main]
+    paths:
+      - "vault/**"
+      - "dashboard/**"
+      - ".github/workflows/ci-vault.yml"
+  # Lets release.yml call this job as a reusable workflow so the release
+  # pipeline gates on the exact same vault test steps as ordinary PRs,
+  # without duplicating them. Path filters above only apply to the
+  # push/pull_request triggers, so this doesn't affect them.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  vault:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: vault/go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+        working-directory: dashboard
+      - run: npm run build
+        working-directory: dashboard
+      # Same split as the Dockerfile's vault-build stage: one Vite build
+      # produces both index.html (player) and admin.html (admin) into a
+      # single dashboard/dist/, sharing a common runtime chunk; each of
+      # vault/web/ and vault/webadmin/ (two separate go:embed trees) gets
+      # a full copy of dist/, then scripts/split-dashboard-dist.sh (also
+      # called from the Dockerfile, so the filter logic lives in one place)
+      # strips the *other* entry's HTML + entry-named JS chunk, so neither
+      # router's static handler can ever serve the other's SPA. See the
+      # Dockerfile's own comment for the entry-naming assumption this
+      # relies on.
+      - run: |
+          cp -r dashboard/dist/. vault/web/
+          sh scripts/split-dashboard-dist.sh web vault/web
+          cp -r dashboard/dist/. vault/webadmin/
+          sh scripts/split-dashboard-dist.sh webadmin vault/webadmin
+      # The HTML checks above only prove the entry points are separated --
+      # they say nothing about the JS. The split relies on Vite naming each
+      # entry's own chunk after its rollupOptions.input key, which a future
+      # Vite config change (e.g. a custom entryFileNames pattern) could
+      # silently break: `rm -f .../assets/admin-*.js` would match nothing
+      # while every check above still passed, shipping the admin bundle's
+      # /admin/* API calls inside the player-facing image. Grep the actual
+      # JS content for a string only the admin bundle's source contains
+      # (adminApi.ts's literal "/admin/economy-config" fetch path) to catch
+      # that at the content level, not just the filename level.
+      - run: |
+          test -f vault/web/index.html
+          test ! -e vault/web/admin.html
+          test -f vault/webadmin/index.html
+          grep -q 'MMO CPG Admin' vault/webadmin/index.html
+          ! grep -q 'MMO CPG Admin' vault/web/index.html
+          grep -rq 'admin/economy-config' vault/webadmin/assets/
+          ! grep -rq 'admin/economy-config' vault/web/assets/
+      - run: go build ./...
+        working-directory: vault
+      - run: go vet ./...
+        working-directory: vault
+      - run: go test ./...
+        working-directory: vault

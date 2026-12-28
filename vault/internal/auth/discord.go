@@ -114,6 +114,29 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		player, err = h.createPlayerWithEconomyDefaults(ctx, du.ID, du.Username, discordAvatarURL(du.ID, du.Avatar))
+		if err != nil {
+			// Two logins for the same Discord account can now genuinely race
+			// (issue #80's fix raised MaxOpenConns above 1), and the loser's
+			// INSERT can hit players.discord_id's UNIQUE constraint. This used
+			// to only re-check when err's SQLite error code matched a specific
+			// expected value (SQLITE_CONSTRAINT_UNIQUE) — dropped in favor of
+			// always re-checking on any error, matching sessions.go's
+			// identical fix: gating on a specific code proved fragile across
+			// platforms/schedulers (a CI run hit sessions.go's analogous race
+			// via a different code than the one originally observed locally).
+			// There's nothing to reject here even on a genuine conflict: the
+			// winner's Player+Wallet+VaultCapacity setup is one atomic
+			// transaction (createPlayerWithEconomyDefaults), so it's already
+			// complete and safe to adopt outright — re-reading it and
+			// continuing this login is strictly better for the player than
+			// failing a login that, from their perspective, didn't do
+			// anything wrong. If the re-check itself finds nothing (the
+			// failure genuinely wasn't this race), player/err are left as the
+			// original failure and the generic 500 below still fires.
+			if recovered, findErr := h.Queries.GetPlayerByDiscordID(ctx, du.ID); findErr == nil {
+				player, err = recovered, nil
+			}
+		}
 	case err == nil:
 		// Refresh username/avatar on every login so a stale Discord handle
 		// (e.g. after the player renamed) never lingers past a login. This

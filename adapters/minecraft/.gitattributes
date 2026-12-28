@@ -1,0 +1,10 @@
+# The Gradle wrapper script is a POSIX shell script. CRLF line endings make it
+# fail with "bad interpreter: /bin/sh^M" under Git Bash, WSL, macOS and Linux,
+# so it must stay LF in the working copy even where core.autocrlf=true.
+gradlew text eol=lf
+
+# The Windows launcher needs CRLF to run correctly under cmd.exe.
+gradlew.bat text eol=crlf
+
+# Never apply line-ending conversion to the wrapper jar.
+gradle/wrapper/gradle-wrapper.jar binary

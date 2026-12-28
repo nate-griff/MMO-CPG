@@ -17,7 +17,7 @@ type PlayersHandler struct {
 }
 
 func (h *PlayersHandler) Me(w http.ResponseWriter, r *http.Request) {
-	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	row, err := h.Queries.GetPlayerByID(r.Context(), playerID)
 	if err != nil {
 		http.Error(w, "player not found", http.StatusInternalServerError)
@@ -27,7 +27,7 @@ func (h *PlayersHandler) Me(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *PlayersHandler) MyItems(w http.ResponseWriter, r *http.Request) {
-	playerID := h.Sessions.GetString(r.Context(), auth.SessionKeyPlayerID)
+	playerID := auth.PlayerID(r, h.Sessions)
 	rows, err := h.Queries.ListItemsByOwner(r.Context(), playerID)
 	if err != nil {
 		http.Error(w, "failed to load items", http.StatusInternalServerError)

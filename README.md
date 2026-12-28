@@ -8,7 +8,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Planning complete, implementation not yet started.** See the [Roadmap](../../wiki/Roadmap) for the phased build-out — currently entering **Phase 0 (Foundation)**: repo scaffold, vault service skeleton, and the core schemas.
+**Phase 1 (Minecraft: vault round-trip) is built.** It comes with [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19), which is reviewed before it is merged. Pre-releases up to `v0.1.2-rc.2` are tagged. See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
 ## Learn more — start with the wiki
 
@@ -27,6 +27,12 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) (how to propose changes, PR proces
 
 Concrete proposals and bugs go in [Issues](../../issues). Open-ended conversation goes in [Discussions](../../discussions) — Announcements, General, Game Recommendations, Polls, Q&A, and Show and tell.
 
+## Disclaimer
+
+**NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+
+Vault coins are an in-project score with no monetary value. They cannot be bought, sold or cashed out.
+
 ## License
 
-[GPL-3.0](LICENSE) — any derivative adapter or fork stays open source.
+The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The Minecraft adapter is licensed under [LGPL-3.0](adapters/minecraft/LICENSE).

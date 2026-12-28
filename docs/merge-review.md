@@ -1,0 +1,33 @@
+# Merge review
+
+Every pull request gets a merge review before the maintainer decides whether to merge it. The reviewer is an agent with that one job, started fresh: it did not write any of the change.
+
+## What the reviewer does
+
+1. Reads the whole diff against the base branch, not the pull request description alone.
+2. Checks that CI passed on the exact commit under review.
+3. Looks hard for anything that can duplicate or destroy items, create coins, weaken login or admin access, break an existing database, or expose a secret or private detail.
+4. Checks the requirements below.
+5. Reports to the maintainer.
+
+The reviewer changes nothing: no commits, no approvals, no merge.
+
+## Requirements check
+
+- Tests cover the change.
+- Database changes are new, numbered migrations. A shipped migration is never edited.
+- A change to the API or to stored data works with the previous mod release, or says that it does not.
+- Docs match the change: `README.md`, `AGENTS.md`, `RELEASING.md`, the design docs in `docs/superpowers/`, and the wiki. The wiki is a separate repository, so list the exact sentences that need to change.
+- Related issues are linked, and have labels, a milestone and a place on the project board.
+- Anything that touches currency or server access is checked against [issue #120](https://github.com/nate-griff/MMO-CPG/issues/120) while that is open.
+
+## Report
+
+Keep it short, in this order:
+
+1. **What is changing**, in a few plain sentences.
+2. **Risks**, the most serious first. Say which were checked by running something and which only by reading.
+3. **Docs and requirements**: what is up to date and what is missing.
+4. **Recommendation**: go or no-go, with the reason.
+
+The maintainer makes the final decision.

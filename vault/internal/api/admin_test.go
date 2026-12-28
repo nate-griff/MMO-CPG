@@ -7,15 +7,28 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/alexedwards/scs/v2"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/nate-griff/MMO-CPG/vault/internal/auth"
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
 	"github.com/nate-griff/MMO-CPG/vault/internal/migrations"
 )
+
+// adminTestFS stands in for the real admin dashboard build (vault/webadmin,
+// gitignored build output), the same way router_test.go's testFS stands in
+// for vault/web -- distinguishable content ("MMO CPG Admin" vs "MMO CPG")
+// lets TestAdminStaticHandlerServesAdminBundleNotPlayerBundle and
+// TestPlayerStaticHandlerNeverServesAdminContent prove the two trees are
+// genuinely isolated, not just conventionally different.
+var adminTestFS = fstest.MapFS{
+	"index.html": &fstest.MapFile{Data: []byte(`<!doctype html><title>MMO CPG Admin</title>`)},
+}
 
 func newTestAdminRouter(t *testing.T, allowlist map[string]struct{}) (http.Handler, *scs.SessionManager, *db.Queries) {
 	t.Helper()
@@ -30,11 +43,20 @@ func newTestAdminRouter(t *testing.T, allowlist map[string]struct{}) (http.Handl
 	}
 	queries := db.New(sqlDB)
 	sessions := scs.New()
+	// NewDiscordOAuthConfig (not a bare &oauth2.Config{}) so the login route
+	// test below has a real AuthURL to assert against -- a zero-value
+	// oauth2.Config has an empty Endpoint, which would make Login redirect
+	// to a relative "/auth/discord/?..." path instead of Discord's real
+	// authorize URL, silently passing a test that should catch a
+	// misconfigured redirect.
+	adminAuthHandlers := auth.NewHandlers(auth.NewDiscordOAuthConfig("test-client-id", "test-client-secret", "http://admin.example.com"), sessions, queries, sqlDB)
 	router := NewAdminRouter(Dependencies{
-		Sessions:       sessions,
-		Queries:        queries,
-		DB:             sqlDB,
-		AdminAllowlist: allowlist,
+		Sessions:           sessions,
+		Queries:            queries,
+		DB:                 sqlDB,
+		AdminAllowlist:     allowlist,
+		AdminAuth:          adminAuthHandlers,
+		AdminStaticHandler: NewStaticHandler(adminTestFS),
 	})
 	return router, sessions, queries
 }
@@ -127,5 +149,79 @@ func TestAdminPutEconomyConfigRejectsInvalidValues(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAdminLoginRouteReachableWithoutSession guards the core requirement of
+// the admin surface's own OAuth flow: /auth/discord/login must be reachable
+// with zero session cookie (a browser visiting the admin hostname for the
+// first time has no cookie for that hostname at all) and must NOT be gated
+// behind RequireSession/RequireAdmin the way /admin/* routes are -- a
+// player has no session yet at this point in the OAuth dance. A successful
+// wiring redirects (302) to Discord's own authorize URL rather than 401ing.
+func TestAdminLoginRouteReachableWithoutSession(t *testing.T) {
+	router, _, _ := newTestAdminRouter(t, map[string]struct{}{})
+	req := httptest.NewRequest(http.MethodGet, "/auth/discord/login", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 redirect to discord, got %d: %s", rec.Code, rec.Body.String())
+	}
+	loc := rec.Header().Get("Location")
+	if !strings.Contains(loc, "discord.com") {
+		t.Fatalf("expected redirect Location to point at discord.com, got %q", loc)
+	}
+}
+
+// TestAdminLogoutRouteReachableWithoutSession mirrors the player router's
+// /auth/logout wiring (unauthenticated, since logging out an already-empty
+// session is a no-op, not an error).
+func TestAdminLogoutRouteReachableWithoutSession(t *testing.T) {
+	router, _, _ := newTestAdminRouter(t, map[string]struct{}{})
+	req := httptest.NewRequest(http.MethodPost, "/auth/logout", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAdminStaticFallbackServesAdminBundleNotPlayerBundle guards the second
+// go:embed tree wired into NewAdminRouter via deps.AdminStaticHandler: an
+// unmatched path (here "/", the SPA's own entry point) must fall back to
+// the admin bundle specifically, not deps.StaticHandler's player bundle --
+// the two Dependencies fields are deliberately distinct http.Handlers so a
+// caller can't accidentally wire the same embedded filesystem into both
+// routers.
+func TestAdminStaticFallbackServesAdminBundleNotPlayerBundle(t *testing.T) {
+	router, _, _ := newTestAdminRouter(t, map[string]struct{}{})
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "MMO CPG Admin") {
+		t.Fatalf("expected the admin bundle's content, got %q", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "<title>MMO CPG</title>") {
+		t.Fatalf("player bundle content leaked into the admin static fallback: %q", rec.Body.String())
+	}
+}
+
+// TestPlayerStaticHandlerNeverServesAdminContent is the mirror image of the
+// test above, exercised through NewRouter (see router_test.go's
+// newTestRouter): the player-facing router's static fallback must never
+// serve anything from the admin bundle, even for a path shaped like the
+// admin SPA's own entry point.
+func TestPlayerStaticHandlerNeverServesAdminContent(t *testing.T) {
+	router, _, _, _ := newTestRouter(t)
+	for _, path := range []string{"/", "/admin", "/admin.html", "/admin/", "/some/spa/route"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if strings.Contains(rec.Body.String(), "MMO CPG Admin") {
+			t.Fatalf("admin bundle content leaked into player static handler at %q: %q", path, rec.Body.String())
+		}
 	}
 }

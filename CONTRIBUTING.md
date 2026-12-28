@@ -13,6 +13,7 @@ Read the [wiki](../../wiki) first, especially **Vision**, **Architecture**, and 
 - **Design/decision input** — open a "Design decision" issue for anything in Decisions marked as open, or for a new open question you've found.
 - **Docs** — the wiki is the canonical reference; propose edits by opening an issue describing the change (wiki pages themselves aren't PR-reviewed, so significant changes should be discussed first).
 - **Bug reports** once code exists — use the "Bug report" template.
+- **Cutting a release** — see [RELEASING.md](RELEASING.md) for the version-tagging convention and what tagging a release publishes.
 
 ## Proposing a change
 
@@ -31,7 +32,7 @@ Read the [wiki](../../wiki) first, especially **Vision**, **Architecture**, and 
 
 ## Coding standards
 
-No implementation exists yet (see Roadmap Phase 0), so there's no style guide to point to yet. Once the vault service and first adapter land, this section will be updated with the actual conventions (formatting, test requirements, commit style) — until then, match the style of whatever code is already in the area you're touching.
+No formal style guide exists. The vault service (Go), web dashboard (React), and Minecraft adapter (Java/Fabric) have all landed with their own test suites (`go test ./...`, `npm test`, `./gradlew test`) — match the conventions already established in whatever area you're touching rather than inventing new ones.
 
 ## Communication
 
@@ -41,3 +42,7 @@ No implementation exists yet (see Roadmap Phase 0), so there's no style guide to
 ## Code of Conduct
 
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md). Participation implies agreement to it.
+
+## License of contributions
+
+By contributing, you agree that your contribution is licensed under the same license as the part of the project it changes (see the License section of the README).
