@@ -3,6 +3,7 @@ package dev.nategriff.mmocpg.gui;
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.MmoCpgMod;
 import dev.nategriff.mmocpg.PendingRequests;
+import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -915,6 +916,11 @@ public class ImportTab implements VaultTab {
      * split uses.
      */
     void importSelected(VaultApiClient client, ConfirmingRemover remover, Consumer<ImportRunResult> onComplete) {
+        if (ServerGateway.active()) {
+            statusMessage = ServerGateway.USE_SERVER;
+            onComplete.accept(new ImportRunResult(0, 0, ServerGateway.USE_SERVER));
+            return;
+        }
         List<InventoryScanner.ScannedStack> selected = selectedStacks();
         if (selected.isEmpty()) {
             statusMessage = scanned.isEmpty()

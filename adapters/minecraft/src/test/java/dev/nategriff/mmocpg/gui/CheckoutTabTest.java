@@ -4,6 +4,7 @@ import com.mojang.serialization.Lifecycle;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.PendingReconcileTracker;
+import dev.nategriff.mmocpg.ServerMode;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.StringSplitter;
@@ -2579,5 +2580,19 @@ class CheckoutTabTest {
             "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
         assertEquals(CheckoutTab.controlLineBottom(), CheckoutTab.controlLineTop() + TierHelp.HEIGHT,
             "and shares the control line's height, so it cannot overhang the first row");
+    }
+
+    @Test
+    void onAServerThatDoesTheVaultWorkNothingIsClaimedOrGiven() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        try (ServerMode server = ServerMode.enter()) {
+            tab.dispatchClaim(items, enchantments, false, client,
+                (dispatches, onConfirmedDeltas) -> { throw new AssertionError("a command was sent"); },
+                claimButtonForTests());
+            drainClose();
+        }
+        assertTrue(reconcileRequests.isEmpty());
+        assertNull(InventoryBusy.running());
     }
 }
