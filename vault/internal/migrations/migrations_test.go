@@ -39,6 +39,10 @@ var rc1FixtureMigrations embed.FS
 //go:embed testdata/v0.1.2-rc.2/*.sql
 var rc2FixtureMigrations embed.FS
 
+// latestVersion is the newest migration's number: what Run() must leave any
+// database at.
+const latestVersion = 7
+
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
@@ -630,7 +634,7 @@ func TestMigrationsRepriceOriginalSeedItemsOnFreshInstall(t *testing.T) {
 		t.Fatalf("Run() on fresh db failed: %v", err)
 	}
 
-	assertDBVersion(t, db, "fresh install", 6)
+	assertDBVersion(t, db, "fresh install", latestVersion)
 	assertSeedItemsAt(t, db, "fresh install", originalSeedItem.tuned)
 	// Row counts (211 mappings, 161 listings) and the 00005 CHECK constraints.
 	assertPhase1EconomyFinalState(t, db, "fresh install")
@@ -694,7 +698,7 @@ func TestMigrationsUpgradeRepricesOriginalSeedItems(t *testing.T) {
 				t.Fatalf("Run() on db upgraded %s failed: %v", tc.name, err)
 			}
 
-			assertDBVersion(t, upgraded, tc.name, 6)
+			assertDBVersion(t, upgraded, tc.name, latestVersion)
 			assertSeedItemsAt(t, upgraded, tc.name, originalSeedItem.tuned)
 			assertPhase1EconomyFinalState(t, upgraded, tc.name)
 
@@ -761,7 +765,7 @@ func TestMigrationsRepriceLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 	if err := Run(db); err != nil {
 		t.Fatalf("Run() on customized rc.2 db failed: %v", err)
 	}
-	assertDBVersion(t, db, "customized rc.2 upgrade", 6)
+	assertDBVersion(t, db, "customized rc.2 upgrade", latestVersion)
 
 	assertSeedItemsAt(t, db, "customized rc.2 upgrade", func(it originalSeedItem) seedItemState {
 		want := it.tuned()
@@ -797,8 +801,8 @@ func TestMigrationsRepriceDownRestoresShippedValues(t *testing.T) {
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		t.Fatalf("SetDialect() failed: %v", err)
 	}
-	if err := goose.Down(db, "sql"); err != nil {
-		t.Fatalf("goose.Down() (rolling back 00006) failed: %v", err)
+	if err := goose.DownTo(db, "sql", 5); err != nil {
+		t.Fatalf("goose.DownTo(5) (rolling back 00006) failed: %v", err)
 	}
 	assertDBVersion(t, db, "after Down", 5)
 	assertSeedItemsAt(t, db, "after Down", originalSeedItem.shipped)
@@ -810,7 +814,7 @@ func TestMigrationsRepriceDownRestoresShippedValues(t *testing.T) {
 	if err := Run(db); err != nil {
 		t.Fatalf("Run() after Down failed: %v", err)
 	}
-	assertDBVersion(t, db, "after re-Up", 6)
+	assertDBVersion(t, db, "after re-Up", latestVersion)
 	assertSeedItemsAt(t, db, "after re-Up", originalSeedItem.tuned)
 }
 
@@ -824,9 +828,9 @@ func TestMigrationsRepriceDownLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 		t.Fatalf("Run() failed: %v", err)
 	}
 	// Preconditions, so a missing 00006 can't pass this test vacuously: with
-	// no 00006, goose.Down below would roll back 00005 instead, and the
+	// no 00006, goose.DownTo(5) below would roll back nothing, and the
 	// customized rows would look "left alone" for the wrong reason.
-	assertDBVersion(t, db, "before customized Down", 6)
+	assertDBVersion(t, db, "before customized Down", latestVersion)
 	assertSeedItemsAt(t, db, "before customized Down", originalSeedItem.tuned)
 
 	mustExec := func(query string) {
@@ -849,10 +853,10 @@ func TestMigrationsRepriceDownLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 	if err := goose.SetDialect("sqlite3"); err != nil {
 		t.Fatalf("SetDialect() failed: %v", err)
 	}
-	if err := goose.Down(db, "sql"); err != nil {
-		t.Fatalf("goose.Down() (rolling back 00006) failed: %v", err)
+	if err := goose.DownTo(db, "sql", 5); err != nil {
+		t.Fatalf("goose.DownTo(5) (rolling back 00006) failed: %v", err)
 	}
-	// Exactly 00006 was rolled back: version 5, and 00005's 150 expansion
+	// Nothing below 00006 was rolled back: version 5, and 00005's 150 expansion
 	// rows (161 listings in total) are still there.
 	assertDBVersion(t, db, "customized Down", 5)
 	var listingCount int
@@ -860,7 +864,7 @@ func TestMigrationsRepriceDownLeavesAdminCustomizedSeedRowsAlone(t *testing.T) {
 		t.Fatalf("counting minecraft shop_listings: %v", err)
 	}
 	if listingCount != 161 {
-		t.Errorf("shop_listings count after rolling back only 00006 = %d, want 161", listingCount)
+		t.Errorf("shop_listings count after rolling back to 00005 = %d, want 161", listingCount)
 	}
 
 	assertSeedItemsAt(t, db, "customized Down", func(it originalSeedItem) seedItemState {
@@ -941,5 +945,45 @@ func TestOriginalSeedItemsMatchTunedEconomyCSV(t *testing.T) {
 			t.Errorf("%s: database sell/buy/tier = %d/%d/%d, want %d/%d/%d (CSV sell/buy, tier = clamp(floor(2*ln(sell)), 1, 10))",
 				it.subcategory, got.sell, got.buy, got.tier, want.sell, want.buy, want.tier)
 		}
+	}
+}
+
+// TestMigrationSevenAddsNullableClaimID: a session that already exists when
+// 00007 runs must survive it unclaimed, so adapters that predate claims keep
+// working on it, and Down must remove the column again.
+func TestMigrationSevenAddsNullableClaimID(t *testing.T) {
+	db := openTestDB(t)
+	goose.SetBaseFS(embedMigrations)
+	if err := goose.SetDialect("sqlite3"); err != nil {
+		t.Fatalf("SetDialect() failed: %v", err)
+	}
+	if err := goose.UpTo(db, "sql", 6); err != nil {
+		t.Fatalf("UpTo(6) failed: %v", err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO players (id, discord_id, username) VALUES ('player-1', 'd-1', 'tester')`,
+		`INSERT INTO checkout_sessions (id, player_id, game_id) VALUES ('session-1', 'player-1', 'minecraft')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("seeding (%s): %v", stmt, err)
+		}
+	}
+
+	if err := Run(db); err != nil {
+		t.Fatalf("Run() failed: %v", err)
+	}
+	var claimID sql.NullString
+	if err := db.QueryRow(`SELECT claim_id FROM checkout_sessions WHERE id = 'session-1' AND status = 'Active'`).Scan(&claimID); err != nil {
+		t.Fatalf("reading claim_id: %v", err)
+	}
+	if claimID.Valid {
+		t.Errorf("claim_id of a pre-existing session = %q, want NULL", claimID.String)
+	}
+
+	if err := goose.DownTo(db, "sql", 6); err != nil {
+		t.Fatalf("DownTo(6) failed: %v", err)
+	}
+	if _, err := db.Exec(`SELECT claim_id FROM checkout_sessions`); err == nil {
+		t.Error("claim_id still exists after rolling 00007 back")
 	}
 }

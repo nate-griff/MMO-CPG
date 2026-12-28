@@ -38,14 +38,15 @@ type CanonicalItem struct {
 }
 
 type CheckoutSession struct {
-	ID              string       `json:"id"`
-	PlayerID        string       `json:"player_id"`
-	GameID          string       `json:"game_id"`
-	ItemIdsJson     string       `json:"item_ids_json"`
-	StartedAt       time.Time    `json:"started_at"`
-	LastHeartbeatAt sql.NullTime `json:"last_heartbeat_at"`
-	EndedAt         sql.NullTime `json:"ended_at"`
-	Status          string       `json:"status"`
+	ID              string         `json:"id"`
+	PlayerID        string         `json:"player_id"`
+	GameID          string         `json:"game_id"`
+	ItemIdsJson     string         `json:"item_ids_json"`
+	StartedAt       time.Time      `json:"started_at"`
+	LastHeartbeatAt sql.NullTime   `json:"last_heartbeat_at"`
+	EndedAt         sql.NullTime   `json:"ended_at"`
+	Status          string         `json:"status"`
+	ClaimID         sql.NullString `json:"claim_id"`
 }
 
 type DeviceLink struct {

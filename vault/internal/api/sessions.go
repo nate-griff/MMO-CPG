@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
@@ -577,8 +578,8 @@ var errSessionNotActiveOrNotOwned = errors.New("not an active session owned by t
 // requireOwnedActiveSession resolves the {id} URL param to a session the
 // authenticated caller owns and that is still Active. q lets the caller run
 // this inside its own transaction, so the status check and the writes it
-// gates can't be split by a concurrent abandon sweep. Heartbeat is its only
-// caller: it only ever needs to tell "Active" apart from "anything else".
+// gates can't be split by a concurrent abandon sweep. Heartbeat and Claim use
+// it: they only ever need to tell "Active" apart from "anything else".
 //
 // The GetCheckoutSessionByID error is returned unwrapped so a caller can
 // still distinguish sql.ErrNoRows (genuinely no such session -- 404) from
@@ -602,8 +603,8 @@ func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queri
 	return session, nil
 }
 
-// decodeLiveItemStates reads the {"items": [...]} body shared by both
-// endpoints.
+// decodeLiveItemStates reads Heartbeat's {"items": [...]} body. Reconcile
+// decodes its own, because it also takes a claimId.
 func decodeLiveItemStates(r *http.Request) ([]liveItemState, error) {
 	var req struct {
 		Items []liveItemState `json:"items"`
@@ -682,6 +683,69 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// maxClaimIDLength is counted in characters, not bytes. Adapters are expected
+// to send something like a random UUID (36).
+const maxClaimIDLength = 64
+
+// sessionClaimedMessage is the plain-text 409 body for both Claim and
+// Reconcile when a different client holds the session.
+const sessionClaimedMessage = "session was claimed by another game client"
+
+// Claim makes the calling game client the only one allowed to hand out and
+// reconcile this session's items. An adapter must claim before it gives the
+// player the first item. The claimId is the client's own random value: two
+// windows on one account share a player identity, so ownership alone cannot
+// tell them apart.
+//
+// The compare-and-swap in ClaimCheckoutSession is the decision; the read after
+// a miss only works out which error to report.
+func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var req struct {
+		ClaimID string `json:"claimId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ClaimID == "" || utf8.RuneCountInString(req.ClaimID) > maxClaimIDLength {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	_, err = txQueries.ClaimCheckoutSession(ctx, db.ClaimCheckoutSessionParams{
+		ClaimID:  sql.NullString{String: req.ClaimID, Valid: true},
+		ID:       chi.URLParam(r, "id"),
+		PlayerID: auth.PlayerID(r, h.Sessions),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		_, err := h.requireOwnedActiveSession(r, txQueries)
+		switch {
+		case err == nil:
+			// Ours and Active, so the claim_id is what didn't match.
+			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+		case errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned):
+			http.Error(w, "session not found or not active", http.StatusNotFound)
+		default:
+			http.Error(w, "failed to load session", http.StatusInternalServerError)
+		}
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to claim session", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to commit claim", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // Reconcile closes a session on clean logout: it applies the final reported
 // state, returns those items to the vault as Stored (or Consumed when the game
 // used them up), and marks the session Reconciled.
@@ -720,13 +784,23 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // Abandoned session, by contrast, is genuinely irrecoverable (Task 10's sweep
 // already returned its items), so it gets its own distinct 409 rather than
 // either the 200 or the ambiguous 404.
+//
+// A session claimed through Claim can only be reconciled by the client that
+// claimed it (matching claimId): anyone else's "return everything" would put
+// items back in the vault while the claiming client is still handing them out.
+// A session nobody claimed ignores claimId entirely, so adapters that predate
+// claims keep working.
 func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	states, err := decodeLiveItemStates(r)
-	if err != nil {
+	var req struct {
+		Items   []liveItemState `json:"items"`
+		ClaimID string          `json:"claimId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	states := req.Items
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -773,6 +847,10 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		// needs a default; folding it into the same 404 as "no such session"
 		// is the conservative choice if that ever stops being true.
 		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if session.ClaimID.Valid && session.ClaimID.String != req.ClaimID {
+		http.Error(w, sessionClaimedMessage, http.StatusConflict)
 		return
 	}
 	if err := validateSessionItemStates(session, states); err != nil {

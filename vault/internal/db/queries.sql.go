@@ -11,6 +11,45 @@ import (
 	"time"
 )
 
+const claimCheckoutSession = `-- name: ClaimCheckoutSession :one
+UPDATE checkout_sessions
+SET claim_id = ?1, last_heartbeat_at = CURRENT_TIMESTAMP
+WHERE id = ?2 AND player_id = ?3 AND status = 'Active'
+  AND (claim_id IS NULL OR claim_id = ?1)
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type ClaimCheckoutSessionParams struct {
+	ClaimID  sql.NullString `json:"claim_id"`
+	ID       string         `json:"id"`
+	PlayerID string         `json:"player_id"`
+}
+
+// ClaimCheckoutSession makes one game client the exclusive holder of an
+// Active session, and starts its heartbeat clock in the same write. It is a
+// compare-and-swap on claim_id: sql.ErrNoRows means the session is missing,
+// not this player's, not Active, or already claimed with a different id.
+// Repeating a claim with the same id matches again, so a client whose first
+// response was lost can safely retry. Stamping last_heartbeat_at here matters:
+// it moves the session onto the abandon sweep's Locked branch, so a client
+// that dies right after claiming cannot have its items returned to Stored.
+func (q *Queries) ClaimCheckoutSession(ctx context.Context, arg ClaimCheckoutSessionParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, claimCheckoutSession, arg.ClaimID, arg.ID, arg.PlayerID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
 const claimDeviceLink = `-- name: ClaimDeviceLink :one
 UPDATE device_links SET status = 'Claimed'
 WHERE code = ?1 AND status = 'Confirmed'
@@ -147,7 +186,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 }
 
 const createCheckoutSession = `-- name: CreateCheckoutSession :one
-INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 type CreateCheckoutSessionParams struct {
@@ -174,6 +213,7 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -470,7 +510,7 @@ func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (in
 }
 
 const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
 `
 
 type GetActiveCheckoutSessionByPlayerAndGameParams struct {
@@ -490,6 +530,7 @@ func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, a
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -541,7 +582,7 @@ func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (Canonica
 }
 
 const getCheckoutSessionByID = `-- name: GetCheckoutSessionByID :one
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE id = ?
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE id = ?
 `
 
 func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (CheckoutSession, error) {
@@ -556,6 +597,7 @@ func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (Checko
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -1096,7 +1138,7 @@ func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopLi
 }
 
 const listStaleActiveSessions = `-- name: ListStaleActiveSessions :many
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions
 WHERE status = 'Active' AND ended_at IS NULL
   AND (
     (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?1)
@@ -1154,6 +1196,7 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActi
 			&i.LastHeartbeatAt,
 			&i.EndedAt,
 			&i.Status,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -1273,7 +1316,7 @@ WHERE id = ?1
     (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?2)
     OR (last_heartbeat_at IS NULL AND started_at < ?3)
   )
-RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 type MarkCheckoutSessionAbandonedParams struct {
@@ -1316,6 +1359,7 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -1506,7 +1550,7 @@ func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string)
 const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :one
 UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
 WHERE id = ?1 AND status = 'Active'
-RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 // UpdateCheckoutSessionReconciled closes out a session at the end of
@@ -1530,6 +1574,7 @@ func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }

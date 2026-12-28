@@ -218,6 +218,21 @@ RETURNING *;
 -- name: UpdateCheckoutSessionHeartbeat :exec
 UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
 
+-- ClaimCheckoutSession makes one game client the exclusive holder of an
+-- Active session, and starts its heartbeat clock in the same write. It is a
+-- compare-and-swap on claim_id: sql.ErrNoRows means the session is missing,
+-- not this player's, not Active, or already claimed with a different id.
+-- Repeating a claim with the same id matches again, so a client whose first
+-- response was lost can safely retry. Stamping last_heartbeat_at here matters:
+-- it moves the session onto the abandon sweep's Locked branch, so a client
+-- that dies right after claiming cannot have its items returned to Stored.
+-- name: ClaimCheckoutSession :one
+UPDATE checkout_sessions
+SET claim_id = sqlc.arg(claim_id), last_heartbeat_at = CURRENT_TIMESTAMP
+WHERE id = sqlc.arg(id) AND player_id = sqlc.arg(player_id) AND status = 'Active'
+  AND (claim_id IS NULL OR claim_id = sqlc.arg(claim_id))
+RETURNING *;
+
 -- UpdateCheckoutSessionReconciled closes out a session at the end of
 -- Reconcile. Same compare-and-swap pattern as UpdateCanonicalItemCheckedOut /
 -- UpdateCanonicalItemReconciled above: WHERE status = 'Active' + RETURNING +
