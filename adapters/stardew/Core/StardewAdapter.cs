@@ -16,6 +16,7 @@ public sealed partial class StardewAdapter
     private readonly IVaultClient vault;
     private readonly VaultSettings settings;
     private readonly DeliveryStore deliveries;
+    private readonly HandRunChecker? checker;
     private readonly IReadOnlyCollection<string> refuseBesideMods;
     private readonly Func<DateTimeOffset>? now;
     private readonly ConcurrentQueue<string> messages = new();
@@ -41,10 +42,13 @@ public sealed partial class StardewAdapter
         VaultSettings settings,
         DeliveryStore deliveries,
         IReadOnlyCollection<string>? refuseBesideMods = null,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null,
+        HandRunChecker? checker = null)
     {
-        this.game = game;
-        this.vault = vault;
+        // The checker sees each call pass through, and changes none.
+        this.checker = checker;
+        this.game = checker?.Watch(game) ?? game;
+        this.vault = checker?.Watch(vault) ?? vault;
         this.settings = settings;
         this.deliveries = deliveries;
         this.now = now;
@@ -82,7 +86,10 @@ public sealed partial class StardewAdapter
         }
         else
         {
-            this.farm = this.LoadFarm(farmId, data);
+            var loaded = this.LoadFarm(farmId, data);
+            // Before anything can be sent, so that the checker knows what the save holds.
+            this.checker?.Loaded(farmId, data);
+            this.farm = loaded;
             return;
         }
         this.game.Tell(this.inactiveReason);
@@ -99,20 +106,31 @@ public sealed partial class StardewAdapter
         current.Box.BeginSave();
         current.Delivery.OnSaving();
         this.Write(current);
+        this.checker?.Saving();
     }
 
     /// <summary>The save is on disk. Follow with <see cref="SyncAsync"/>.</summary>
     public void OnSaved()
     {
         this.saving = false;
-        this.farm?.Box.CompleteSave();
-        this.farm?.Delivery.CompleteSave();
+        if (this.farm is not { } current)
+        {
+            return;
+        }
+        // Before anything can be sent, for the same reason.
+        this.checker?.Saved();
+        current.Box.CompleteSave();
+        current.Delivery.CompleteSave();
     }
 
     /// <summary>Returns a task that sends back what no save holds.</summary>
     public Task OnReturnedToTitle()
     {
         var left = this.farm;
+        if (left is not null)
+        {
+            this.checker?.ReturnedToTitle();
+        }
         this.farm = null;
         this.inactiveReason = "Load a farm first.";
         return left is null ? Task.CompletedTask : Task.Run(() => left.Delivery.CloseAsync());

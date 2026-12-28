@@ -32,7 +32,18 @@ public sealed class ModEntry : Mod
         // Outside the saves and the Mods folder, so that an older save or a mod
         // update cannot take the records with it.
         var deliveries = new DeliveryStore(Path.Combine(Constants.DataPath, "MmoCpg", "deliveries.json"));
-        this.adapter = new StardewAdapter(this.game, this.client, settings, deliveries, this.config.RefuseBesideMods);
+        var checker = this.config.Checker
+            ? new HandRunChecker(
+                Path.Combine(Constants.DataPath, "MmoCpg", "checks"),
+                $"Stardew Valley {Game1.version}, SMAPI {Constants.ApiVersion}, mod {this.ModManifest.Version}",
+                line => this.Monitor.Log(line, LogLevel.Info))
+            : null;
+        if (checker is not null)
+        {
+            this.Monitor.Log($"Watching play. The check report is at {checker.ReportPath}", LogLevel.Info);
+        }
+        this.adapter = new StardewAdapter(
+            this.game, this.client, settings, deliveries, this.config.RefuseBesideMods, checker: checker);
         this.menus = new Menus(this.adapter, this.Run);
         this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
 

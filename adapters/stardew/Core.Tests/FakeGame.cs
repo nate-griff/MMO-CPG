@@ -33,6 +33,16 @@ internal sealed class FakeGame : IGameWorld, IDisposable
 
     public void Dispose() => Directory.Delete(this.folder, recursive: true);
 
+    /// <summary>Set to watch this game with the in-game checker.</summary>
+    public bool Checked { get; set; }
+
+    /// <summary>The checker's report, when one has been written.</summary>
+    public string Report => File.ReadAllText(Path.Combine(this.folder, "check-report.md"));
+
+    /// <summary>Makes the game say it removed or gave items when it did not.</summary>
+    public bool RemovalLies { get; set; }
+    public bool GiveLies { get; set; }
+
     /// <summary>What a save file holds.</summary>
     public sealed record SaveFile(IReadOnlyList<SellCandidate> Inventory, AdapterSaveData? Data);
 
@@ -77,7 +87,9 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.Inventory = file.Inventory.ToList();
         this.Data = file.Data;
         var deliveries = new DeliveryStore(this.DeliveriesPath);
-        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now);
+        // A new checker each load, as after a restart of the game.
+        var checker = this.Checked ? new HandRunChecker(this.folder, "fake game", now: () => this.vault.Now) : null;
+        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now, checker);
         this.Adapter.OnSaveLoaded(farmId, this.Data, this.Mods);
         await this.Adapter.SyncAsync();
         this.Adapter.Tick();
@@ -143,12 +155,19 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         {
             return false;
         }
-        this.Inventory.RemoveAt(this.HeldSlot);
+        if (!this.RemovalLies)
+        {
+            this.Inventory.RemoveAt(this.HeldSlot);
+        }
         return true;
     }
 
     public int Give(string nativeItemId, int quantity)
     {
+        if (this.GiveLies)
+        {
+            return quantity;
+        }
         var given = 0;
         while (given < quantity && this.Inventory.Count < Slots)
         {

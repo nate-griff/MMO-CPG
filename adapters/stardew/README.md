@@ -16,6 +16,20 @@ Buy from the menu or the vault's dashboard, then order the delivery from the men
 
 `config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
 
+## Checking it in the game
+
+While `Checker` is true in `config.json` (the default for now), the mod watches as you play and marks each check PASS, FAIL or NOT YET in `MmoCpg/checks/check-report.md` under the game's data folder (`~/.config/StardewValley` on Linux). The SMAPI log names the path. It only watches. Each row says how to try it, and all of them together are:
+
+1. Link to the vault.
+2. Box a stack, quit to title, load the farm.
+3. Box a stack and sleep.
+4. Buy something, order a delivery, quit to title, load the farm.
+5. Order again, sleep, open the parcel.
+
+Judge by eye: that the menus and link code are readable, that a boxed stack taken back before sleeping returns once and leaves the box, that opening with a full inventory leaves the rest in the parcel, that a co-op farm is refused, and that your other mods cause no errors in the SMAPI console.
+
+A FAIL stays until you delete the `checks` folder.
+
 ## The fake game
 
 `Core.Tests/FakeGame.cs` stands in for Stardew Valley. It keeps a save the way the [save checks](SPIKE.md) found the game does, and can also crash during a save or save mid-day. It runs the adapter's code only, never the game's, so it cannot show how menus, inventory calls or other mods behave.

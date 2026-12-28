@@ -15,13 +15,28 @@ public class NoCopyTests
     private static readonly string[] Farms = { "Farm_1", "Other_2" };
 
     [Fact]
+    public async Task HonestRandomPlayNeverFailsACheck()
+    {
+        var passes = 0;
+        for (var seed = 0; seed < 100; seed++)
+        {
+            // Without mid-day saves: the checker cannot see those, and says so
+            // by failing when a quit does not give back what was last saved.
+            var run = await Play(seed, midDaySaves: false, checkedPlay: true);
+            Assert.DoesNotContain("| FAIL |", run.Report);
+            passes += run.Report.Split("| PASS |").Length - 1;
+        }
+        Assert.True(passes > 200, $"only {passes} checks passed in all");
+    }
+
+    [Fact]
     public async Task RandomPlayNeverCopiesAnything()
     {
         var delivered = 0;
         var sold = 0L;
         for (var seed = 0; seed < 300; seed++)
         {
-            var run = await Play(seed);
+            var run = await Play(seed, midDaySaves: true, checkedPlay: false);
             delivered += run.Opened;
             sold += run.Sold;
         }
@@ -30,11 +45,11 @@ public class NoCopyTests
         Assert.True(sold > 100, $"only {sold} units were ever sold");
     }
 
-    private static async Task<(int Opened, long Sold)> Play(int seed)
+    private static async Task<(int Opened, long Sold, string Report)> Play(int seed, bool midDaySaves, bool checkedPlay)
     {
         var random = new Random(seed);
         var vault = new StatefulVault { Coins = 0 };
-        using var game = new FakeGame(vault);
+        using var game = new FakeGame(vault) { Checked = checkedPlay };
         var log = new List<string>();
         var created = 20L;
         var opened = 0;
@@ -92,7 +107,7 @@ public class NoCopyTests
                         log.Add($"crash while saving, written: {written}");
                         game.CrashWhileSaving(written);
                         break;
-                    case 9:
+                    case 9 when midDaySaves:
                         log.Add("save mid-day");
                         game.SaveMidDay();
                         break;
@@ -144,7 +159,7 @@ public class NoCopyTests
                 Assert.True(total <= created, $"seed {seed}: {total} parsnips {where}, but only {created} exist. Steps:\n{string.Join('\n', log)}");
             }
         }
-        return (opened, vault.Sold.GetValueOrDefault(Parsnip));
+        return (opened, vault.Sold.GetValueOrDefault(Parsnip), checkedPlay ? game.Report : "");
     }
 
     /// <summary>Parsnips a game state could still turn into something.</summary>
