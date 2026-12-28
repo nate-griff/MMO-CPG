@@ -29,3 +29,45 @@ jobs:
           cache: gradle
       - run: ./gradlew build
         working-directory: adapters/minecraft
+      - name: Check that both halves are in the jars
+        working-directory: adapters/minecraft
+        run: |
+          for jar in build/libs/mmo-cpg-minecraft-*.jar; do
+            for half in MmoCpgMod server/MmoCpgServer; do
+              unzip -Z1 "$jar" | grep "^dev/nategriff/mmocpg/$half\." || {
+                echo "::error::$jar has no $half"; exit 1; }
+            done
+          done
+      # A class that only exists in the game client crashes a dedicated server when it
+      # is loaded there. The unit tests run with the client present, so they miss it.
+      - name: Boot the built jar on a dedicated server
+        working-directory: adapters/minecraft
+        timeout-minutes: 10
+        run: |
+          log="$RUNNER_TEMP/server.log"
+          # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server.
+          mkdir -p run/productionServer
+          echo "eula=true" > run/productionServer/eula.txt
+
+          ./gradlew runProductionServer > "$log" 2>&1 &
+          gradle=$!
+          for _ in $(seq 300); do
+            grep -qF 'Done (' "$log" && break
+            kill -0 "$gradle" 2>/dev/null || break
+            sleep 1
+          done
+          # SIGTERM is a normal stop for the server, but Gradle reports it as a failed
+          # task, so the log decides below and not the exit code.
+          pkill -TERM -f -- '-Dfabric.addMods=' || true
+          wait "$gradle" || true
+          cat "$log"
+
+          failed=0
+          for wanted in 'Done (' 'MMO CPG vault mod loaded on a dedicated server'; do
+            grep -qF "$wanted" "$log" || { echo "::error::The server log has no \"$wanted\""; failed=1; }
+          done
+          if grep -E 'Cannot load class|NoClassDefFoundError' "$log"; then
+            echo "::error::The mod loaded a class that a dedicated server does not have"
+            failed=1
+          fi
+          exit $failed

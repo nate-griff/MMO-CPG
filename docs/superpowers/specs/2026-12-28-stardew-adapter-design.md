@@ -40,7 +40,7 @@ Game, SMAPI and MonoGame files are never committed, cached or published.
 
 ## The one hard difference: the game saves overnight
 
-Stardew writes its save only when the player sleeps. Quitting earlier throws the day away. So anything removed or given during a day is not real yet, and telling the vault at once would copy items (sell, quit, keep the crop and the coins).
+Stardew writes its save when the player sleeps, and once when a farm is created, before the first day starts ([save checks](../../../adapters/stardew/SPIKE.md)). Quitting before sleeping throws the day away. So anything removed or given during a day is not real yet, and telling the vault at once would copy items (sell, quit, keep the crop and the coins).
 
 The design settles everything at the save.
 
