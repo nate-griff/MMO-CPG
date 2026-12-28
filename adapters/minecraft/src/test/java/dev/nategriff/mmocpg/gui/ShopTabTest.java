@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.ServerMode;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
@@ -2748,5 +2749,21 @@ class ShopTabTest {
 
         assertTrue(tab.listingsLoading(), "a discarded fetch must not clear the loading state it can no longer speak for");
         assertEquals(0, tab.visibleListings().size(), "a discarded fetch's listing must never be applied");
+    }
+
+    @Test
+    void onAServerThatDoesTheVaultWorkNothingIsRemovedOrTraded() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        try (ServerMode server = ServerMode.enter()) {
+            tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, inventorySellButton(), r -> { });
+            tab.sellRowFromInventory(client, COAL, 5, List.of(stack(0, COAL_ITEM, 5)), adjusted, tradeButton(), r -> { });
+            tab.buy(client, COAL, tradeButton());
+            tab.sell(client, COAL, tradeButton());
+        }
+        assertEquals(List.of(), removed.confirmedSlots);
+        assertEquals(List.of(), adjusted.confirmedSlots);
+        assertEquals(0, background.pendingCount(), "no vault call may be queued");
     }
 }

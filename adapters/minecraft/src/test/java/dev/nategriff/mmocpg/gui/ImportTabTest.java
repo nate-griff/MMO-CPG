@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.ServerMode;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.components.Button;
@@ -1498,5 +1499,18 @@ class ImportTabTest {
             "and must sit entirely above the first row");
         assertTrue(ImportTab.sendButtonRight() <= ScrollWindow.left(320),
             "the send button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+    }
+
+    @Test
+    void onAServerThatDoesTheVaultWorkNothingIsRemovedOrSent() {
+        importServer(id -> 200);
+        tab.layout(stacks(2), 5);
+        FakeConfirmingRemover remover = new FakeConfirmingRemover();
+        try (ServerMode server = ServerMode.enter()) {
+            importSelectedAndDrain(client, remover);
+        }
+        assertEquals(List.of(), remover.confirmedSlots);
+        assertEquals(List.of(), previewRequests);
+        assertEquals(List.of(), importRequests);
     }
 }

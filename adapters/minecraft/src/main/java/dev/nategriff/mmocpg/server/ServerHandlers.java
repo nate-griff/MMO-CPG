@@ -138,6 +138,9 @@ final class ServerHandlers {
     }
 
     void hello(ServerPlayer player, Payloads.Hello hello) {
+        if (!gate.tryHello(player.getUUID())) {
+            return;
+        }
         if (hello.protocol() != Protocol.VERSION) {
             greeted.remove(player.getUUID());
             send(player.connection, new Payloads.Status(Protocol.VERSION, server.getMotd(), false, "", 0, UPDATE_THE_MOD));

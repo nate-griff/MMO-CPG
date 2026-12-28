@@ -211,7 +211,7 @@ public final class PendingRequests {
             return t;
         });
         executor.scheduleWithFixedDelay(() -> {
-            if (linkManager.getState() != LinkManager.State.LINKED) {
+            if (ServerGateway.active() || linkManager.getState() != LinkManager.State.LINKED) {
                 return;
             }
             try {
