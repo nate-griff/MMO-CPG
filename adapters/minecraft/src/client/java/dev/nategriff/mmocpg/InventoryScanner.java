@@ -8,13 +8,11 @@ import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
-import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -137,9 +135,9 @@ public class InventoryScanner {
     public static final int CONFIRM_MAX_ATTEMPTS = 6;
 
     /**
-     * The attempts an emptied slot is taken on its own word. Later ones also
-     * need the player to hold fewer of the item, because with that much time a
-     * stack can simply have been moved while the command never ran.
+     * The attempts at which older versions of the mod took an emptied slot on
+     * its own word. Only used for a vault that cannot hold an item, see
+     * {@link RemovalCheck.Outcome#SLOT_ONLY}.
      */
     static final int QUICK_CONFIRM_ATTEMPTS = 3;
 
@@ -348,15 +346,18 @@ public class InventoryScanner {
      * re-reading the same slot back, rather than trusting the fire-and-forget
      * send and immediately telling the vault the item is gone.
      *
-     * <p>{@code onResult} receives {@code true} once the slot reads back
-     * empty, or {@code false} once {@link #CONFIRM_MAX_ATTEMPTS} read-backs
+     * <p>{@code onResult} receives {@code REMOVED} once the slot reads back
+     * empty and the player holds that much less of the item. It receives {@code
+     * NOT_REMOVED} once {@link #CONFIRM_MAX_ATTEMPTS} read-backs
      * have all still shown the original stack — a permission failure
      * (no gamemaster level), a shadowed command (EssentialsX et al., see
      * {@code VaultConfig#useNamespacedCommands}'s history), or ordinary
      * packet loss all look identical from here: the slot never changed.
-     * Callers must not call the vault until {@code onResult} reports {@code
-     * true}, and must leave the stack alone (nothing left to undo — it was
-     * never removed) when it reports {@code false}. See {@link
+     * Callers must not credit anything unless {@code onResult} reports {@code
+     * REMOVED}, and must leave the stack alone (nothing left to undo — it was
+     * never removed) when it reports {@code NOT_REMOVED}. Any other outcome
+     * means the stack may or may not be gone, and goes to the vault as a held
+     * item. See {@link RemovalCheck} and {@link
      * #confirmSlotState} for the retry/backoff/marshalling mechanics this
      * wraps.
      *
@@ -375,15 +376,14 @@ public class InventoryScanner {
         boolean useNamespacedCommands,
         DelayScheduler delayScheduler,
         Executor renderThreadExecutor,
-        Consumer<Boolean> onResult
+        Consumer<RemovalCheck.Outcome> onResult
     ) {
         ItemStack before = player.getInventory().getItem(slotIndex).copy();
-        long heldAtMost = countHeld(player, before) - before.getCount();
+        RemovalCheck check = new RemovalCheck(expectEmptySlot(), () -> countHeld(player, before),
+            countHeld(player, before), before.getCount(), () -> isLivingPlayer(player));
         removeImportedStack(player, slotIndex, useNamespacedCommands);
-        confirmSlotState(() -> player.getInventory().getItem(slotIndex),
-            lateNeedsFewer(expectEmptySlot(), () -> countHeld(player, before), heldAtMost),
-            delayScheduler, renderThreadExecutor,
-            confirmed -> onResult.accept(confirmed && isLivingPlayer(player)));
+        confirmSlotState(() -> player.getInventory().getItem(slotIndex), check,
+            delayScheduler, renderThreadExecutor, stopped -> onResult.accept(check.outcome()));
     }
 
     /**
@@ -411,18 +411,6 @@ public class InventoryScanner {
             held += carried.getCount();
         }
         return held;
-    }
-
-    /** See {@link #QUICK_CONFIRM_ATTEMPTS}. The result counts attempts, so use it once. */
-    static Predicate<ItemStack> lateNeedsFewer(
-        Predicate<ItemStack> slotMatches, LongSupplier heldNow, long heldAtMost
-    ) {
-        AtomicInteger attempts = new AtomicInteger();
-        return stack -> {
-            int attempt = attempts.incrementAndGet();
-            return slotMatches.test(stack)
-                && (attempt <= QUICK_CONFIRM_ATTEMPTS || heldNow.getAsLong() <= heldAtMost);
-        };
     }
 
     /**
@@ -557,16 +545,15 @@ public class InventoryScanner {
         boolean useNamespacedCommands,
         DelayScheduler delayScheduler,
         Executor renderThreadExecutor,
-        Consumer<Boolean> onResult
+        Consumer<RemovalCheck.Outcome> onResult
     ) {
         ItemStack before = player.getInventory().getItem(slotIndex).copy();
-        long heldAtMost = countHeld(player, before) - (before.getCount() - remainingQuantity);
+        RemovalCheck check = new RemovalCheck(expectReducedTo(item.nativeItemId(), remainingQuantity),
+            () -> countHeld(player, before), countHeld(player, before), before.getCount() - remainingQuantity,
+            () -> isLivingPlayer(player));
         reduceImportedStack(player, slotIndex, item, remainingQuantity, useNamespacedCommands);
-        confirmSlotState(() -> player.getInventory().getItem(slotIndex),
-            lateNeedsFewer(expectReducedTo(item.nativeItemId(), remainingQuantity),
-                () -> countHeld(player, before), heldAtMost),
-            delayScheduler, renderThreadExecutor,
-            confirmed -> onResult.accept(confirmed && isLivingPlayer(player)));
+        confirmSlotState(() -> player.getInventory().getItem(slotIndex), check,
+            delayScheduler, renderThreadExecutor, stopped -> onResult.accept(check.outcome()));
     }
 
     /**
