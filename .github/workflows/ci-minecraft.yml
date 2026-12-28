@@ -27,6 +27,20 @@ jobs:
           # (MC 26.2 requires Java 25+) — not the plan's originally-drafted 21.
           java-version: 25
           cache: gradle
+      - name: TEMPORARY print API signatures
+        working-directory: adapters/minecraft
+        run: |
+          ./gradlew compileJava -q
+          cp=$( (find ~/.gradle ./.gradle -name '*.jar' | grep -iE 'minecraft|fabric|brigadier|authlib|datafixer' | grep -v sources) | tr '\n' ':')
+          for c in net.minecraft.server.level.ServerPlayer net.minecraft.world.entity.player.Player net.minecraft.world.entity.player.Inventory net.minecraft.server.players.PlayerList net.minecraft.world.level.storage.PlayerDataStorage net.minecraft.server.MinecraftServer net.minecraft.world.level.storage.LevelResource net.minecraft.nbt.NbtIo net.minecraft.nbt.NbtAccounter net.minecraft.nbt.CompoundTag net.minecraft.nbt.ListTag net.minecraft.network.protocol.common.custom.CustomPacketPayload net.minecraft.network.codec.StreamCodec net.minecraft.network.codec.ByteBufCodecs net.minecraft.world.item.ItemStack 'net.minecraft.world.item.enchantment.ItemEnchantments$Mutable' net.minecraft.world.item.enchantment.EnchantmentHelper net.minecraft.gametest.framework.GameTestHelper net.minecraft.network.FriendlyByteBuf net.minecraft.server.permissions.PermissionSet net.minecraft.world.entity.Entity net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry 'net.fabricmc.fabric.api.attachment.v1.AttachmentRegistry$Builder' net.fabricmc.fabric.api.attachment.v1.AttachmentTarget net.fabricmc.fabric.api.attachment.v1.AttachmentType net.fabricmc.fabric.impl.attachment.AttachmentSerializingImpl net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking 'net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking$Context' net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents 'net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents$Join' 'net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents$Disconnect' net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents net.fabricmc.fabric.api.entity.FakePlayer net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents net.fabricmc.fabric.api.gametest.v1.GameTest; do
+            echo "@@ $c"; javap -protected -constants -cp "$cp" "$c" || true
+          done | tee "$RUNNER_TEMP/api.txt" | grep -v '^Compiled'
+          echo "@@ PRIVATE"
+          javap -p -cp "$cp" net.minecraft.server.players.PlayerList | grep -iE 'save|playerIo|load'
+          javap -p -c -cp "$cp" net.minecraft.world.level.storage.PlayerDataStorage | grep -E 'Method|String|^  [a-z]' | head -80
+          javap -p -c -cp "$cp" net.fabricmc.fabric.api.entity.FakePlayer | grep -E 'Method|String|^  [a-z]' | head -80
+          javap -p -constants -cp "$cp" net.fabricmc.fabric.api.attachment.v1.AttachmentTarget
+          exit 0
       - run: ./gradlew build
         working-directory: adapters/minecraft
       - name: Check that both halves are in the jars
