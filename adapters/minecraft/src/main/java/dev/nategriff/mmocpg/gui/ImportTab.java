@@ -10,9 +10,11 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -769,9 +771,21 @@ public class ImportTab implements VaultTab {
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
-        importSelected(currentScreen.client(), (slotIndex, onConfirmed) ->
+        // What each ticked slot held at the click. The vault preview runs before
+        // any removal, so the player has time to move things around.
+        Map<Integer, VaultApiClient.ImportItem> expected = new HashMap<>();
+        for (InventoryScanner.ScannedStack stack : selectedStacks()) {
+            expected.put(stack.slotIndex(), stack.item());
+        }
+        importSelected(currentScreen.client(), (slotIndex, onConfirmed) -> {
+            if (Minecraft.getInstance().player != player
+                || !InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
+                onConfirmed.accept(false);
+                return;
+            }
             InventoryScanner.removeImportedStackAndConfirm(
-                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed));
+                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+        });
     }
 
     /**
@@ -812,16 +826,10 @@ public class ImportTab implements VaultTab {
      *
      * <ul>
      *   <li><b>The vault rejects it in-band</b> ({@code imported} empty,
-     *       {@code rejected} non-empty — "not in catalog" and the like). This
-     *       is the vault's ordinary, expected per-item verdict: a real
-     *       inventory routinely holds items the vault's catalog does not
-     *       track, the same reason a rejection was never an abort condition
-     *       even before this fix. The item is now lost rather than merely
-     *       un-imported — an honest change from before — but the run still
-     *       continues to the next selected stack rather than stopping over
-     *       what a multi-item selection should expect to hit some fraction
-     *       of the time. Aborting here would make importing a mixed
-     *       selection next to useless.</li>
+     *       {@code rejected} non-empty). Ordinary refusals are caught by the
+     *       preview before anything is removed (issue #118), so one arriving
+     *       here means the vault changed since the preview. The stack is lost,
+     *       and the run stops.</li>
      *   <li><b>The vault call itself fails</b> (a thrown exception — a
      *       network blip, the vault down, or an unexpected response shape).
      *       This is not an ordinary per-item outcome; it is a sign the vault
@@ -874,8 +882,75 @@ public class ImportTab implements VaultTab {
         }
         importRunInFlight = true;
         refreshSendButton();
-        int myGeneration = buildGeneration;
-        dispatchImportStack(client, remover, selected, 0, 0, 0, new LinkedHashSet<>(), myGeneration, onComplete);
+        statusMessage = "Checking with the vault...";
+        previewThenImport(client, remover, selected, buildGeneration, onComplete);
+    }
+
+    /**
+     * Issue #118: asks the vault which selected stacks it would accept before
+     * any of them is removed. Refused stacks stay in the inventory. If the
+     * vault cannot answer, nothing is removed at all.
+     */
+    private void previewThenImport(
+        VaultApiClient client,
+        ConfirmingRemover remover,
+        List<InventoryScanner.ScannedStack> selected,
+        int myGeneration,
+        Consumer<ImportRunResult> onComplete
+    ) {
+        List<VaultApiClient.ImportItem> items = selected.stream().map(InventoryScanner.ScannedStack::item).toList();
+        mintExecutor.execute(() -> {
+            VaultApiClient.ImportPreview preview = null;
+            String failure = null;
+            try {
+                preview = client.previewImport(items);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failure = "the vault check was interrupted";
+            } catch (VaultApiClient.VaultApiException e) {
+                failure = e.statusCode == 404
+                    ? "this vault is older than the mod, so update the vault first"
+                    : "the vault check failed (" + e.getMessage() + ")";
+            } catch (Exception e) {
+                failure = "the vault check failed (" + e.getMessage() + ")";
+            }
+
+            VaultApiClient.ImportPreview finalPreview = preview;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> {
+                if (finalFailure != null) {
+                    finishImportRun(0, 0, new LinkedHashSet<>(), finalFailure + " — nothing was removed",
+                        myGeneration, onComplete);
+                    return;
+                }
+                boolean[] accepted = new boolean[selected.size()];
+                Set<String> reasons = new LinkedHashSet<>();
+                if (finalPreview != null && size(finalPreview.results()) == selected.size()) {
+                    for (VaultApiClient.ImportVerdict verdict : finalPreview.results()) {
+                        if (verdict.index() < 0 || verdict.index() >= selected.size()) {
+                            continue;
+                        }
+                        accepted[verdict.index()] = verdict.accepted();
+                        if (!verdict.accepted()) {
+                            reasons.add((verdict.reason() == null ? "refused" : verdict.reason())
+                                + " (kept in your inventory)");
+                        }
+                    }
+                } else {
+                    finishImportRun(0, 0, reasons, "unexpected response from vault — nothing was removed",
+                        myGeneration, onComplete);
+                    return;
+                }
+                List<InventoryScanner.ScannedStack> toSend = new ArrayList<>(selected.size());
+                for (int i = 0; i < selected.size(); i++) {
+                    if (accepted[i]) {
+                        toSend.add(selected.get(i));
+                    }
+                }
+                dispatchImportStack(client, remover, toSend, 0, 0, selected.size() - toSend.size(), reasons,
+                    myGeneration, onComplete);
+            });
+        });
     }
 
     /**
@@ -1016,26 +1091,17 @@ public class ImportTab implements VaultTab {
                         dispatchImportStack(client, remover, selected, index + 1, importedCount + 1, rejectedCount,
                             rejectionReasons, myGeneration, onComplete);
                     } else {
-                        // The removal was already confirmed — the item is physically
-                        // gone — and the vault still would not take it (e.g. "not in
-                        // catalog"): unlike the pre-fix world this is now a real loss,
-                        // not a safe no-op. But an in-band rejection is the vault's
-                        // *ordinary* per-item verdict, not a sign anything is broken —
-                        // exactly the ownership/catalog gaps this run always expected
-                        // to hit for some fraction of a real inventory (a player
-                        // routinely carries items the vault's catalog does not track).
-                        // Aborting the whole run over the first such item would make a
-                        // multi-item import next to useless, so this is recorded as a
-                        // loss and the run continues, the same "one bad item does not
-                        // end the run" shape a rejection always had — only now it also
-                        // has to say the stack is gone, not merely refused.
+                        // The preview accepted this stack and the real import
+                        // refused it, so the vault changed in between (for
+                        // example another client filled the last slot). The
+                        // stack is already removed. Stop here, because the rest
+                        // of the preview can no longer be trusted (issue #118).
                         Set<String> lossReasons = new LinkedHashSet<>();
                         collectReasons(finalResult, lossReasons);
-                        rejectionReasons.add("the item was removed from your inventory, but the vault did not "
-                            + "accept it (" + String.join("; ", lossReasons) + ") — this item may be lost, "
-                            + "please report this");
-                        dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
-                            rejectionReasons, myGeneration, onComplete);
+                        finishImportRun(importedCount, rejectedCount + 1, rejectionReasons,
+                            "the item was removed from your inventory, but the vault did not accept it ("
+                                + String.join("; ", lossReasons) + ") — this item may be lost, please report this",
+                            myGeneration, onComplete);
                     }
                 });
             });

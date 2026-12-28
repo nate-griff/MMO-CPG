@@ -471,4 +471,19 @@ class InventoryScannerTest {
 
         assertEquals(Boolean.TRUE, result.get());
     }
+
+    @org.junit.jupiter.api.Test
+    void sameStackIgnoresEnchantmentOrderButNotContents() {
+        VaultApiClient.EnchantmentReport sharp = new VaultApiClient.EnchantmentReport("sharpness", 5);
+        VaultApiClient.EnchantmentReport unbreaking = new VaultApiClient.EnchantmentReport("unbreaking", 3);
+        VaultApiClient.ImportItem scanned = new VaultApiClient.ImportItem(
+            "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(sharp, unbreaking));
+
+        org.junit.jupiter.api.Assertions.assertTrue(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+            "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(unbreaking, sharp))));
+        org.junit.jupiter.api.Assertions.assertFalse(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+            "minecraft:diamond_sword", 1, 99L, 1561L, java.util.List.of(sharp, unbreaking))));
+        org.junit.jupiter.api.Assertions.assertFalse(InventoryScanner.sameStack(scanned, new VaultApiClient.ImportItem(
+            "minecraft:diamond_sword", 1, 100L, 1561L, java.util.List.of(sharp))));
+    }
 }

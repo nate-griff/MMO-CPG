@@ -180,6 +180,9 @@ public class VaultApiClient {
     public record WalletResponse(long balance) {}
     public record ImportRejection(@SerializedName("nativeItemId") String nativeItemId, String reason) {}
     public record ImportResult(List<CanonicalItem> imported, List<ImportRejection> rejected) {}
+    /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
+    public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
+    public record ImportPreview(List<ImportVerdict> results) {}
     public record LiveItemState(@SerializedName("itemId") String itemId, Double durability, Long quantity) {}
     public record SessionItem(CanonicalItem item, @SerializedName("nativeItemId") String nativeItemId, @SerializedName("durabilityFraction") Double durabilityFraction) {}
     public record SessionResponse(String id, @SerializedName("gameId") String gameId, String status, List<SessionItem> items) {}
@@ -296,6 +299,15 @@ public class VaultApiClient {
 
     public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
         return request("POST", "/api/players/me/items/import", Map.of("gameId", "minecraft", "items", items), ImportResult.class);
+    }
+
+    /**
+     * Asks the vault which of these items {@link #importItems} would accept,
+     * without writing anything (issue #118). Called before any stack is removed
+     * from the inventory. A vault too old to have this route answers 404.
+     */
+    public ImportPreview previewImport(List<ImportItem> items) throws IOException, InterruptedException {
+        return request("POST", "/api/players/me/items/import/preview", Map.of("gameId", "minecraft", "items", items), ImportPreview.class);
     }
 
     /**

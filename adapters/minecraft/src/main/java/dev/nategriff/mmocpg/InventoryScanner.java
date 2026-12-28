@@ -12,7 +12,9 @@ import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -69,6 +71,27 @@ public class InventoryScanner {
             results.add(new ScannedStack(i, toImportItem(stack)));
         }
         return results;
+    }
+
+    /**
+     * Whether the slot still holds the stack that was scanned. Removal confirms
+     * by reading the slot back as empty, so a stack the player moved while the
+     * vault was being asked would otherwise count as removed and be imported
+     * while they still hold it.
+     */
+    public static boolean slotStillHolds(LocalPlayer player, int slotIndex, VaultApiClient.ImportItem scanned) {
+        ItemStack stack = player.getInventory().getItem(slotIndex);
+        return !stack.isEmpty() && sameStack(scanned, toImportItem(stack));
+    }
+
+    /** Equality of two scans of a stack, ignoring the order of its enchantments. */
+    static boolean sameStack(VaultApiClient.ImportItem a, VaultApiClient.ImportItem b) {
+        return a != null && b != null
+            && a.nativeItemId().equals(b.nativeItemId())
+            && a.quantity() == b.quantity()
+            && Objects.equals(a.currentDurability(), b.currentDurability())
+            && Objects.equals(a.maxDurability(), b.maxDurability())
+            && new HashSet<>(a.enchantments()).equals(new HashSet<>(b.enchantments()));
     }
 
     private static VaultApiClient.ImportItem toImportItem(ItemStack stack) {
