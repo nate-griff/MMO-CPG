@@ -629,6 +629,33 @@ class ImportTabTest {
         assertTrue(tab.statusMessage().contains("nothing was sent to the vault"), tab.statusMessage());
     }
 
+    /** A stack that may be gone after all is not described as still in the inventory. */
+    @Test
+    void anUnclearRemovalIsReportedByItsNoteAndNeverImported() {
+        importServer(body -> 200);
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, new ImportTab.ConfirmingRemover() {
+            private String note;
+
+            @Override
+            public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                note = slotIndex == 0 ? "the vault is holding it" : null;
+                onConfirmed.accept(slotIndex != 0);
+            }
+
+            @Override
+            public String unconfirmedNote() {
+                return note;
+            }
+        });
+
+        assertTrue(importRequests.stream().noneMatch(b -> b.contains(COAL)), importRequests.toString());
+        assertEquals(1, result.importedCount());
+        assertTrue(tab.statusMessage().contains("the vault is holding it"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("nothing was sent"), tab.statusMessage());
+    }
+
     /**
      * Issue #118: a stack the preview refuses is never removed, and the rest of
      * the selection still imports.

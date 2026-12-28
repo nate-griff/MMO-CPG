@@ -193,6 +193,7 @@ public class VaultApiClient {
     /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
     public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
     public record ImportPreview(List<ImportVerdict> results) {}
+    public record HoldResult(List<CanonicalItem> held, List<ImportRejection> rejected) {}
     public record LiveItemState(
         @SerializedName("itemId") String itemId, Double durability, Long quantity, Boolean unconfirmed
     ) {
@@ -364,6 +365,17 @@ public class VaultApiClient {
      */
     public ImportPreview previewImport(List<ImportItem> items) throws IOException, InterruptedException {
         return request("POST", "/api/players/me/items/import/preview", Map.of("gameId", "minecraft", "items", items), ImportPreview.class);
+    }
+
+    /**
+     * Records an item as Locked: it may have left the game, but the mod could
+     * not confirm it. It cannot be used or sold, and pays nothing, until an
+     * admin returns or discards it. A vault too old to have this route answers
+     * 404. Not safe to send twice, since each call locks another item.
+     */
+    public HoldResult holdItem(ImportItem item) throws IOException, InterruptedException {
+        return request("POST", "/api/players/me/items/import/hold",
+            Map.of("gameId", "minecraft", "items", List.of(item)), HoldResult.class);
     }
 
     /**

@@ -1561,8 +1561,14 @@ public class ShopTab implements VaultTab {
             .filter(stack -> stack.dataNotKept() == null)
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
+        HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, tradeExecutor, renderThreadExecutor);
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
             new ConfirmingStackAdjuster() {
+                @Override
+                public String unconfirmedNote() {
+                    return held.note();
+                }
+
                 @Override
                 public boolean playerStillHere() {
                     return InventoryScanner.isLivingPlayer(player);
@@ -1578,15 +1584,17 @@ public class ShopTab implements VaultTab {
                     InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
                 ) {
                     if (!InventoryScanner.slotStillHolds(player, stack.slotIndex(), stack.item())) {
-                        onConfirmed.accept(false);
+                        held.notRemoved(onConfirmed);
                     } else if (remainingQuantity <= 0) {
                         InventoryScanner.removeImportedStackAndConfirm(
                             player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
-                            onConfirmed);
+                            outcome -> held.settle(outcome, stack.item(), onConfirmed));
                     } else {
                         InventoryScanner.reduceImportedStackAndConfirm(
                             player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
-                            confirmScheduler, renderThreadExecutor, onConfirmed);
+                            confirmScheduler, renderThreadExecutor,
+                            outcome -> held.settle(outcome, HeldRemovals.withQuantity(stack.item(),
+                                stack.item().quantity() - remainingQuantity), onConfirmed));
                     }
                 }
             },
@@ -1825,6 +1833,15 @@ public class ShopTab implements VaultTab {
                 // nothing was actually removed/reduced, so this stack is safe to
                 // skip — the same "leave it exactly where it is" treatment a 400
                 // used to get before this fix, just detected a different way.
+                // If it may be gone after all, stop: the next stack would be
+                // sold on top of it.
+                String note = adjustStack.unconfirmedNote();
+                if (note != null) {
+                    lossNotes.add(note);
+                    finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                        "a removal could not be confirmed", onComplete);
+                    return;
+                }
                 dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
                     soldQuantity, adjustStack, button, lossNotes, onComplete);
                 return;
@@ -2043,7 +2060,13 @@ public class ShopTab implements VaultTab {
             expected.put(stack.slotIndex(), stack.item());
         }
         IntegratedServer server = WorldSave.hostedServer();
+        HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, tradeExecutor, renderThreadExecutor);
         sellListedFromInventory(currentScreen.client(), current, scanned, new ConfirmingRemover() {
+            @Override
+            public String unconfirmedNote() {
+                return held.note();
+            }
+
             @Override
             public boolean playerStillHere() {
                 return InventoryScanner.isLivingPlayer(player);
@@ -2059,11 +2082,12 @@ public class ShopTab implements VaultTab {
                 // The run takes a while, and an emptied slot reads as a
                 // confirmed removal even if the player moved the stack.
                 if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
-                    onConfirmed.accept(false);
+                    held.notRemoved(onConfirmed);
                     return;
                 }
                 InventoryScanner.removeImportedStackAndConfirm(
-                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                    outcome -> held.settle(outcome, expected.get(slotIndex), onConfirmed));
             }
         }, button, result -> { });
     }
@@ -2346,7 +2370,17 @@ public class ShopTab implements VaultTab {
                 // The read-back never matched the expected post-removal state —
                 // nothing was actually removed, so this is safe to skip and move
                 // on to the next stack, the same "one bad stack does not end the
-                // run" property a 400 used to provide before this fix.
+                // run" property a 400 used to provide before this fix. A stack
+                // that may be gone after all is reported on its own instead.
+                String note = remover.unconfirmedNote();
+                if (note != null) {
+                    dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                        soldCount, skippedCount, lostCount, lossNotes, result -> {
+                            setInventorySellStatus(inventorySellStatus + " " + note, true);
+                            onComplete.accept(result);
+                        });
+                    return;
+                }
                 dispatchInventorySellStack(client, scanned, index + 1, remover, button,
                     soldCount, skippedCount + 1, lostCount, lossNotes, onComplete);
                 return;

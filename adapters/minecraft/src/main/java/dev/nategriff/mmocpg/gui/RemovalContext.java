@@ -20,6 +20,14 @@ interface RemovalContext {
     }
 
     /**
+     * What to tell the player about the last unconfirmed removal if the item may
+     * be gone, or {@code null} if it is still in the inventory. Render thread only.
+     */
+    default String unconfirmedNote() {
+        return null;
+    }
+
+    /**
      * Saves the world after a confirmed removal and before the vault call that
      * credits it, and waits for it. Background thread only. If it answers
      * {@code false}, the run still credits this stack, because it is already

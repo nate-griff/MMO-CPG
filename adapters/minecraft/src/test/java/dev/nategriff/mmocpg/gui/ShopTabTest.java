@@ -1293,6 +1293,62 @@ class ShopTabTest {
         assertEquals(List.of(0, 1), adjusted.requestsAtSave);
     }
 
+    /** A stack that may be gone after all is not sold, nor counted as left untouched. */
+    @Test
+    void anUnclearRemovalIsReportedByItsNoteAndTheRestStillSells() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 7)), new ShopTab.ConfirmingRemover() {
+                private String note;
+
+                @Override
+                public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                    note = slotIndex == 0 ? "the vault is holding it" : null;
+                    onConfirmed.accept(slotIndex != 0);
+                }
+
+                @Override
+                public String unconfirmedNote() {
+                    return note;
+                }
+            }, inventorySellButton());
+
+        assertEquals(1, sellDirectRequests.size(), sellDirectRequests.toString());
+        assertEquals(1, result.soldCount());
+        assertEquals(0, result.skippedCount());
+        assertTrue(tab.inventorySellStatus().endsWith("the vault is holding it"), tab.inventorySellStatus());
+        assertTrue(tab.inventorySellIsError());
+    }
+
+    /** Going on to the next stack could take twice what the player asked to sell. */
+    @Test
+    void anUnclearRemovalStopsARowSale() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        List<Integer> attempted = new ArrayList<>();
+        AtomicReference<ShopTab.RowSellResult> row = new AtomicReference<>();
+        tab.sellRowFromInventory(client, COAL, 5, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            new ShopTab.ConfirmingStackAdjuster() {
+                @Override
+                public void adjustAndConfirm(
+                    InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
+                ) {
+                    attempted.add(stack.slotIndex());
+                    onConfirmed.accept(false);
+                }
+
+                @Override
+                public String unconfirmedNote() {
+                    return "the vault is holding it";
+                }
+            }, tradeButton(), row::set);
+        drainInventorySell();
+
+        assertEquals(List.of(0), attempted);
+        assertEquals(List.of(), sellDirectRequests);
+        assertEquals(0, row.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("the vault is holding it"), tab.statusMessage());
+    }
+
     /** The removed stack is paid for anyway, since it is gone, but no further stack is put at risk. */
     @Test
     void aFailedWorldSaveStopsASellRunAfterTheCurrentStack() {

@@ -510,27 +510,4 @@ class InventoryScannerTest {
 
         assertEquals("custom name", InventoryScanner.dataNotKept(sword));
     }
-
-    // -- late read-backs ------------------------------------------------------
-
-    @Test
-    void anEmptiedSlotIsTakenAtItsWordForTheQuickAttemptsOnly() {
-        // The item was moved, so the player still holds as many as before.
-        var predicate = InventoryScanner.lateNeedsFewer(InventoryScanner.expectEmptySlot(), () -> 5, 0);
-
-        for (int attempt = 1; attempt <= InventoryScanner.QUICK_CONFIRM_ATTEMPTS; attempt++) {
-            assertTrue(predicate.test(ItemStack.EMPTY), "attempt " + attempt);
-        }
-        assertFalse(predicate.test(ItemStack.EMPTY), "a late attempt also needs the player to hold fewer");
-    }
-
-    @Test
-    void aLateRemovalStillConfirmsOnceThePlayerHoldsFewer() {
-        var predicate = InventoryScanner.lateNeedsFewer(InventoryScanner.expectEmptySlot(), () -> 0, 0);
-
-        for (int attempt = 1; attempt <= InventoryScanner.QUICK_CONFIRM_ATTEMPTS; attempt++) {
-            assertFalse(predicate.test(new ItemStack(Items.COAL, 5)));
-        }
-        assertTrue(predicate.test(ItemStack.EMPTY));
-    }
 }

@@ -469,6 +469,10 @@ public class ImportTab implements VaultTab {
         layout(InventoryScanner.scanForImport(player), rowCapacity(screen.height));
         buildControls(screen);
         buildRows(screen);
+        String missed = HeldRemovals.takeUnseen();
+        if (missed != null) {
+            statusMessage = missed;
+        }
     }
 
     /**
@@ -792,7 +796,13 @@ public class ImportTab implements VaultTab {
             expected.put(stack.slotIndex(), stack.item());
         }
         IntegratedServer server = WorldSave.hostedServer();
+        HeldRemovals held = new HeldRemovals(currentScreen.client()::holdItem, mintExecutor, renderThreadExecutor);
         importSelected(currentScreen.client(), new ConfirmingRemover() {
+            @Override
+            public String unconfirmedNote() {
+                return held.note();
+            }
+
             @Override
             public boolean playerStillHere() {
                 return InventoryScanner.isLivingPlayer(player);
@@ -806,11 +816,12 @@ public class ImportTab implements VaultTab {
             @Override
             public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
                 if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
-                    onConfirmed.accept(false);
+                    held.notRemoved(onConfirmed);
                     return;
                 }
                 InventoryScanner.removeImportedStackAndConfirm(
-                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                    outcome -> held.settle(outcome, expected.get(slotIndex), onConfirmed));
             }
         });
     }
@@ -1069,8 +1080,10 @@ public class ImportTab implements VaultTab {
                 // is safe to treat like an ordinary vault rejection: leave the
                 // stack alone, say why, and move on to the next one rather than
                 // ending the whole run over what may be one flaky slot.
-                rejectionReasons.add(
-                    "could not confirm the item left your inventory — nothing was sent to the vault");
+                // If the item may be gone after all, the note says what became of it.
+                String note = remover.unconfirmedNote();
+                rejectionReasons.add(note != null ? note
+                    : "could not confirm the item left your inventory — nothing was sent to the vault");
                 dispatchImportStack(client, remover, selected, index + 1, importedCount, rejectedCount + 1,
                     rejectionReasons, myGeneration, onComplete);
                 return;
