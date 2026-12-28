@@ -773,3 +773,49 @@ func TestImportPreviewLeavesAnExistingStackUntouched(t *testing.T) {
 		t.Errorf("preview must not stack onto the existing row, got %+v", items)
 	}
 }
+
+func TestImportClampsOutOfRangeDurability(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	for _, tc := range []struct {
+		name    string
+		current int64
+		want    float64
+	}{
+		{"above the maximum", 5000, 1},
+		{"negative", -5, 0},
+		{"in range", 500, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{
+				"gameId": "minecraft",
+				"items": []map[string]any{{
+					"nativeItemId": "minecraft:diamond_sword", "quantity": 1,
+					"currentDurability": tc.current, "maxDurability": 1000,
+				}},
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var got struct {
+				Imported []struct {
+					Stats struct {
+						Durability *float64 `json:"durability"`
+					} `json:"stats"`
+				} `json:"imported"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+			}
+			if len(got.Imported) != 1 || got.Imported[0].Stats.Durability == nil {
+				t.Fatalf("expected 1 imported item with a durability, got %s", rec.Body.String())
+			}
+			if d := *got.Imported[0].Stats.Durability; d != tc.want {
+				t.Errorf("durability = %v, want %v", d, tc.want)
+			}
+		})
+	}
+}

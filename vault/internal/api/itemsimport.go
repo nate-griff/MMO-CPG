@@ -261,7 +261,9 @@ func importOneTx(
 
 	stats := models.Stats{}
 	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {
-		durability := float64(*item.CurrentDurability) / float64(*item.MaxDurability)
+		// Clamped to [0,1] like a heartbeat's report (applyLiveState): the
+		// fraction goes back to the adapter as is when the item is claimed.
+		durability := min(max(float64(*item.CurrentDurability)/float64(*item.MaxDurability), 0), 1)
 		stats.Durability = &durability
 	}
 	statsJSON, err := json.Marshal(stats)
