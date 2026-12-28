@@ -35,17 +35,18 @@ CREATE TEMP TABLE crop_repriceable AS
                        AND r.old_sell = s.sell_price AND r.old_buy = s.buy_price
                        WHERE s.subcategory = t.subcategory);
 
-UPDATE shop_listings SET sell_price = r.new_sell, buy_price = r.new_buy
-    FROM crop_reprice r
-    WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory
-      AND shop_listings.subcategory IN (SELECT subcategory FROM crop_repriceable);
+UPDATE shop_listings SET
+    sell_price = (SELECT r.new_sell FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory),
+    buy_price  = (SELECT r.new_buy FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory)
+    WHERE EXISTS (SELECT 1 FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory)
+      AND subcategory IN (SELECT subcategory FROM crop_repriceable);
 
 -- base_tier follows the usual clamp(floor(2*ln(sell_price)), 1, 10).
-UPDATE game_item_mappings SET base_tier = r.new_tier
-    FROM crop_reprice r
-    WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory
-      AND game_item_mappings.base_tier = r.old_tier
-      AND game_item_mappings.subcategory IN (SELECT subcategory FROM crop_repriceable);
+UPDATE game_item_mappings SET
+    base_tier = (SELECT r.new_tier FROM crop_reprice r WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory)
+    WHERE EXISTS (SELECT 1 FROM crop_reprice r WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory
+                  AND r.old_tier = game_item_mappings.base_tier)
+      AND subcategory IN (SELECT subcategory FROM crop_repriceable);
 
 DROP TABLE crop_repriceable;
 DROP TABLE crop_reprice;
@@ -76,16 +77,17 @@ CREATE TEMP TABLE crop_repriceable AS
                        AND r.new_sell = s.sell_price AND r.new_buy = s.buy_price
                        WHERE s.subcategory = t.subcategory);
 
-UPDATE shop_listings SET sell_price = r.old_sell, buy_price = r.old_buy
-    FROM crop_reprice r
-    WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory
-      AND shop_listings.subcategory IN (SELECT subcategory FROM crop_repriceable);
+UPDATE shop_listings SET
+    sell_price = (SELECT r.old_sell FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory),
+    buy_price  = (SELECT r.old_buy FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory)
+    WHERE EXISTS (SELECT 1 FROM crop_reprice r WHERE r.game_id = shop_listings.game_id AND r.subcategory = shop_listings.subcategory)
+      AND subcategory IN (SELECT subcategory FROM crop_repriceable);
 
-UPDATE game_item_mappings SET base_tier = r.old_tier
-    FROM crop_reprice r
-    WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory
-      AND game_item_mappings.base_tier = r.new_tier
-      AND game_item_mappings.subcategory IN (SELECT subcategory FROM crop_repriceable);
+UPDATE game_item_mappings SET
+    base_tier = (SELECT r.old_tier FROM crop_reprice r WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory)
+    WHERE EXISTS (SELECT 1 FROM crop_reprice r WHERE r.game_id = game_item_mappings.game_id AND r.subcategory = game_item_mappings.subcategory
+                  AND r.new_tier = game_item_mappings.base_tier)
+      AND subcategory IN (SELECT subcategory FROM crop_repriceable);
 
 DROP TABLE crop_repriceable;
 DROP TABLE crop_reprice;
