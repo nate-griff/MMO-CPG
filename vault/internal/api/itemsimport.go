@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 
 	"github.com/alexedwards/scs/v2"
 	"github.com/google/uuid"
@@ -121,7 +122,7 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		case item.Quantity > economy.MaxTradeQuantity:
 			verdict.Reason = "quantity too large"
 		default:
-			_, rejection, err := importOneTx(ctx, txQueries, playerID, req.GameID, item, mapping)
+			_, rejection, err := importOneTx(ctx, txQueries, playerID, req.GameID, item, mapping, itemsStillInGame)
 			if err != nil {
 				log.Printf("preview import for player %s: %v", playerID, err)
 				http.Error(w, "failed to preview import", http.StatusInternalServerError)
@@ -233,16 +234,24 @@ func (h *ItemsImportHandler) importOne(
 	return canonicalItem, nil, nil
 }
 
+// importOption changes how importOneTx treats one item.
+type importOption int
+
+// itemsStillInGame marks a call, such as a preview, made before the adapter has
+// removed the items, so refusing them loses nothing.
+const itemsStillInGame importOption = 1
+
 // importOneTx stacks a single item onto a matching row, or else checks capacity
 // and mints a new one, using the caller's transaction. It never commits: Import
 // commits each item, and Preview rolls the whole batch back, so both get their
-// verdicts from the same code.
+// verdicts from the same code. The one difference is itemsStillInGame.
 func importOneTx(
 	ctx context.Context,
 	txQueries *db.Queries,
 	playerID, gameID string,
 	item importItemRequest,
 	mapping db.GameItemMapping,
+	opts ...importOption,
 ) (models.CanonicalItem, *importRejection, error) {
 	enchantLevels := make([]int64, len(item.Enchantments))
 	for i, e := range item.Enchantments {
@@ -330,7 +339,26 @@ func importOneTx(
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to load vault capacity: %w", err)
 	}
-	if !economy.HasCapacity(used, cap.Slots) {
+	full := !economy.HasCapacity(used, cap.Slots)
+	// The stack a preview matched can be checked out before the import lands,
+	// after the items have left the game. Refusing them then would lose them,
+	// so the import makes one row past the limit. Later imports of the same
+	// thing stack onto that row.
+	if full && !mapping.MaxDurability.Valid && !slices.Contains(opts, itemsStillInGame) {
+		checkedOut, err := txQueries.ListItemsByOwnerAndVaultState(ctx, db.ListItemsByOwnerAndVaultStateParams{
+			OwnerID: playerID, VaultState: "CheckedOut",
+		})
+		if err != nil {
+			return models.CanonicalItem{}, nil, fmt.Errorf("failed to check for a checked-out stack: %w", err)
+		}
+		// The same fields GetStoredItemByOwnerAndShape matches on.
+		full = !slices.ContainsFunc(checkedOut, func(row db.CanonicalItem) bool {
+			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
+				row.Tier == tier && row.Material.String == mapping.Material.String &&
+				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON)
+		})
+	}
+	if full {
 		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
