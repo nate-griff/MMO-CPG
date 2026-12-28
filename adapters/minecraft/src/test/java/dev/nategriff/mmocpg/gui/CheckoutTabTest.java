@@ -2108,6 +2108,24 @@ class CheckoutTabTest {
         assertFalse(tab.statusMessage().contains("no longer exists"), tab.statusMessage());
     }
 
+    @Test
+    void aSessionWhoseItemsWereAlreadyGivenIsNotClaimedAgain() {
+        primeActiveSessionDetail();
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("row-1", null, 0L)));
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, holding, button);
+
+        assertEquals(0, holding.callCount);
+        assertFalse(button.active);
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        assertTrue(tab.statusMessage().contains("already given"), tab.statusMessage());
+    }
+
     private void drainQueued() {
         while (background.pendingCount() > 0 || renderThread.pendingCount() > 0) {
             (background.pendingCount() > 0 ? background : renderThread).runNext();

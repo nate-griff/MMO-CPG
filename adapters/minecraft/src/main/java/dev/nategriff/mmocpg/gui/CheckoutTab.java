@@ -2128,6 +2128,12 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
+        if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId) != null) {
+            // A Claim button drawn before another tab's claim finished.
+            button.active = false;
+            statusMessage = "These items were already given to you. Reopen this tab to finish closing the session.";
+            return;
+        }
         String busy = InventoryBusy.running();
         if (busy != null) {
             statusMessage = InventoryBusy.waitMessage(busy);
