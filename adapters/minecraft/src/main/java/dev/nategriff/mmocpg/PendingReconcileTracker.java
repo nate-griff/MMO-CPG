@@ -36,8 +36,8 @@ import java.util.concurrent.locks.ReentrantLock;
  *       {@code /give}s and the closing {@code reconcile} has not finished.
  *       While it is set (and no failed reconcile is recorded for the same
  *       session, which takes precedence), {@code CheckoutTab.addClaimButton}
- *       renders a disabled "Claim in progress..." button, and {@code
- *       CheckoutSessionKeeper.heartbeatTick} stops heartbeating that
+ *       renders a disabled "Claim in progress..." button. {@code
+ *       CheckoutSessionKeeper.heartbeatTick} does not heartbeat such a
  *       session, so the vault's abandon sweeper can reclaim it if this
  *       process never finishes the claim. {@code CheckoutTab} claims the
  *       session in the vault before the first {@code /give} (issue #119),
@@ -48,7 +48,7 @@ import java.util.concurrent.locks.ReentrantLock;
  *       /give}s were sent but the closing reconcile call failed. The entry
  *       keeps the item states that were claimed, so {@code
  *       CheckoutTab.retryReconcile} can resend only the reconcile, never the
- *       {@code /give}s. The heartbeat keeps running for such a session, so it
+ *       {@code /give}s. The heartbeat runs only for such a session, so it
  *       stays {@code Active} for as long as the player might still press
  *       "Retry closing session".</li>
  * </ul>
@@ -139,8 +139,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>The render thread writes both collections ({@code CheckoutTab}'s claim,
  * finish and retry paths). Two background threads in {@code
  * CheckoutSessionKeeper} also touch them, with no ordering against it: the
- * heartbeat thread only reads {@link #isClaimInFlight}, to skip a session in
- * flight, and the disconnect-handling thread reads both collections and
+ * heartbeat thread only reads {@link #pendingClaimedStates}, to find a session
+ * to keep alive, and the disconnect-handling thread reads both collections and
  * clears entries (issue #73). So every collection here is a concurrent one.
  * The file is a second shared resource that
  * those collections do nothing to protect, so every mutating method holds
@@ -182,10 +182,9 @@ public final class PendingReconcileTracker {
      * threshold" relationship) — so by 30 minutes any session this tracker
      * still has a {@link #claimInFlight} entry for has certainly already
      * been swept server-side one way or another, now that {@code
-     * CheckoutSessionKeeper.heartbeatTick} stops heartbeating a session
-     * while {@link #isClaimInFlight} reports it in flight (see that
-     * method's own javadoc) rather than pinning it {@code Active}
-     * indefinitely. (A session that never heartbeated is one whose claim
+     * CheckoutSessionKeeper.heartbeatTick} does not heartbeat a session
+     * with a claim in flight (see that method's own javadoc) rather than
+     * pinning it {@code Active} indefinitely. (A session that never heartbeated is one whose claim
      * failed before any {@code /give}, so the vault returning its items to
      * {@code Stored} after an hour is correct — issue #119.) Not tied
      * precisely to that 5-minute figure on purpose: a wide margin costs nothing (a stale file entry is harmless clutter, not

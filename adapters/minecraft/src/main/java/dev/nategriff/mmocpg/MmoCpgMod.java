@@ -18,9 +18,9 @@ public class MmoCpgMod implements ClientModInitializer {
         VaultConfig.Settings settings = VaultConfig.load(configDir);
         LinkManager linkManager = new LinkManager(configDir, settings.baseUrl(), settings.useNamespacedCommands());
         linkManager.loadSavedToken();
-        // Started once, for the life of the process: keeps an open checkout
-        // session from being swept into Locked while the player is still
-        // deciding, and hands its items back if they quit without claiming.
+        // Started once, for the life of the process: keeps a claimed session
+        // whose close failed open for a retry, and hands an unclaimed session's
+        // items back if the player quits.
         new CheckoutSessionKeeper(linkManager).start();
         // Also start-once: polls the wallet and draws the balance in the corner,
         // so checking it never means opening a screen. Kept in a local variable

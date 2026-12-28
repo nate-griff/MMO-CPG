@@ -26,8 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Covers the two halves of {@link CheckoutSessionKeeper}: the periodic
- * heartbeat that stops the vault's abandon sweeper from Locking a session the
- * player is still deciding about, and the disconnect reconcile that hands an
+ * heartbeat that stops the vault's abandon sweeper from Locking a claimed session
+ * whose close failed, and the disconnect reconcile that hands an
  * unclaimed session's items back when they quit instead.
  *
  * <p>Nothing here is mocked. The keeper talks to a real {@link HttpServer}
@@ -125,21 +125,18 @@ class CheckoutSessionKeeperTest {
     // --- heartbeat ------------------------------------------------------------
 
     /**
-     * The core of the fix. An empty items list is the accurate report — nothing
-     * has been handed to the player, so no live state has diverged — and the
-     * vault's {@code Heartbeat} handler reads it as a content-free "still alive"
-     * ping that bumps {@code last_heartbeat_at}, which is the whole point.
+     * A heartbeat would turn an unclaimed session into one the sweeper Locks when
+     * the game crashes. Without one, its items go back to the vault.
      */
     @Test
-    void heartbeatTickPingsAnActiveSessionWithAnEmptyItemList(@TempDir Path configDir) throws Exception {
+    void heartbeatTickLeavesAnUnclaimedSessionAlone(@TempDir Path configDir) throws Exception {
         respond(ACTIVE_PATH, 200, ACTIVE_BODY);
         AtomicReference<String> heartbeatBody = new AtomicReference<>();
         AtomicInteger heartbeats = recordAt("/api/sessions/" + SESSION_ID + "/heartbeat", heartbeatBody);
 
         linkedKeeper(configDir, baseUrl()).heartbeatTick();
 
-        assertEquals(1, heartbeats.get(), "an active session must be heartbeated exactly once per tick");
-        assertEquals("{\"items\":[]}", heartbeatBody.get());
+        assertEquals(0, heartbeats.get());
     }
 
     /**
@@ -197,29 +194,8 @@ class CheckoutSessionKeeperTest {
     }
 
     /**
-     * B5: before this fix, {@code heartbeatTick} pinged whatever session
-     * {@code getActiveSession} reported {@code Active} unconditionally,
-     * including one {@link PendingReconcileTracker#isClaimInFlight} reports
-     * still in flight — which, thanks to issue #88's disk persistence,
-     * survives an Alt+F4 into the very next process. Heartbeating that
-     * session every 60 seconds kept it {@code Active} indefinitely, so the
-     * vault's own abandon sweeper (5 minutes with no heartbeat) never fired
-     * — silently defeating {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s
-     * whole premise that "by 30 minutes any session this tracker still has
-     * an entry for has certainly already been swept server-side": 32 minutes
-     * in, {@code loadFromDisk} pruned the now-stale in-flight marker on the
-     * next ordinary relaunch while the session was still genuinely {@code
-     * Active}, and {@code CheckoutTab.addClaimButton} rendered a fresh,
-     * enabled Claim button for a session whose items had already been given
-     * out once — a second claim, a second round of {@code /give}, real
-     * duplication.
-     *
-     * <p>Pinned directly against the same marker {@code
-     * CheckoutTab.dispatchClaim} sets in production — matching {@code
-     * disconnectSkipsReconcileWhenAClaimIsInFlightForTheSession}'s own
-     * convention above — rather than a hand-rolled boolean standing in for
-     * it, so this fails if a future change swaps out {@code
-     * isClaimInFlight}'s semantics without updating this guard to match.
+     * A claim this process never finishes must go quiet, so that the vault's
+     * sweeper can reclaim the session.
      */
     @Test
     void heartbeatTickSkipsASessionWithAClaimInFlight(@TempDir Path configDir) throws Exception {
@@ -244,14 +220,8 @@ class CheckoutSessionKeeperTest {
     }
 
     /**
-     * The other half of B5's fix: the brief is explicit that this is a
-     * deliberate exception, not an oversight. {@code
-     * PendingReconcileTracker#pendingClaimedStates} — issue #60's
-     * failed-reconcile retry state, seeded here via {@code recordFailure} the
-     * same way {@code disconnectResendsRecordedStatesWhenAClaimsCloseHadAlreadyFailed}
-     * seeds it above — must keep being heartbeated, so a session waiting on
-     * the player to press "Retry closing session" does not get abandoned
-     * out from under them while they are still looking at the tab.
+     * The one session that is heartbeated: its items were given out and only the
+     * closing reconcile failed, so it must stay open for "Retry closing session".
      */
     @Test
     void heartbeatTickStillPingsASessionWithAPendingFailedReconcile(@TempDir Path configDir) throws Exception {
