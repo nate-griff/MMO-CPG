@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -344,6 +345,60 @@ class VaultApiClientTest {
     }
 
     @Test
+    void aTrailingSlashOnTheBaseUrlMakesNoDifference() throws IOException, InterruptedException {
+        List<String> paths = new CopyOnWriteArrayList<>();
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getPath());
+            byte[] body = "{\"balance\":5}".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        String base = "http://localhost:" + server.getAddress().getPort();
+
+        assertEquals(5, new VaultApiClient(base + "/", "test-token").getWallet().balance());
+        assertEquals(5, new VaultApiClient(base + "/vault/ ", "test-token").getWallet().balance());
+
+        assertEquals(List.of("/api/players/me/wallet", "/vault/api/players/me/wallet"), paths);
+    }
+
+    /** Calls that return nothing must not read an answer from something other than the vault as success. */
+    @Test
+    void aRedirectIsAFailureEvenWhenNoBodyIsExpected() {
+        server.createContext("/api/shop/minecraft/sell-direct", exchange -> {
+            exchange.getResponseHeaders().set("Location", "https://vault.example.com/");
+            exchange.sendResponseHeaders(301, -1);
+            exchange.close();
+        });
+
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.sellDirectItem("minecraft", "minecraft:coal", 1));
+        assertEquals(301, ex.statusCode);
+        assertTrue(ex.getMessage().contains("redirects"), ex.getMessage());
+    }
+
+    @Test
+    void aWebPageIsAFailureEvenWhenNoBodyIsExpected() {
+        server.createContext("/api/sessions/session-1/", exchange -> {
+            byte[] body = "<!doctype html><html></html>".getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.reconcile("session-1", List.of(), "claim-1"));
+        assertTrue(ex.getMessage().contains("web page"), ex.getMessage());
+
+        VaultApiClient.VaultApiException claim = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.claimSession("session-1", "claim-1"));
+        assertEquals(404, claim.statusCode, "a vault without the claim route still reads as one that refused it");
+    }
+
+    @Test
     void linkStartThrowsVaultApiExceptionOnHttpError() {
         server.createContext("/api/adapter/link/start", exchange -> {
             byte[] body = "invalid or expired code".getBytes();
@@ -357,6 +412,17 @@ class VaultApiClientTest {
         VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class, client::linkStart);
         assertEquals(400, ex.statusCode);
         assertTrue(ex.getMessage().contains("invalid or expired code"));
+    }
+
+    @Test
+    void errorMessagesStayShortEnoughToDraw() {
+        String page = "<html>" + "x".repeat(5000) + "</html>";
+        VaultApiClient.VaultApiException web = new VaultApiClient.VaultApiException(502, page);
+        assertEquals("vault API error 502: (web page)", web.getMessage());
+        assertEquals(page, web.body);
+
+        VaultApiClient.VaultApiException text = new VaultApiClient.VaultApiException(500, "y".repeat(5000));
+        assertTrue(text.getMessage().length() < 250, text.getMessage());
     }
 
     // ------------------------------------------------------------------

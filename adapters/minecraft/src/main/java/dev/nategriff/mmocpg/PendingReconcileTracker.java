@@ -819,9 +819,9 @@ public final class PendingReconcileTracker {
 
     /**
      * The claim id to send for {@code sessionId}: the one it was claimed with, or
-     * this process's own if nothing is recorded. Never {@code null}. Sending it
-     * for a session this process has not claimed is right too: the vault ignores
-     * it if nobody has, and refuses the call if another client has.
+     * this process's own if nothing is recorded. Never {@code null}. Do not send
+     * it to release a session this process has not claimed: a release that
+     * arrives late would then match a claim made in the meantime.
      */
     public String claimIdFor(String sessionId) {
         return sessionId == null ? PROCESS_CLAIM_ID : claimIds.getOrDefault(sessionId, PROCESS_CLAIM_ID);
