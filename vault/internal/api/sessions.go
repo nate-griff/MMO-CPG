@@ -577,6 +577,21 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 	return nil
 }
 
+// returnedVaultState is the state a session item goes home in. An item whose
+// recorded quantity has reached 0 was used up, whether that was reported just
+// now or by an earlier heartbeat, and storing it would leave an empty row
+// taking up a vault slot. Call it after applyLiveState, on the same q.
+func returnedVaultState(ctx context.Context, q *db.Queries, itemID string) (string, error) {
+	row, err := q.GetCanonicalItemByID(ctx, itemID)
+	if err != nil {
+		return "", err
+	}
+	if row.Quantity <= 0 {
+		return "Consumed", nil
+	}
+	return "Stored", nil
+}
+
 // errSessionNotActiveOrNotOwned is requireOwnedActiveSession's sentinel for
 // "the session row exists but isn't this player's, or isn't Active" -- kept
 // distinct from a bare errors.New so callers can tell it apart from a real
@@ -777,8 +792,9 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // Task 10's abandon sweep only looks at Active sessions, and the admin
 // tooling only at Locked items. Un-reported items keep whatever state the last
 // heartbeat wrote (heartbeats keep canonical_items current continuously) and
-// simply go back to Stored — never Consumed, since destroying an item the mod
-// never reported as used up would be worse than returning it as-is.
+// simply go back to Stored — or Consumed if a heartbeat already recorded that
+// nothing is left of them (see returnedVaultState). An item the mod never
+// reported as used up is never Consumed.
 //
 // Every write — one canonical_items row per session item, plus the session
 // row — runs inside one transaction (Global Constraint #3). A partial failure
@@ -894,9 +910,10 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	reported := make(map[string]struct{}, len(states))
 	for _, state := range states {
-		vaultState := "Stored"
-		if state.Quantity != nil && *state.Quantity <= 0 {
-			vaultState = "Consumed"
+		vaultState, err := returnedVaultState(ctx, txQueries, state.ItemID)
+		if err != nil {
+			writeSessionStateError(w, err, "failed to reconcile item")
+			return
 		}
 		if state.Unconfirmed {
 			vaultState = "Locked"
@@ -911,7 +928,7 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	}
 	// Everything else the session holds: the adapter had nothing new to say
 	// about these, so their stored state (last heartbeat, or checkout time if
-	// none) is already their final state and they just come home as Stored.
+	// none) is already their final state and they just come home as they are.
 	// The same CheckedOut compare-and-swap applies, so an id some other path
 	// already moved still fails the whole reconcile rather than being freed
 	// twice — and that leaves the session Active, where Task 10 can find it.
@@ -919,8 +936,13 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		if _, ok := reported[itemID]; ok {
 			continue
 		}
+		vaultState, err := returnedVaultState(ctx, txQueries, itemID)
+		if err != nil {
+			writeSessionStateError(w, err, "failed to reconcile item")
+			return
+		}
 		if _, err := txQueries.UpdateCanonicalItemReconciled(ctx, db.UpdateCanonicalItemReconciledParams{
-			ID: itemID, VaultState: "Stored",
+			ID: itemID, VaultState: vaultState,
 		}); err != nil {
 			writeSessionStateError(w, err, "failed to reconcile item")
 			return

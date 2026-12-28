@@ -264,6 +264,29 @@ func TestReconcileLocksAnUnconfirmedItem(t *testing.T) {
 	}
 }
 
+// A heartbeat can record that an item is used up before the final report, which
+// need not mention it again. It must not come home as an empty row.
+func TestReconcileConsumesAnItemAHeartbeatAlreadyUsedUp(t *testing.T) {
+	for name, final := range map[string][]map[string]any{
+		"not reported again":        {},
+		"reported without quantity": {{"itemId": "item-1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newClaimFixture(t)
+			rec := f.post(t, "heartbeat", map[string]any{"items": []map[string]any{{"itemId": "item-1", "quantity": 0}}})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("heartbeat: expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if rec := f.post(t, "reconcile", map[string]any{"items": final}); rec.Code != http.StatusOK {
+				t.Fatalf("reconcile: expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if item := getItem(t, f.queries, "item-1"); item.VaultState != "Consumed" {
+				t.Errorf("after reconcile: state=%s qty=%d, want Consumed", item.VaultState, item.Quantity)
+			}
+		})
+	}
+}
+
 // Unconfirmed wins over a reported quantity: a report that says both must not
 // write the item off.
 func TestReconcileNeverConsumesAnUnconfirmedItem(t *testing.T) {
