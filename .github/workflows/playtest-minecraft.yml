@@ -17,7 +17,7 @@ concurrency:
 jobs:
   playtest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
@@ -48,13 +48,10 @@ jobs:
           curl -sf http://localhost:8080/healthz
       - name: Play the game
         working-directory: adapters/minecraft
+        timeout-minutes: 9
         run: |
           set -o pipefail
-          # If the game hangs, save every thread's stack before it is killed.
-          ( sleep 540
-            for pid in $(jps | awk '$2 != "Jps" {print $1}'); do echo "== $pid"; jcmd "$pid" Thread.print; done \
-              > /tmp/playtest/threads.log 2>&1 ) &
-          timeout --kill-after=30 600 xvfb-run -a -s "-screen 0 1280x720x24" \
+          timeout --kill-after=15 480 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew runClientGameTest --no-daemon 2>&1 | tee /tmp/playtest/gradle.log
       - name: Summarise
         if: ${{ !cancelled() }}
@@ -69,6 +66,11 @@ jobs:
             errors=$(grep -E 'error:|FAILED|What went wrong|Exception|Caused by|^\s+at dev\.' /tmp/playtest/gradle.log | head -60)
             echo "::error title=Play test did not run::$(printf '%s' "$errors" | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
           fi
+      - name: Show server-side logs
+        if: ${{ !cancelled() }}
+        run: |
+          echo '--- harness'; tail -n 80 /tmp/playtest/harness.log
+          echo '--- vault'; grep -v ' OK ' /tmp/playtest/vault.log | tail -n 40
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:

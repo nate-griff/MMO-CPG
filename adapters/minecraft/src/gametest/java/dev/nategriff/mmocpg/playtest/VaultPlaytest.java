@@ -49,11 +49,14 @@ public class VaultPlaytest implements FabricClientGameTest {
         }
     };
     private boolean failed;
+    private volatile long lastProgress = System.nanoTime();
+    private volatile boolean finished;
     private ClientGameTestContext context;
 
     @Override
     public void runTest(ClientGameTestContext context) {
         this.context = context;
+        startWatchdog();
         harness("seed");
         try {
             try (TestSingleplayerContext world = context.worldBuilder()
@@ -65,7 +68,9 @@ public class VaultPlaytest implements FabricClientGameTest {
                 Consumer<String> command = c -> world.getServer().runCommand(c);
                 waitForWorld();
                 scenario("link the mod to the vault", this::link);
-                scenario("singleplayer: import and check out", () -> roundTrip(command, "singleplayer"));
+                // Claim is only played on the server below: in singleplayer the mod blocks the
+                // render thread on a world save, which deadlocks the framework's lock-step ticking.
+                scenario("singleplayer: import and start a checkout", () -> roundTrip(command, "singleplayer", false));
                 scenario("#118 an item the vault rejects must survive import", () -> rejectedItemSurvives(command));
             }
 
@@ -78,11 +83,12 @@ public class VaultPlaytest implements FabricClientGameTest {
                 command.accept("op @a");
                 command.accept("gamemode survival @a");
                 context.waitTicks(20);
-                scenario("dedicated server: import and check out", () -> roundTrip(command, "server"));
+                scenario("dedicated server: import, check out and claim", () -> roundTrip(command, "server", true));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
             }
         } finally {
+            finished = true;
             writeReport();
         }
         if (failed) {
@@ -110,7 +116,7 @@ public class VaultPlaytest implements FabricClientGameTest {
         closeScreen();
     }
 
-    private void roundTrip(Consumer<String> command, String name) {
+    private void roundTrip(Consumer<String> command, String name, boolean claim) {
         harness("reset");
         stock(command,
             "minecraft:diamond 5",
@@ -124,6 +130,11 @@ public class VaultPlaytest implements FabricClientGameTest {
             && stored("minecraft:iron_sword", 1));
 
         startCheckout(name);
+        if (!claim) {
+            check("the checkout started and offers Claim", widgetActive("Claim"));
+            closeScreen();
+            return;
+        }
         press("Claim");
         await("all three items back in the inventory", () -> count("minecraft:diamond") == 5
             && count("minecraft:coal") == 12 && count("minecraft:iron_sword") == 1);
@@ -282,6 +293,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private void press(String label) {
+        lastProgress = System.nanoTime();
         System.out.println("PLAYTEST   press " + label);
         await("button '" + label + "'", () -> widgetActive(label));
         click(widget(label));
@@ -304,6 +316,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private void shot(String name) {
+        lastProgress = System.nanoTime();
         System.out.println("PLAYTEST   screenshot " + name);
         context.takeScreenshot(name);
     }
@@ -379,10 +392,61 @@ public class VaultPlaytest implements FabricClientGameTest {
         } catch (Throwable t) {
             failed = true;
             report.add("  FAIL: " + t.getMessage());
+            describeScreen();
             shot("failure-" + name.replaceAll("[^a-zA-Z0-9]+", "-"));
             context.runOnClient(mc -> mc.gui.setScreen(null));
             context.waitTicks(10);
         }
+    }
+
+    /** A screenshot in words, readable from the CI log. */
+    private void describeScreen() {
+        context.runOnClient(mc -> {
+            Screen screen = mc.gui.screen();
+            report.add("  screen: " + (screen == null ? "none" : screen.getTitle().getString()));
+            report.add("  widgets: " + widgets(mc).stream()
+                .map(w -> "[" + w.getMessage().getString() + (w.active ? "" : " (disabled)") + "]").toList());
+            List<String> inventory = new ArrayList<>();
+            for (int i = 0; mc.player != null && i < mc.player.getInventory().getContainerSize(); i++) {
+                ItemStack stack = mc.player.getInventory().getItem(i);
+                if (!stack.isEmpty()) {
+                    inventory.add(BuiltInRegistries.ITEM.getKey(stack.getItem()) + " x" + stack.getCount());
+                }
+            }
+            report.add("  inventory: " + inventory);
+        });
+        report.add("  vault: " + vaultState());
+    }
+
+    /**
+     * A blocked render or server thread stops the test thread too, so no await can
+     * time out. Fail fast from outside, printing where every game thread is stuck.
+     */
+    private void startWatchdog() {
+        Thread watchdog = new Thread(() -> {
+            while (!finished) {
+                if (System.nanoTime() - lastProgress > Duration.ofSeconds(90).toNanos()) {
+                    System.out.println("PLAYTEST HUNG: no progress for 90 seconds");
+                    Thread.getAllStackTraces().forEach((thread, stack) -> {
+                        if (thread.getName().matches("(Render|Server|Test) thread.*")) {
+                            System.out.println("PLAYTEST thread " + thread.getName() + " " + thread.getState());
+                            for (StackTraceElement frame : stack) {
+                                System.out.println("PLAYTEST     at " + frame);
+                            }
+                        }
+                    });
+                    System.out.flush();
+                    Runtime.getRuntime().halt(3);
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "playtest-watchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
     }
 
     private void check(String what, boolean ok) {
@@ -398,6 +462,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     private void await(String what, int seconds, BooleanSupplier condition) {
         long deadline = System.nanoTime() + seconds * 1_000_000_000L;
         while (!condition.getAsBoolean()) {
+            lastProgress = System.nanoTime();
             if (System.nanoTime() > deadline) {
                 throw new AssertionError("timed out waiting for " + what);
             }
