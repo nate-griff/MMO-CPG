@@ -29,6 +29,8 @@ internal sealed class FakeGame : IGameWorld, IDisposable
 
     public FakeGame(StatefulVault vault) => this.vault = vault;
 
+    public string DeliveriesPath => Path.Combine(this.folder, "deliveries.json");
+
     public void Dispose() => Directory.Delete(this.folder, recursive: true);
 
     /// <summary>What a save file holds.</summary>
@@ -74,7 +76,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.FarmId = farmId;
         this.Inventory = file.Inventory.ToList();
         this.Data = file.Data;
-        var deliveries = new DeliveryStore(Path.Combine(this.folder, "deliveries.json"));
+        var deliveries = new DeliveryStore(this.DeliveriesPath);
         this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now);
         this.Adapter.OnSaveLoaded(farmId, this.Data, this.Mods);
         await this.Adapter.SyncAsync();

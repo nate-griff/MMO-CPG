@@ -2,7 +2,10 @@ namespace MmoCpg.Stardew.Core;
 
 public sealed partial class StardewAdapter
 {
+    private const string UnreadableRecords = "the delivery records file (MmoCpg/deliveries.json) cannot be read";
+
     private int ordering;
+    private string? lastSealedWarning;
 
     /// <summary>The parcels of the loaded farm.</summary>
     public IReadOnlyList<ParcelData> Parcels => this.farm?.Delivery.Parcels ?? Array.Empty<ParcelData>();
@@ -38,7 +41,7 @@ public sealed partial class StardewAdapter
         var current = this.farm!;
         if (!current.Delivery.Parcels.Any(p => !p.Sealed))
         {
-            this.game.Tell("No parcel has arrived.");
+            this.game.Tell(current.Delivery.WhySealed() is { } why ? Explain(why) : "No parcel has arrived.");
             return;
         }
         var given = current.Delivery.Open(this.game.Give);
@@ -72,7 +75,9 @@ public sealed partial class StardewAdapter
                 OrderOutcome.NothingToSend => "There is nothing in your vault to deliver.",
                 OrderOutcome.AlreadyOnItsWay => "A delivery is already on its way.",
                 OrderOutcome.OnAnotherFarm => "Another farm's delivery is still open. Load that farm, or wait a few minutes.",
-                OrderOutcome.NotRecorded => "The order could not be written to disk, so nothing was taken from the vault.",
+                OrderOutcome.NotRecorded => this.deliveries.CanRead
+                    ? "The order could not be written to disk, so nothing was taken from the vault."
+                    : $"Nothing was taken from the vault: {UnreadableRecords}.",
                 OrderOutcome.Refused => "The vault would not send it.",
                 _ => "Could not reach the vault. Nothing was delivered.",
             });
@@ -82,6 +87,26 @@ public sealed partial class StardewAdapter
             Interlocked.Exchange(ref this.ordering, 0);
         }
     }
+
+    /// <summary>Says once why a parcel will stay sealed until the player does something.</summary>
+    private void AnnounceSealed(Farm current)
+    {
+        var why = current.Delivery.WhySealed();
+        var warning = why is null or SealedReason.WaitingForVault ? null : Explain(why.Value);
+        if (warning is not null && warning != this.lastSealedWarning)
+        {
+            this.messages.Enqueue(warning);
+        }
+        this.lastSealedWarning = warning;
+    }
+
+    private static string Explain(SealedReason why) => why switch
+    {
+        SealedReason.NoRecord => "A parcel is sealed: this computer has no record of ordering it. Load this farm on the computer that ordered it.",
+        SealedReason.OtherVault => "A parcel is sealed: it was ordered with another vault or account. Link that one again to open it.",
+        SealedReason.UnreadableRecords => $"A parcel is sealed: {UnreadableRecords}.",
+        _ => "A parcel is waiting for the vault to confirm it.",
+    };
 
     private void TellDeliveryNews(Farm current)
     {
