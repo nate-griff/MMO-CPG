@@ -718,18 +718,6 @@ func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queri
 	return session, nil
 }
 
-// decodeLiveItemStates reads Heartbeat's {"items": [...]} body. Reconcile
-// decodes its own, because it also takes a claimId.
-func decodeLiveItemStates(r *http.Request) ([]liveItemState, error) {
-	var req struct {
-		Items []liveItemState `json:"items"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return nil, err
-	}
-	return req.Items, nil
-}
-
 // writeSessionStateError maps the shared failure modes of Heartbeat/Reconcile
 // onto status codes.
 func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
@@ -750,13 +738,24 @@ func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
 // updated items but not the timestamp would leave a live session looking
 // abandoned (items force-Locked), and the reverse would keep a dead session
 // looking healthy forever.
+//
+// Once a session is claimed, only the claiming client's reports change its
+// items. A heartbeat with another claimId is refused with a 409. One with no
+// claimId still keeps the session alive, because adapters that predate this
+// field send none for sessions they do hold, but its items are ignored: they
+// could only lower what the vault has on record, and the claiming client's final
+// report settles them anyway. An unclaimed session ignores claimId.
 func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	states, err := decodeLiveItemStates(r)
-	if err != nil {
+	var req struct {
+		Items   []liveItemState `json:"items"`
+		ClaimID string          `json:"claimId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	states := req.Items
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -783,6 +782,13 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
 	}
+	if session.ClaimID.Valid && session.ClaimID.String != req.ClaimID {
+		if req.ClaimID != "" {
+			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			return
+		}
+		states = nil
+	}
 	if err := applyLiveState(ctx, txQueries, states); err != nil {
 		writeSessionStateError(w, err, "failed to apply item state")
 		return
@@ -802,7 +808,7 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // to send something like a random UUID (36).
 const maxClaimIDLength = 64
 
-// sessionClaimedMessage is the plain-text 409 body for both Claim and
+// sessionClaimedMessage is the plain-text 409 body for Claim, Heartbeat and
 // Reconcile when a different client holds the session.
 const sessionClaimedMessage = "session was claimed by another game client"
 
