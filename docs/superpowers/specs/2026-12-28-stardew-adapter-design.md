@@ -89,17 +89,7 @@ Coins are earned by selling and spent by buying. Selling uses the item up.
 
 Gems and ores stay out because the game can produce some of them with no further effort, and Minecraft pays 2,200 coins for a diamond.
 
-**Shared types** must obey custody rule 7: the lowest buy price of a type, across games, stays above its highest sell price. Against today's Minecraft defaults:
-
-| Type | Stardew sell price must be under | Stardew buy price must be over |
-|---|---|---|
-| Potato | 6 | 2 |
-| Beetroot | 6 | 2 |
-| Carrot | 8 | 3 |
-| Wheat | 28 | 13 |
-| Pumpkin | 360 | 120 |
-
-Types only Stardew has, such as parsnip or cauliflower, are priced freely. Starting prices should be low and hand-tuned, because a developed farm grows crops by the thousand. The price table is written for this project, not copied from the game's data.
+**Prices** follow [crop pricing](../../economy/crop-pricing.md): a farm tile earns about the same per hour of real play in Stardew as in Minecraft, and a crop's buy price stays above its highest sell price in every game (custody rule 7). The price table is written for this project, not copied from the game's data.
 
 **Stardew gold** has no exchange with coins. Late-game gold is plentiful enough to swamp the coin economy.
 
