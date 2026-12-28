@@ -1,6 +1,6 @@
 # Minecraft Adapter
 
-The Minecraft adapter is a client-side [Fabric](https://fabricmc.net/) mod that lets you push items from your Minecraft world into your vault and pull them back out, entirely from in-game — no web dashboard required for day-to-day use. It's the [Roadmap](Roadmap) Phase 1 anchor-game adapter: the first proof that the vault's canonical item schema holds up against a real game.
+The Minecraft adapter is a [Fabric](https://fabricmc.net/) mod that lets you push items from your Minecraft world into your vault and pull them back out, entirely from in-game — no web dashboard required for day-to-day use. It's the [Roadmap](Roadmap) Phase 1 anchor-game adapter: the first proof that the vault's canonical item schema holds up against a real game.
 
 See [Games](Games) for where Minecraft stands against the citizenship-tier framework, and [Roadmap](Roadmap)'s Phase 1 / Phase 1.5 / Phase 1.6 entries for what's implemented now versus what's planned next.
 
@@ -27,7 +27,7 @@ Everything happens in a single in-game screen (default keybind **V**, or type **
 1. Install Fabric Loader for Minecraft 26.2 following [Fabric's own instructions](https://fabricmc.net/use/).
 2. Download `fabric-api-*.jar` for 26.2 and drop it in your `mods` folder.
 3. Download the latest `mmo-cpg-minecraft-*.jar` from this repo's [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and drop it in the same `mods` folder. (Every tagged release — including betas and release candidates — publishes this jar automatically; see [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md) if you're building from source instead.)
-4. Launch Minecraft with the Fabric profile. The mod has no server-side component to install for Phase 1 — see [Multiplayer and server-side caveats](#multiplayer-and-server-side-caveats) below for what that does and doesn't mean.
+4. Launch Minecraft with the Fabric profile. In `v0.1.2` the mod runs on the player's side only. On `main`, newer than `v0.1.2`, the same jar can also be installed on a dedicated server — see [Multiplayer and server-side caveats](#multiplayer-and-server-side-caveats) below.
 
 The newest release is [v0.1.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.1.2) (2026-12-28). Anything this page marks as on `main` is newer than it.
 
@@ -65,6 +65,8 @@ Linking only needs to happen once per Minecraft installation/profile — the mod
 
 A link works only with the vault address it was made for, and lapses after 90 days unused; link again if it does. **Unlink all games** on the dashboard revokes every link. Don't unlink in the middle of a checkout, or its items can end up Locked until an admin returns them. The mod warns you if a vault on another machine uses `http://`, because your link would be sent unencrypted.
 
+On `main`, newer than `v0.1.2`, the dashboard shows what you are linking before you confirm it, each link is for one game, **Linked servers** lists the game servers that can use your vault (each with **Remove**), and **Unlink all games** removes those too.
+
 ## Using it in-game
 
 ### My Vault
@@ -86,14 +88,14 @@ Two things happen on this tab, depending on whether you already have an active c
 - **No active session:** pick which vault items you want to bring into this world (checkboxes again, same pattern as Import — ineligible items are shown greyed out with the reason why), then **Start Checkout**. This calls the same session-creation flow the web dashboard uses — you don't need to visit the dashboard at all for a normal checkout.
 - **Active session:** a **Claim** button appears. Clicking it spawns the session's items directly into your inventory via a server-side `/give`, then closes the checkout out on the vault side ("Claimed — vault session closed").
 
-Claim gives only what fits in your inventory. A stack too big even for an empty inventory is given in part, and the rest stays in your vault. An item that is sent but does not show up within about 16 seconds is Locked until an admin returns or discards it.
+Claim gives only what fits in your inventory. A stack too big even for an empty inventory is given in part, and the rest stays in your vault. On `main`, newer than `v0.1.2`, an item with an enchantment your game version does not have stays in your vault (the status line names it), and items can only be checked out into the game they came from. An item that is sent but does not show up within about 16 seconds is Locked until an admin returns or discards it.
 
 You can also start a checkout from the web dashboard and claim it in-game (or vice versa, for the parts of the flow that support it) — either way ends at the same Claim step. **Claim a dashboard-started checkout within about an hour:** if nothing in the game has claimed it by then, the vault treats it as abandoned and puts the items back in your vault as `Stored` (nothing is lost).
 
-**If the game closes or crashes mid-claim.** The mod records that a claim is under way on disk, so after a restart the session shows a disabled **Claim in progress...** button instead of a fresh **Claim** — so it doesn't re-send the `/give`s and hand you the items twice. If the items were given but the vault wasn't told, you'll see **Retry closing session** instead; press it to finish telling the vault. Its outcomes:
+**If the game closes or crashes mid-claim.** The mod records that a claim is under way on disk, so after a restart the session shows a disabled **Claim in progress...** button instead of a fresh **Claim** — so it doesn't re-send the `/give`s and hand you the items twice. On `main`, newer than `v0.1.2`, the mod also sends the final report itself once it can reach the vault again, even after the items were Locked. If the items were given but the vault wasn't told, you'll see **Retry closing session** instead; press it to finish telling the vault. Its outcomes:
 
 - **Claimed — vault session closed** — done.
-- **Nothing to retry — already closed** — the vault had already closed the session on its own (for example, it hadn't heard from the game for a while). Nothing more to do.
+- **Nothing to retry — already closed** — the vault had already closed the session on its own (for example, it hadn't heard from the game for a while). Nothing more to do (if something is missing, ask a vault admin).
 - **Session no longer exists** — the vault has no record of that session any more (for example, its database was reset). Nothing more to do.
 - Any other error (a network problem, a vault restart) leaves the button in place so you can try again.
 
@@ -102,9 +104,9 @@ You can also start a checkout from the web dashboard and claim it in-game (or vi
 Buy and sell an allowlisted set of resources for vault coins. The default list is about 160 resources — ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items — priced from a table the maintainer tuned (see [Economy](Economy)). A vault operator can retune every price and the list itself from the [Admin Dashboard](Admin-Dashboard).
 
 - A quantity toggle (**x1 / x16 / x64**) applies to every Buy/Sell button on the list.
-- **Sell from Inventory** sells the stacks in your inventory that the shop buys. It leaves worn armor, anything the shop does not buy, and any stack with a name, trim or other data the vault does not store.
+- **Sell from Inventory** sells the stacks in your inventory that the shop buys. It leaves worn armor, anything the shop does not buy, and any stack with a name, trim or other data the vault does not store. On `main`, newer than `v0.1.2`, it keeps enchanted stacks too, including from a single row's inventory sale.
 - The listing scrolls (mouse wheel) if there are more resources than fit on screen at once.
-- Buying needs a free vault slot for each new stack, and enough coins; selling needs the item to be in your vault (or, in Inventory mode, in your inventory).
+- Buying needs a free vault slot for each new stack, and enough coins; selling needs the item to be in your vault (or, in Inventory mode, in your inventory). On `main`, newer than `v0.1.2`, a vault item can only be sold in the game it came from.
 
 ### Your coin balance
 
@@ -112,14 +114,26 @@ Shown in the bottom-right corner during normal gameplay — no need to open the 
 
 ## Multiplayer and server-side caveats
 
-Phase 1 is a **client mod only** — there's no separate server-side plugin to install. That means:
+In `v0.1.2` the mod is **client only** — there's nothing to install on a server. That means:
 
 - **Singleplayer just works.** The mod talks to the vault directly from your world.
-- **A hosted/dedicated server also works today**, as long as you (or whoever's playing) has the right in-game permission — see below.
+- **A hosted/dedicated server without the mod also works**, as long as you (or whoever's playing) has the right in-game permission — see below. A server that runs the mod works differently; see [Playing on a server that runs the mod](#playing-on-a-server-that-runs-the-mod).
 - Claiming items and removing imported items are done via server-authoritative commands (`give`, `item`) issued through your own client connection — this requires **permission level 2** (cheats enabled in singleplayer, or `op` level 2+ on a server). Without it, the mod's requests are silently ignored by the server and nothing happens — check your permission level first if items aren't appearing.
 - **Vanilla singleplayer and vanilla dedicated servers use plain `give`/`item` by default**, and that's the setting to leave alone unless you know you need the exception below — an earlier version of this mod always sent a `minecraft:`-namespaced form and that actually broke vanilla outright (vanilla never registers a `minecraft:give`/`minecraft:item` alias for anything), so don't turn this on speculatively.
 - **If your server is Bukkit-family (Paper/Spigot) and runs a plugin that shadows `/give` or `/item`** (EssentialsX being the common case), set `"useNamespacedCommands": true` in `vault-config.json` (see [Pointing it at a non-default vault](#pointing-it-at-a-non-default-vault) above) — Bukkit-family servers register every vanilla command under both its bare name and a `minecraft:`-prefixed fallback specifically to resolve that kind of collision, so the namespaced form reaches vanilla's `give`/`item` even when a plugin has taken over the bare name. If you're seeing "unknown item" or "unknown command" errors on a plugin-heavy server, this is the first thing to check with your server admin.
-- **Trust model:** because Phase 1 is purely client-driven, nothing stops a player who has cheats/op on their own world from self-granting items before importing them. This is fine for a genuinely solo instance or a small group of people you trust — it is *not* yet hardened against a player trying to cheat a shared economy. [Roadmap](Roadmap) Phase 1.5 (a real server-side companion mod, replacing this mod's `give`/`item` command dispatch with a vault-validated protocol that needs no permission level at all) is what closes that gap for play on a server that runs it; see [Decisions](Decisions) #17/#17a for the reasoning. Until then, treat any shared vault instance the same way you'd treat giving someone `op` on your server. The vault trusts imports and sales from any mod linked to it ([Decisions](Decisions) #24), so give accounts only to people you would trust with that.
+- **Trust model:** because this mode is purely client-driven, nothing stops a player who has cheats/op on their own world from self-granting items before importing them. This is fine for a genuinely solo instance or a small group of people you trust — it is *not* yet hardened against a player trying to cheat a shared economy. On a server that runs the mod (on `main`), players need no `op`; see [Decisions](Decisions) #17/#17a for the reasoning. A vault still trusts imports and sales from any mod linked to it ([Decisions](Decisions) #24), including from a player's own world, so treat a shared vault the way you would treat giving someone `op`, and give accounts only to people you would trust with that.
+
+### Playing on a server that runs the mod
+
+On `main`, newer than `v0.1.2`; not in a release yet. With the mod on a dedicated Fabric server, the server moves items to and from the vault instead of your game, and you need no operator rights. Singleplayer worlds, and servers without the mod, work as above. The person running the server follows the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md), and the vault needs to be updated too.
+
+- **Link once per server.** Open the vault screen, choose **Link** and enter the code on the dashboard, which shows the server's name and your Minecraft name before you approve. A link ends after 90 days without use.
+- **Approve only servers you trust.** An approved server can do with your vault anything your own mod could, even while you are offline. You can remove it on the dashboard at any time.
+- You still need the mod yourself. An older mod does not know the server can do the work and still needs operator rights there.
+- From your inventory, the shop buys whole stacks only. Players in creative or spectator mode cannot import or sell from their inventory.
+- A checkout cannot be cancelled in the game. Claiming it closes it, and what does not fit goes back to the vault.
+- If the server has not answered in 30 seconds, the screen says the action may still go through, and offers **Check again** instead of repeating it.
+- The server has to run in online mode, unless it sits behind a proxy that checks accounts.
 
 ## Crashes and Locked items
 
@@ -127,7 +141,7 @@ While a claimed session is live, the mod checks in with the vault regularly. If 
 
 A checkout that has *never checked in* from a game is different: after about an hour the vault assumes nothing was ever handed to a game, so it simply returns the items to `Stored`.
 
-Items are also Locked when the mod sends them into the game and never sees them arrive. A vault admin returns or discards Locked items under **Locked items** on the admin site.
+Items are also Locked when the mod sends them into the game and never sees them arrive, and on `main` when it cannot confirm that an item you imported or sold really left your inventory (you died or left mid-check, or the totals do not add up); a held sale pays nothing. A vault admin returns or discards Locked items under **Locked items** on the admin site.
 
 ## Known limitations
 
@@ -137,7 +151,7 @@ Phase 1 is a working, tested round trip, but these are real edges — worth know
 - **Locked items need a vault admin** to release (above).
 - **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
 - **Update every install.** A mod older than the claim step does not take part in the claim lock.
-- **It isn't cheat-proof.** A player can still cheat through their own client, as the trust model above describes, until a server-side deployment exists ([Roadmap](Roadmap) Phase 1.5). The vault lets only one game client claim a session ([#89](https://github.com/nate-griff/MMO-CPG/issues/89)), which stops a second game window giving the same items, but it still assumes an honest client.
+- **It isn't cheat-proof.** A player can still cheat through their own client, as the trust model above describes, and a server that runs the mod does not change what a vault accepts from a player's own game. The vault lets only one game client claim a session ([#89](https://github.com/nate-griff/MMO-CPG/issues/89)), which stops a second game window giving the same items, but it still assumes an honest client.
 
 The item custody rules list [other places where the code doesn't meet them yet](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md#where-the-code-does-not-meet-these-yet).
 

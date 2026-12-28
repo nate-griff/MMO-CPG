@@ -43,7 +43,7 @@
                        │                  │
         ┌──────────────▼────┐      ┌──────▼─────────────┐
         │ Minecraft Adapter │      │  Stardew Adapter   │
-        │ (Fabric mod)      │      │  (SMAPI, planned)  │
+        │ (Fabric mod)      │      │  (SMAPI, early)    │
         └──────────────┬────┘      └───────┬────────────┘
                        │                   │
               Minecraft world or     The player's own
@@ -93,6 +93,7 @@ CanonicalItem {
   originGame: string               // where it was first minted, for provenance
   originItemId: string             // native id in the origin game, for debugging
   tags: string[]                   // free-form escape hatch for edge cases
+  vouchedBy: string                // on main: "client", "server:<id>" or "vault" (shop)
   vaultState: enum                 // Stored, CheckedOut, Consumed, Locked
   checkedOutTo: { gameId, sessionId } (optional)
 }
@@ -121,7 +122,7 @@ ImportRule {
 
 Illustration of what the schema can express: a ruleset could allow `Weapon > Sword/Axe/Bow`, deny `Weapon > Rifle/Pistol` outright (no native equivalent, and it's the platform's explicit design intent — see [Vision](Vision)), allow `BuildingBlock > *`, and cap `Weapon` tier at 7 (no importing a tier-10 endgame legendary as a day-one item).
 
-The vault checks only `allowed` and `maxTier` today; the subcategory lists and `translation` are stored but not read. The planned translation is one table per game into a shared item list ([Decisions](Decisions) #20).
+In `v0.1.2` the vault checks only `allowed` and `maxTier`; on `main` it also applies the subcategory lists. `translation` is stored but not read. The planned translation is one table per game into a shared item list ([Decisions](Decisions) #20).
 
 **What Phase 1 actually ships for Minecraft** is simpler: every category the catalog covers (`Weapon`, `Tool`, `Armor`, `Material`, `BuildingBlock`) is allowed with a tier cap of 10 — effectively uncapped, with no per-subcategory lists yet. What really limits an import is the item catalog: the vault refuses any native item that has no `GameItemMapping` row (see below), and the [Admin Backend](#admin-backend) is how an operator widens or narrows that set.
 
@@ -155,7 +156,7 @@ VaultCapacity {
 }
 ```
 
-A player's slot usage is their count of distinct `CanonicalItem` rows in `Stored`/`CheckedOut` state — one stack of 64 diamonds and one stack of 1 each cost a single slot, matching a native game inventory's stack-slot model. Any operation that would add a new stored item (import, checkout return, shop purchase) must check usage against `VaultCapacity.slots` first and reject if it would exceed it.
+A player's slot usage is their count of distinct `CanonicalItem` rows in `Stored`/`CheckedOut` state — one stack of 64 diamonds and one stack of 1 each cost a single slot, matching a native game inventory's stack-slot model. Any operation that would add a new stored item (import, checkout return, shop purchase) must check usage against `VaultCapacity.slots` first and reject if it would exceed it. On `main`, an import that adds to a stack which was checked out after the preview is still accepted, so a full vault can briefly hold one extra row, and stacks never merge across games or across who vouched for them (bought and imported ones stay apart).
 
 ### EconomyConfig and ShopListing
 
@@ -203,16 +204,16 @@ The tier of an imported item is computed **vault-side at import time** (never by
 ## 4. Checkout flow (the core loop)
 
 1. Player logs into the web dashboard via Discord OAuth.
-2. Player picks a destination game (for now this is to be only the game an item came from; [Decisions](Decisions) #34, not enforced yet). Dashboard calls the vault for that game's `ImportRule` set and evaluates every `Stored` item the player owns, marking each eligible/ineligible with a human-readable reason ("tier too high," "category not accepted," etc.) — this satisfies the "show me what could work before I commit" UX from the interview.
+2. Player picks a destination game (for now only the game an item came from; [Decisions](Decisions) #34, enforced on `main`). Dashboard calls the vault for that game's `ImportRule` set and evaluates every `Stored` item the player owns, marking each eligible/ineligible with a human-readable reason ("tier too high," "category not accepted," etc.) — this satisfies the "show me what could work before I commit" UX from the interview.
 3. Player selects which eligible items to bring. Vault creates a `CheckoutSession`, and flips those items to `CheckedOut`. No separate session token is issued; later calls use the player's session or adapter token.
 4. Player launches the game. The adapter mod authenticates the player (Discord-linked account) against the vault API, reads the active session (the vault names the native item for each), claims the session, and only then gives the items in-game. The vault lets only one game client claim a session. Phase 1's Minecraft mod does this from its [Checkout tab](Minecraft-Adapter#checkout) and closes the session as soon as the items are given.
-5. While the session is active, the adapter periodically (e.g., every 60s) reports a heartbeat + current item state (durability, consumed, quantity changes) back to the vault. This is the anti-dupe backbone: the vault always knows which items are "hot" and where.
+5. While the session is active, the adapter periodically (e.g., every 60s) reports a heartbeat + current item state (durability, consumed, quantity changes) back to the vault. This is the anti-dupe backbone: the vault always knows which items are "hot" and where. On `main`, only the client that claimed a session can change its items with a heartbeat, and a report never raises an item's durability.
 6. On logout, the adapter sends a final reconciliation: what's left, in what state. Vault updates the canonical records and flips them back to `Stored` (or `Consumed`/`Locked` as appropriate).
 7. **Crash/abandon case:** if heartbeats stop without a clean reconciliation, the vault does **not** guess. A background sweeper (every 60 seconds) judges each `Active` session by two independent rules:
-   - **A session that has heartbeated at least once** and then goes quiet for **5 minutes** is marked `Abandoned` and its items flip to `Locked` — not back to `Stored`, and not left `CheckedOut`. They were live in a game the vault lost contact with, so their true state is unknown; locked items are excluded from any new checkout until a manual reconciliation step runs. Losing convenience temporarily is an acceptable trade for never risking a dupe.
+   - **A session that has heartbeated at least once** and then goes quiet for **5 minutes** is marked `Abandoned` and its items flip to `Locked` — not back to `Stored`, and not left `CheckedOut`. They were live in a game the vault lost contact with, so their true state is unknown; locked items are excluded from any new checkout until a manual reconciliation step runs (on `main`, the claiming client's late report also settles them). Losing convenience temporarily is an acceptable trade for never risking a dupe.
    - **A session that has never heartbeated** — in Phase 1, typically a checkout started from the dashboard and never claimed in a game — is only judged stale after **1 hour**, and on the assumption that it never handed anything to a live game, its items go straight back to `Stored` instead of `Locked`. The mod claims the session before its first give, which counts as a heartbeat.
 
-   A vault restart doesn't manufacture false positives: the vault can't tell "the game died" from "the vault was down", so for one heartbeat window after each start it measures silence from its own start time. An admin returns or discards a `Locked` item on the admin site. An item an adapter reports as `unconfirmed` on reconcile is also Locked. That is the recovery design for now — see [Decisions](Decisions) #28.
+   A vault restart doesn't manufacture false positives: the vault can't tell "the game died" from "the vault was down", so for one heartbeat window after each start it measures silence from its own start time. An admin returns or discards a `Locked` item on the admin site. An item an adapter reports as `unconfirmed` on reconcile is also Locked, as is, on `main`, an import or sale whose removal from the game could not be confirmed. That is the recovery design for now — see [Decisions](Decisions) #28.
 
    The client side has a matching duty: an adapter must remember a claim that has started (surviving a crash and restart) so it can never hand the same session's items out twice, and must be able to finish telling the vault afterwards. The Minecraft adapter does both — see [Minecraft Adapter](Minecraft-Adapter#checkout).
 
@@ -233,7 +234,7 @@ Practical implications for "not a weekend project to set up":
 
 ## 6. API sketch (vault service, REST)
 
-As shipped in Phase 1 (v0.1.2). Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds). Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused.
+As shipped in Phase 1 (v0.1.2). Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds), or, on `main`, a game server's credential for a player who approved it. Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused. On `main`, a token works for one game only: another game's routes and sessions answer `403`, while whole-vault reads stay open and the dashboard is not limited.
 
 ```
 GET    /healthz                                  # liveness
@@ -245,6 +246,7 @@ POST   /auth/logout
 
 # Device linking (a mod links itself to a player) — unauthenticated by design
 POST   /api/adapter/link/start                   # mod requests a one-time code (IP rate-limited)
+                                                 #   on main takes {gameId} (none means minecraft)
 POST   /api/adapter/link/poll                    # mod polls until the code is confirmed; code travels
                                                  #   in the body, never the URL
 GET    /api/shop/{gameId}                        # public price list for a game
@@ -264,11 +266,24 @@ POST   /api/games/{gameId}/eligibility           # which items would a game acce
 POST   /api/sessions                             # create a CheckoutSession
 GET    /api/sessions/{id}                        # session + items
 POST   /api/sessions/{id}/claim                  # adapter claims the session before its first give
-POST   /api/sessions/{id}/heartbeat              # adapter reports live item state
+POST   /api/sessions/{id}/heartbeat              # keeps the session alive; takes claimId and item state
 POST   /api/sessions/{id}/reconcile              # adapter reports final state, closes the session
 POST   /api/shop/{gameId}/buy                    # spend coins on a listed resource
 POST   /api/shop/{gameId}/sell                   # sell a resource held in the vault
+                                                 #   (on main, only goods that came from that game)
 POST   /api/shop/{gameId}/sell-direct            # sell straight from the game inventory
+
+# On main, newer than v0.1.2
+POST   /api/players/me/items/import/hold         # record a removal the adapter could not confirm
+POST   /api/players/me/link-device/preview       # what a code would link (dashboard only)
+GET    /api/players/me/links                     # linked game servers (dashboard only)
+DELETE /api/players/me/links/{serverId}          # remove one (dashboard only)
+
+# On main: a game server, with its own credential
+POST   /api/server/link/start                    # ask for a code for one of its players
+POST   /api/server/link/poll                     # wait for the player to approve it
+GET    /api/server/players/{subjectId}           # is this player linked
+POST   /api/server/players/{subjectId}/unlink    # drop the link
 ```
 
 Request bodies are capped at 1 MiB on every route, and one import request carries at most 64 items. `reconcile` answers distinguishably so an adapter knows whether to keep retrying: `200` (closed — including an already-closed session, so replays are safe), `404` (no such session — nothing to retry), and `409`, which has **two causes told apart by the response body**: a JSON body whose `error` says the session *was abandoned* (the sweeper closed it — nothing to retry), versus a plain-text "one or more items are no longer checked out" (the session is still `Active`; the report didn't match the vault's item state and was rolled back). An adapter must not treat every `409` as terminal. (Auction house endpoints deliberately omitted — unscheduled backlog item, see [Roadmap](Roadmap) Phase 6 and [Economy](Economy).)
@@ -288,9 +303,13 @@ GET  /admin/shop/{gameId}                        # a game's ShopListing rows
 PUT  /admin/shop/{gameId}                        # replace them
 GET  /admin/locked-items                         # items the vault could not account for
 POST /admin/locked-items/{id}/resolve            # return to the vault, or discard
+GET  /admin/servers                              # game servers (on main)
+POST /admin/servers                              # add one; the secret is returned once
+POST /admin/servers/{id}/rotate                  # new secret, players stay linked
+POST /admin/servers/{id}/revoke                  # end the server and its approvals
 ```
 
-Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. A save built on an older copy of the list is refused with `409` (`ETag` and `If-Match`); a `PUT` without `If-Match` still overwrites. See [Admin Dashboard](Admin-Dashboard#editing-safely).
+Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. A save built on an older copy of the list is refused with `409` (`ETag` and `If-Match`; on `main` for the economy config too); a `PUT` without `If-Match` still overwrites. See [Admin Dashboard](Admin-Dashboard#editing-safely).
 
 ## 7. Trade-offs made explicit
 

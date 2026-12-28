@@ -45,6 +45,8 @@ Your data lives in a Docker volume (`vault-data`, mounted at `/data`) that survi
 
 Players install the mod from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) (see [Minecraft Adapter](Minecraft-Adapter)) and point it at your vault with the **Vault Settings** button on the Minecraft title screen. Use your `BASE_URL`; for anything on the internet that means an `https://` address.
 
+On `main`, newer than `v0.1.2`, the same jar can also go on a dedicated Fabric server, so that players need no operator rights. Add the server under **Game servers** on the [Admin Dashboard](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
+
 ## Putting it on the internet
 
 The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudflare Tunnel, …) in front of it that terminates HTTPS and forwards to the vault's `PORT`. Two things to know:
@@ -86,7 +88,7 @@ Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<versio
 
 ### Upgrade notes
 
-**Upgrading past `v0.1.2` (on `main`):** the vault applies migration `00009`, for safe retries. Update the vault and the mod to get them; older mods keep working as before.
+**Upgrading past `v0.1.2` (on `main`): update the vault first, then servers and players.** At startup the vault applies migrations `00009` to `00013`. Older mods keep working against the new vault, and existing links become Minecraft links, so nobody has to link again. Players need the new mod to use a server's vault, and a server with the new mod needs the new vault. Stacks may take more slots, because items vouched for by different callers no longer join. See [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
 
 **Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default. Existing game links carry over; one unused for 90 days has to be made again (on an older mod, delete `config/mmocpg/adapter-token.json` first, or update).
 

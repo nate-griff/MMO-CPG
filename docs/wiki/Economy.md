@@ -25,7 +25,7 @@ Coins are earned by selling allowlisted resources through the [resource shop](#r
 
 ## Vault storage capacity
 
-The vault has a slot limit, not unlimited storage — this is a deliberate scarcity mechanic, not an implementation shortcut. A stored stack of one item type (a stack of diamonds, one pipe pistol, that pistol's ammo) each cost one slot, regardless of the quantity within the stack — this mirrors a native in-game inventory's stack-slot model, not a raw item count.
+The vault has a slot limit, not unlimited storage — this is a deliberate scarcity mechanic, not an implementation shortcut. A stored stack of one item type (a stack of diamonds, one pipe pistol, that pistol's ammo) each cost one slot, regardless of the quantity within the stack — this mirrors a native in-game inventory's stack-slot model, not a raw item count. On `main`, stacks of the same item stay apart if they came from different games or were vouched for by different callers (bought, imported by your own game, or imported by a server).
 
 **Default curve (Phase 0.5, see [Decisions](Decisions) #15):** 25 starting slots. Expansion is purchased with coins in +5-slot bands, cost growing exponentially — `cost(band) = round(50 * 1.15^(band-1))` coins, i.e. 50, 57, 66, 76, 87, 101, 116, 133, 153, 176, ... — up to a 1000-slot ceiling that functions as a distant soft-cap rather than a realistic target, given the growth rate. These are still defaults, not fixed constants: all of it (`EconomyConfig` — starting slots, band size, cost curve, max) is set per-instance through the [Admin Backend](Architecture#admin-backend).
 
@@ -37,7 +37,7 @@ A limited, per-game, curated shop — **resources only**. Ores, ammunition compo
 
 Rules that hold for every game's shop, not just balancing details:
 - **Sell price ≠ buy price, and buy is always the more expensive direction.** Not 1:1 in either direction — round-tripping (sell then immediately buy back) should be a losing trade, so the shop can't be used to launder coins into infinite items or vice versa.
-- **No loop across games.** The lowest buy price of an item type, across all games, stays above its highest sell price ([Decisions](Decisions) #21). Not checked yet; only one game has prices.
+- **No loop across games.** The lowest buy price of an item type, across all games, stays above its highest sell price ([Decisions](Decisions) #21). On `main`, the vault refuses a price save that would break this.
 - **Both prices sit below the item's native in-game economy value.** The shop should never be the *best* way to acquire or offload a resource inside that game — playing the game normally should always beat routing through the vault. This keeps the shop a cross-game bridge, not a replacement for each game's own economy.
 - **Curated allowlist, not "everything sellable."** Each game adapter defines its own small set of shop-eligible resources (e.g. Minecraft: the common ores + a few building blocks; Fallout: ammo components + junk/building materials; Stardew: base crops). A large, deliberately maintained allowlist is part of what [Games](Games) calls First/Second-class citizenship.
 - **Available both on the web dashboard and in-game**, for games with a native-UI vault integration (first-class citizenship). Games without one still get the web dashboard shop.
@@ -51,6 +51,20 @@ Minecraft ships **161 resource listings** out of the box: ores and ingots, crops
 Each item's `tier` (its 1–10 rarity band, see [Architecture](Architecture)'s `GameItemMapping`) is derived from its sell price by one documented rule — `tier = clamp(floor(2 × ln(sellPrice)), 1, 10)` — so a more valuable resource always sits in an equal-or-higher tier. Tools, weapons, and armor are tiered separately, by Minecraft's real tech ladder.
 
 **These numbers are a starting point, not a balanced economy.** They were tuned by hand and have not yet been play-tested at scale; expect them to move. An operator can retune any of it from the [Admin Dashboard](Admin-Dashboard) without a code change. (Upgrades are careful not to overwrite that: the migration that aligned the original eleven items with this table only touches rows still at their old shipped defaults.)
+
+### Stardew Valley's default table (on `main`, not released)
+
+Seven crops, normal quality only. An operator can change the prices on the admin page.
+
+| Crop | Sell | Buy |
+|---|---|---|
+| Parsnip | 2 | 6 |
+| Potato | 2 | 6 |
+| Beetroot | 2 | 6 |
+| Carrot | 3 | 8 |
+| Cauliflower | 6 | 16 |
+| Wheat | 13 | 28 |
+| Pumpkin | 120 | 360 |
 
 ## Auction house (long-term, unscheduled)
 
