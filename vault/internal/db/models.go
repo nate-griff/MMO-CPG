@@ -36,6 +36,7 @@ type CanonicalItem struct {
 	CheckedOutToGameID    sql.NullString `json:"checked_out_to_game_id"`
 	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
 	CreatedAt             time.Time      `json:"created_at"`
+	VouchedBy             string         `json:"vouched_by"`
 }
 
 type CheckoutSession struct {
@@ -142,4 +143,5 @@ type WalletTransaction struct {
 	BalanceAfter int64     `json:"balance_after"`
 	Reason       string    `json:"reason"`
 	CreatedAt    time.Time `json:"created_at"`
+	VouchedBy    string    `json:"vouched_by"`
 }
