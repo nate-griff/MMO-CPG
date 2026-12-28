@@ -244,18 +244,6 @@ func importOneTx(
 	item importItemRequest,
 	mapping db.GameItemMapping,
 ) (models.CanonicalItem, *importRejection, error) {
-	used, err := txQueries.CountStoredItemsByOwner(ctx, playerID)
-	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to check vault capacity: %w", err)
-	}
-	cap, err := txQueries.GetVaultCapacityByPlayerID(ctx, playerID)
-	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to load vault capacity: %w", err)
-	}
-	if !economy.HasCapacity(used, cap.Slots) {
-		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
-	}
-
 	params, err := importedItemParams(playerID, gameID, item, mapping)
 	if err != nil {
 		return models.CanonicalItem{}, nil, err
@@ -300,6 +288,20 @@ func importOneTx(
 			return models.CanonicalItem{}, nil, fmt.Errorf("failed to check for an existing stack: %w", err)
 		}
 		// sql.ErrNoRows: no matching Stored row yet, fall through to mint below.
+	}
+
+	// Only a new row takes a slot, so a full vault still accepts more of a
+	// stack it already holds (handled above).
+	used, err := txQueries.CountStoredItemsByOwner(ctx, playerID)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to check vault capacity: %w", err)
+	}
+	cap, err := txQueries.GetVaultCapacityByPlayerID(ctx, playerID)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to load vault capacity: %w", err)
+	}
+	if !economy.HasCapacity(used, cap.Slots) {
+		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
 	row, err := txQueries.CreateCanonicalItem(ctx, params)
