@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getAdminShopListings, putAdminShopListings } from "../../adminApi";
+import { AdminEditConflictError, getAdminShopListings, putAdminShopListings } from "../../adminApi";
 import type { ShopListing } from "../../api";
 
 // RawRow tracks sellPrice/buyPrice as the raw text of their <input>s rather
@@ -63,6 +63,7 @@ function validateRow(row: RawRow): { values: ShopListing | null; errors: RowErro
     const n = Number(sellText);
     if (!Number.isFinite(n)) errors.sellPrice = "Sell price must be a number.";
     else if (n < 0) errors.sellPrice = "Sell price must be zero or greater.";
+    else if (!Number.isInteger(n)) errors.sellPrice = "Sell price must be a whole number.";
     else sellPrice = n;
   }
 
@@ -74,12 +75,20 @@ function validateRow(row: RawRow): { values: ShopListing | null; errors: RowErro
     const n = Number(buyText);
     if (!Number.isFinite(n)) errors.buyPrice = "Buy price must be a number.";
     else if (n < 0) errors.buyPrice = "Buy price must be zero or greater.";
+    else if (!Number.isInteger(n)) errors.buyPrice = "Buy price must be a whole number.";
     else buyPrice = n;
   }
 
   if (Object.keys(errors).length > 0) return { values: null, errors };
   return {
-    values: { category: row.category, subcategory: row.subcategory, sellPrice: sellPrice!, buyPrice: buyPrice! },
+    // Trimmed because the vault matches these names exactly: a stray space
+    // would make a listing no item belongs to.
+    values: {
+      category: row.category.trim(),
+      subcategory: row.subcategory.trim(),
+      sellPrice: sellPrice!,
+      buyPrice: buyPrice!,
+    },
     errors,
   };
 }
@@ -90,11 +99,17 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The version of the list these rows started from, sent back on save.
+  const [etag, setEtag] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<number, RowErrors>>({});
 
   useEffect(() => {
     getAdminShopListings(gameId)
-      .then((data) => setRows(data.map(toRawRow)))
+      .then((loaded) => {
+        setRows(loaded.rows.map(toRawRow));
+        setEtag(loaded.etag);
+      })
       .catch((err) => setLoadError(err instanceof Error ? err.message : "Failed to load shop listings"))
       .finally(() => setLoading(false));
   }, [gameId]);
@@ -110,10 +125,31 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
   function removeRow(index: number) {
     if (!window.confirm("Remove this shop listing? This won't take effect until you save.")) return;
     setRows((prev) => prev.filter((_, i) => i !== index));
+    // Errors are keyed by position, so they'd now point at the wrong rows. The
+    // next save checks every row again.
+    setRowErrors({});
   }
 
   function addRow() {
     setRows((prev) => [...prev, emptyRow()]);
+  }
+
+  // Only offered after a conflict. It replaces the admin's unsaved edits, so it
+  // never runs on its own: they stay on screen until the admin chooses this.
+  async function handleReload() {
+    setSaving(true);
+    try {
+      const loaded = await getAdminShopListings(gameId);
+      setRows(loaded.rows.map(toRawRow));
+      setEtag(loaded.etag);
+      setRowErrors({});
+      setConflict(false);
+      setStatus("Loaded the latest shop listings.");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Reload failed");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleSave() {
@@ -136,12 +172,14 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
     setSaving(true);
     setStatus(null);
     try {
-      await putAdminShopListings(gameId, parsedRows);
+      setEtag(await putAdminShopListings(gameId, parsedRows, etag));
+      setConflict(false);
       setStatus("Shop listings saved.");
     } catch (err) {
       // The vault 400s with a plain-text message (e.g. "buyPrice must
       // exceed sellPrice for every listing") when any row fails
       // validation -- surfaced as-is, same pattern as the economy panel.
+      if (err instanceof AdminEditConflictError) setConflict(true);
       setStatus(err instanceof Error ? err.message : "Save failed");
     } finally {
       setSaving(false);
@@ -217,6 +255,11 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
         Save shop listings
       </button>
       {status && <p>{status}</p>}
+      {conflict && (
+        <button type="button" onClick={handleReload} disabled={saving}>
+          Discard my changes and reload
+        </button>
+      )}
     </section>
   );
 }

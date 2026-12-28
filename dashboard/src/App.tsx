@@ -72,14 +72,18 @@ export default function App() {
     return () => setUnauthorizedHandler(() => {});
   }, []);
 
-  // Re-fetches items after a mutation elsewhere (Shop Sell/Buy, Checkout)
-  // changes what's in the vault server-side. A failed refresh shouldn't
-  // crash the view that triggered it — the mutation itself already
-  // succeeded — so this only logs on failure rather than throwing.
+  // Re-fetches items, and the slot count trades change with them, after a
+  // mutation elsewhere (Shop Sell/Buy, Checkout) changes what's in the vault
+  // server-side. A failed refresh shouldn't crash the view that triggered it —
+  // the mutation itself already succeeded — so this only logs on failure
+  // rather than throwing.
   function refreshItems() {
     getMyItems()
       .then(setItems)
       .catch((err) => console.error("Failed to refresh items:", err));
+    getVaultCapacity()
+      .then(setCapacity)
+      .catch((err) => console.error("Failed to refresh vault capacity:", err));
   }
 
   // Only persist once the player is actually logged in — no point recording a
@@ -99,8 +103,15 @@ export default function App() {
     try {
       const result = await purchaseSlots();
       setWallet({ balance: result.balance });
-      const refreshedCapacity = await getVaultCapacity();
-      setCapacity(refreshedCapacity);
+      setCapacity((prev) => prev && { ...prev, slots: result.slots, used: result.used });
+      // The coins are spent by now, so a failure from here on must not read as
+      // a failed purchase and invite a second one.
+      try {
+        setCapacity(await getVaultCapacity());
+      } catch (err) {
+        console.error("Failed to refresh vault capacity:", err);
+        setPurchaseError("Slots bought, but the next price couldn't be loaded. Reload the page before buying more.");
+      }
     } catch (err) {
       setPurchaseError(err instanceof Error ? err.message : "Purchase failed");
     } finally {
