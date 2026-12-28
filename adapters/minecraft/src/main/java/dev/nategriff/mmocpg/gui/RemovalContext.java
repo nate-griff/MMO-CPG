@@ -36,4 +36,13 @@ interface RemovalContext {
     default boolean saveWorld() {
         return true;
     }
+
+    /**
+     * Whether {@link #saveWorld} really saves the world the item left. Only then
+     * may an unanswered request be kept for later: on someone else's server a
+     * rollback could bring the item back, and sending later would duplicate it.
+     */
+    default boolean savesWorld() {
+        return false;
+    }
 }
