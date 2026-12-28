@@ -29,6 +29,18 @@ public sealed class DeliveryStore
 
     public DeliveryStore(string path) => this.path = path;
 
+    /// <summary>False when the file is there but cannot be read, so nothing new can be recorded.</summary>
+    public bool CanRead
+    {
+        get
+        {
+            lock (this.gate)
+            {
+                return this.Read() is not null;
+            }
+        }
+    }
+
     public DeliveryRecord? Find(string sessionId) => this.All().FirstOrDefault(r => r.SessionId == sessionId);
 
     /// <summary>Every record. Empty when the file cannot be read.</summary>
@@ -42,7 +54,8 @@ public sealed class DeliveryStore
 
     /// <summary>
     /// Adds or replaces a record. False when it is not on disk, and then nothing
-    /// that depends on it may happen.
+    /// that depends on it may happen. Once a record says that everything was sent
+    /// back it keeps saying so, whatever an older copy of it says.
     /// </summary>
     public bool TrySave(DeliveryRecord record)
     {
@@ -53,8 +66,9 @@ public sealed class DeliveryStore
             {
                 return false;
             }
+            var sentBack = records.Any(r => r.SessionId == record.SessionId && r.FullReturnSent);
             records.RemoveAll(r => r.SessionId == record.SessionId);
-            records.Add(record);
+            records.Add(record with { FullReturnSent = record.FullReturnSent || sentBack });
             try
             {
                 if (Path.GetDirectoryName(Path.GetFullPath(this.path)) is { } folder)

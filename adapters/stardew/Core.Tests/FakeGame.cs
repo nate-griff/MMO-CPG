@@ -16,15 +16,22 @@ namespace MmoCpg.Stardew.Core.Tests;
 /// It also models what those checks did not try: a crash at each point of a
 /// save, and a mod that saves during the day.
 /// </summary>
-internal sealed class FakeGame : IGameWorld
+internal sealed class FakeGame : IGameWorld, IDisposable
 {
     private const int Slots = 12;
     private const int MaxStack = 999;
 
     private readonly Dictionary<string, SaveFile> disk = new();
-    private readonly IVaultClient vault;
+    private readonly StatefulVault vault;
 
-    public FakeGame(IVaultClient vault) => this.vault = vault;
+    /// <summary>Where the delivery records go: outside every save, so a crash leaves them.</summary>
+    private readonly string folder = Directory.CreateTempSubdirectory("mmocpg").FullName;
+
+    public FakeGame(StatefulVault vault) => this.vault = vault;
+
+    public string DeliveriesPath => Path.Combine(this.folder, "deliveries.json");
+
+    public void Dispose() => Directory.Delete(this.folder, recursive: true);
 
     /// <summary>What a save file holds.</summary>
     public sealed record SaveFile(IReadOnlyList<SellCandidate> Inventory, AdapterSaveData? Data);
@@ -69,7 +76,8 @@ internal sealed class FakeGame : IGameWorld
         this.FarmId = farmId;
         this.Inventory = file.Inventory.ToList();
         this.Data = file.Data;
-        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, this.RefuseBesideMods);
+        var deliveries = new DeliveryStore(this.DeliveriesPath);
+        this.Adapter = new StardewAdapter(this, this.vault, this.Settings, deliveries, this.RefuseBesideMods, () => this.vault.Now);
         this.Adapter.OnSaveLoaded(farmId, this.Data, this.Mods);
         await this.Adapter.SyncAsync();
         this.Adapter.Tick();
@@ -101,10 +109,11 @@ internal sealed class FakeGame : IGameWorld
     /// <summary>A mod writes the save during the day. SMAPI raises no save events for it.</summary>
     public void SaveMidDay() => this.WriteDisk();
 
-    public void QuitToTitle()
+    public async Task QuitToTitle()
     {
-        this.Adapter!.OnReturnedToTitle();
+        var closing = this.Adapter!.OnReturnedToTitle();
         this.Crash();
+        await closing;
     }
 
     /// <summary>The game stops with no event at all.</summary>
@@ -172,6 +181,13 @@ internal sealed class FakeGame : IGameWorld
     public void ShowLinkCode(string code) => this.LinkCodes.Add(code);
 
     public void Tell(string message) => this.Messages.Add(message);
+
+    /// <summary>Orders a delivery and lets the game tick.</summary>
+    public async Task Order()
+    {
+        await this.Adapter!.OrderDelivery();
+        this.Adapter.Tick();
+    }
 
     private void WriteDisk() => this.disk[this.FarmId!] = new SaveFile(this.Inventory.ToList(), this.Data);
 }

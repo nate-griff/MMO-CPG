@@ -321,6 +321,70 @@ public sealed class DeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task ACheckoutAnotherGameClaimedSaysSoEachTime()
+    {
+        var open = (await this.vault.CreateSession(new[] { this.itemId })).Value!;
+        await this.vault.Claim(open.Id, "their-claim");
+        var machine = this.Load();
+
+        Assert.Equal(OrderOutcome.HeldElsewhere, await this.Order(machine));
+        Assert.Equal(OrderOutcome.HeldElsewhere, await this.Order(machine));
+    }
+
+    /// <summary>Saved but not yet reported, with a vault that has since abandoned the session.</summary>
+    private async Task<(DeliveryMachine, IReadOnlyList<ParcelData>)> SavedAndAbandoned()
+    {
+        var machine = this.Load();
+        await this.Order(machine);
+        var onDisk = machine.OnSaving();
+        machine.CompleteSave();
+        this.vault.Now += TimeSpan.FromMinutes(7);
+        return (machine, onDisk);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(1, 0)]
+    public async Task ACheckStillOutAfterQuitAndReloadNeverCopies(int first, int second)
+    {
+        var (old, onDisk) = await this.SavedAndAbandoned();
+        this.vault.HoldCalls = "GetSession";
+        var checking = old.ResumeAsync();
+        var closing = old.CloseAsync();
+        var machine = this.Load(onDisk);
+        var checks = new[] { checking, machine.ResumeAsync() };
+        this.vault.HoldCalls = null;
+
+        this.vault.HeldCalls[first]();
+        await checks[first];
+        this.vault.HeldCalls[second]();
+        await checks[second];
+        await closing;
+
+        Assert.Empty(machine.Parcels);
+        this.AssertReturned();
+    }
+
+    [Fact]
+    public async Task AParcelSentBackWhileItsReportWasOutNeverOpens()
+    {
+        var (machine, _) = await this.SavedAndAbandoned();
+        this.vault.HoldCalls = "GetSession";
+        var checking = machine.ResumeAsync();
+        this.vault.HoldCalls = null;
+        var record = this.store.All().Single();
+        this.store.TrySave(record with { FullReturnSent = true });
+        await this.vault.Reconcile(record.SessionId, record.ClaimId, Array.Empty<LiveItem>());
+
+        this.vault.HeldCalls[0]();
+        await checking;
+
+        Assert.Empty(machine.Parcels);
+        Assert.True(this.store.All().Single().FullReturnSent);
+        this.AssertReturned();
+    }
+
+    [Fact]
     public async Task OnlyWhatFitsIsTakenFromAParcel()
     {
         var machine = this.Load();

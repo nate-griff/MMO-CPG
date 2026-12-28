@@ -2,7 +2,7 @@ using Xunit;
 
 namespace MmoCpg.Stardew.Core.Tests;
 
-public class AdapterSellTests
+public sealed class AdapterSellTests : IDisposable
 {
     private const string Parsnip = "(O)24";
 
@@ -10,6 +10,8 @@ public class AdapterSellTests
     private readonly FakeGame game;
 
     public AdapterSellTests() => this.game = new FakeGame(this.vault);
+
+    public void Dispose() => this.game.Dispose();
 
     private async Task Box()
     {
@@ -68,7 +70,7 @@ public class AdapterSellTests
     {
         await this.Box();
 
-        this.game.QuitToTitle();
+        await this.game.QuitToTitle();
         await this.game.Load("Farm_1");
 
         Assert.Equal(5, this.game.CountOf(Parsnip));
@@ -96,7 +98,7 @@ public class AdapterSellTests
         await this.Box();
         this.game.SaveMidDay();
 
-        this.game.QuitToTitle();
+        await this.game.QuitToTitle();
         await this.game.Load("Farm_1");
 
         Assert.Equal(0, this.game.CountOf(Parsnip));
@@ -111,7 +113,7 @@ public class AdapterSellTests
         await this.game.Sleep();
         this.vault.Faults = _ => Fault.None;
 
-        this.game.QuitToTitle();
+        await this.game.QuitToTitle();
         await this.game.Load("Farm_1");
 
         Assert.Equal(10, this.vault.Coins);
@@ -128,6 +130,25 @@ public class AdapterSellTests
 
         Assert.Equal(5, this.game.CountOf(Parsnip));
         Assert.Empty(this.game.Data!.SellBox);
+    }
+
+    [Fact]
+    public async Task ARefusalDuringTheSaveWaitsUntilItIsOnDisk()
+    {
+        await this.Box();
+        this.vault.Faults = name => name == "SellDirect" ? Fault.Offline : Fault.None;
+        await this.game.Sleep(); // saved, but the sale never reached the vault
+        this.vault.Faults = _ => Fault.None;
+        this.vault.Shop.Clear();
+
+        this.game.Adapter!.OnSaving();
+        await this.game.Adapter.SyncAsync();
+        this.game.Adapter.Tick();
+        Assert.Equal(0, this.game.CountOf(Parsnip));
+
+        this.game.Adapter.OnSaved();
+        this.game.Adapter.Tick();
+        Assert.Equal(5, this.game.CountOf(Parsnip));
     }
 
     [Fact]

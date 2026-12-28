@@ -50,6 +50,8 @@ internal sealed partial class Menus
         {
             ("Box the stack I'm holding (sells after sleep)", this.adapter.SellHeld),
             ($"Sell box ({this.adapter.SellBox.Count})", () => this.ShowSellBox(0)),
+            ("Order delivery of what I bought", this.Order),
+            ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)} ready, {this.adapter.Parcels.Count(x => x.Sealed)} sealed)", this.adapter.OpenParcels),
             ("Link to my vault", this.Link),
         };
         this.Ask("MMO CPG", choices);
@@ -71,6 +73,13 @@ internal sealed partial class Menus
             choices.Add(("More", () => this.ShowSellBox(from + PerPage)));
         }
         this.Ask(box.Count == 0 ? "The sell box is empty." : "Sell box", choices);
+    }
+
+    private void Order()
+    {
+        // Called on the game thread for its checks; the rest runs off it.
+        var ordering = this.adapter.OrderDelivery();
+        this.run(_ => ordering);
     }
 
     private void Link() => this.run(cancel => this.adapter.LinkAsync(c => Task.Delay(TimeSpan.FromSeconds(3), c), cancel));
