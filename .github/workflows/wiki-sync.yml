@@ -1,0 +1,42 @@
+# Copies the repository wiki into docs/wiki/ on the wiki-sync branch, so that
+# tools which can read the repository but not the wiki can use it. It only ever
+# pushes to wiki-sync; bringing the copy into main is an ordinary reviewed PR.
+name: Wiki sync
+
+on:
+  push:
+    branches: [wiki-sync]
+    paths: [".github/workflows/wiki-sync.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: wiki-sync
+      - name: Copy the wiki pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+            clone --depth 1 "https://github.com/${GITHUB_REPOSITORY}.wiki.git" /tmp/wiki
+          rm -rf docs/wiki
+          mkdir -p docs/wiki
+          (cd /tmp/wiki && find . -path ./.git -prune -o -type f -print0 | xargs -0 -I{} cp --parents {} "$GITHUB_WORKSPACE/docs/wiki/")
+      - name: Commit and push if anything changed
+        run: |
+          git add docs/wiki
+          if git diff --cached --quiet; then
+            echo "Wiki copy is already current."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "docs: copy wiki pages into docs/wiki"
+          git push origin HEAD:wiki-sync
