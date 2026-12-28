@@ -2,6 +2,7 @@ package auth
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/alexedwards/scs/v2"
 )
@@ -28,6 +29,46 @@ type Caller struct {
 	GameID string
 	// ServerID is set only for CallerServer.
 	ServerID string
+}
+
+// Values of the vouched_by columns, besides "server:<id>".
+const (
+	// VouchedByClient marks what a player's own game reported.
+	VouchedByClient = "client"
+	// VouchedByVault marks what the vault made itself, such as a purchase.
+	VouchedByVault = "vault"
+
+	vouchedByServerPrefix = "server:"
+)
+
+// VouchedBy is the vouched_by value for what this caller brings into the
+// vault. Anything but a game server counts as a client.
+func (c Caller) VouchedBy() string {
+	if c.Kind == CallerServer {
+		return vouchedByServerPrefix + c.ServerID
+	}
+	return VouchedByClient
+}
+
+// LeastTrusted returns whichever of two vouched_by values is trusted less, or
+// the first if they rank the same. A client ranks below a game server, which
+// ranks below the vault.
+func LeastTrusted(a, b string) string {
+	if vouchedByRank(b) < vouchedByRank(a) {
+		return b
+	}
+	return a
+}
+
+func vouchedByRank(v string) int {
+	switch {
+	case v == VouchedByVault:
+		return 2
+	case strings.HasPrefix(v, vouchedByServerPrefix):
+		return 1
+	default:
+		return 0
+	}
 }
 
 // contextKey is unexported so that no other package's context values can

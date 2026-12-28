@@ -41,6 +41,9 @@ type CanonicalItem struct {
 	OriginItemID string   `json:"originItemId"`
 	Tags         []string `json:"tags"`
 	VaultState   string   `json:"vaultState"`
+	// VouchedBy is who last brought the item into the vault: "client",
+	// "server:<id>" or "vault".
+	VouchedBy string `json:"vouchedBy"`
 }
 
 func CanonicalItemFromDB(row db.CanonicalItem) (CanonicalItem, error) {
@@ -66,6 +69,7 @@ func CanonicalItemFromDB(row db.CanonicalItem) (CanonicalItem, error) {
 		OriginItemID: row.OriginItemID,
 		Tags:         tags,
 		VaultState:   row.VaultState,
+		VouchedBy:    row.VouchedBy,
 	}, nil
 }
 
