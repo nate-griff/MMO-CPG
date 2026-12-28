@@ -645,13 +645,25 @@ public class VaultApiClient {
     }
 
     public void buyShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
+        buyShopItem(gameId, subcategory, quantity, newRequestKey());
+    }
+
+    /** Sending the same key again never buys a second time. */
+    public void buyShopItem(String gameId, String subcategory, long quantity, String requestKey)
+            throws IOException, InterruptedException {
         keyedRequest("/api/shop/" + gameId + "/buy", Map.of("subcategory", subcategory, "quantity", quantity),
-            Void.class, newRequestKey());
+            Void.class, requestKey);
     }
 
     public void sellShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
+        sellShopItem(gameId, subcategory, quantity, newRequestKey());
+    }
+
+    /** Sending the same key again never sells a second time. */
+    public void sellShopItem(String gameId, String subcategory, long quantity, String requestKey)
+            throws IOException, InterruptedException {
         keyedRequest("/api/shop/" + gameId + "/sell", Map.of("subcategory", subcategory, "quantity", quantity),
-            Void.class, newRequestKey());
+            Void.class, requestKey);
     }
 
     /**
