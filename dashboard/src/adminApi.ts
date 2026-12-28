@@ -195,3 +195,52 @@ export async function resolveLockedItem(id: string, action: LockedItemAction): P
   );
   if (!res.ok) throw new Error(await errorMessage(res, `POST resolve locked item failed: ${res.status}`));
 }
+
+export interface GameServer {
+  id: string;
+  name: string;
+  gameId: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+}
+
+// ServerSecret comes back once, when a server is added or its secret is
+// changed. The vault keeps only a hash and cannot show it again.
+export interface ServerSecret {
+  id: string;
+  secret: string;
+}
+
+export async function getGameServers(): Promise<GameServer[]> {
+  const res = checkAdminResponse(await adminFetch("/admin/servers"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET servers failed: ${res.status}`));
+  return res.json();
+}
+
+export async function addGameServer(name: string, gameId: string): Promise<ServerSecret> {
+  const res = checkAdminResponse(
+    await adminFetch("/admin/servers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, gameId }),
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST servers failed: ${res.status}`));
+  return res.json();
+}
+
+export async function rotateGameServer(id: string): Promise<ServerSecret> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/servers/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST rotate server failed: ${res.status}`));
+  return res.json();
+}
+
+export async function revokeGameServer(id: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/servers/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST revoke server failed: ${res.status}`));
+}

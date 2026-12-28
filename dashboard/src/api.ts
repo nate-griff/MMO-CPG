@@ -105,11 +105,39 @@ export async function purchaseSlots(): Promise<{
   return res.json();
 }
 
-export async function linkDevice(code: string): Promise<void> {
-  const res = await apiFetch("/api/players/me/link-device", {
+/** What a link code would approve. Only a game server's code names a server. */
+export type LinkPreview =
+  | { kind: "client"; gameId: string }
+  | {
+      kind: "server";
+      gameId: string;
+      serverId: string;
+      serverName: string;
+      subjectId: string;
+      subjectName: string;
+    };
+
+export async function previewLink(code: string): Promise<LinkPreview> {
+  const res = await apiFetch("/api/players/me/link-device/preview", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST link-device/preview failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+/** Approves a code. For a game server's, it sends back the server and account the player was shown. */
+export async function linkDevice(code: string, preview: LinkPreview): Promise<void> {
+  const body =
+    preview.kind === "server" ? { code, serverId: preview.serverId, subjectId: preview.subjectId } : { code };
+  const res = await apiFetch("/api/players/me/link-device", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
     const message = await res.text();
@@ -117,7 +145,32 @@ export async function linkDevice(code: string): Promise<void> {
   }
 }
 
-/** Unlinks every game this player has linked, and returns how many there were. */
+/** A game server that may use this player's vault. */
+export interface ServerLink {
+  serverId: string;
+  serverName: string;
+  gameId: string;
+  subjectId: string;
+  subjectName: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export async function getServerLinks(): Promise<ServerLink[]> {
+  const res = await apiFetch("/api/players/me/links");
+  if (!res.ok) throw new Error(`GET links failed: ${res.status}`);
+  return res.json();
+}
+
+export async function removeServerLink(serverId: string): Promise<void> {
+  const res = await apiFetch(`/api/players/me/links/${encodeURIComponent(serverId)}`, { method: "DELETE" });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `DELETE link failed: ${res.status}`);
+  }
+}
+
+/** Unlinks every game and game server this player has linked, and returns how many there were. */
 export async function unlinkAllGames(): Promise<number> {
   const res = await apiFetch("/api/players/me/adapter-tokens/revoke", {
     method: "POST",

@@ -33,45 +33,30 @@ func HashAdapterToken(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// playerIDContextKey is the request-context key RequireAdapterTokenOrSession's
-// bearer-token branch stashes the resolved player id under. It's an
-// unexported type (rather than a plain string key) specifically to avoid any
-// collision risk with context values set by other packages -- the standard Go
-// pattern for context keys.
-type contextKey int
-
-const playerIDContextKey contextKey = iota
-
-// PlayerID returns the authenticated player id for the current request,
-// regardless of which branch of RequireAdapterTokenOrSession accepted it.
-// It checks the request context first -- populated by that middleware's
-// bearer-token branch, which never touches the cookie session store -- and
-// falls back to the cookie session (sessions.GetString) when the context
-// carries nothing, which is what a dashboard cookie-session request always
-// hits. Handlers should call this instead of reading SessionKeyPlayerID out
-// of the session directly, so they resolve the player id correctly under
-// both auth paths.
-func PlayerID(r *http.Request, sessions *scs.SessionManager) string {
-	if id, ok := r.Context().Value(playerIDContextKey).(string); ok && id != "" {
-		return id
-	}
-	return sessions.GetString(r.Context(), SessionKeyPlayerID)
-}
-
-// RequireAdapterTokenOrSession accepts either an existing cookie session
-// (dashboard) or an `Authorization: Bearer <token>` adapter token (mod),
-// so both callers can share the same /api routes. On a valid bearer token it
-// resolves the player id into the request context (via PlayerID above)
+// RequireAdapterTokenOrSession accepts an existing cookie session (dashboard),
+// an `Authorization: Bearer <token>` adapter token (mod), or a game server
+// acting for a player who approved it (see servercred.go), so all of them can
+// share the same /api routes. On a valid Authorization header it
+// resolves the caller into the request context (see CallerFrom)
 // rather than the session store -- the mod never sends or stores cookies, so
 // writing to the session on every bearer-authenticated request would mint a
 // brand-new, never-reclaimed session row per request instead of reusing
-// anything. Downstream handlers call PlayerID(r, sessions) to stay agnostic
-// to which auth path succeeded.
+// anything. Downstream handlers call CallerFrom or PlayerID to stay
+// agnostic to which auth path succeeded.
 func RequireAdapterTokenOrSession(sessions *scs.SessionManager, queries *db.Queries) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if sessions.GetString(r.Context(), SessionKeyPlayerID) != "" {
 				next.ServeHTTP(w, r)
+				return
+			}
+
+			if secret, ok := serverSecret(r); ok {
+				caller, ok := requireServerCaller(w, r, queries, secret)
+				if !ok {
+					return
+				}
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerContextKey, caller)))
 				return
 			}
 
@@ -103,14 +88,16 @@ func RequireAdapterTokenOrSession(sessions *scs.SessionManager, queries *db.Quer
 			if err := queries.TouchAdapterToken(r.Context(), token.TokenHash); err != nil {
 				log.Printf("touch adapter token %s: %v", token.TokenHash, err)
 			}
-			// Carry the resolved player id for the duration of this
+			// Carry the resolved caller for the duration of this
 			// request via the request context only, never the session
-			// store or cookie (see PlayerID's doc comment above for why).
+			// store or cookie (see CallerFrom's doc comment for why).
 			// Unlike sessions.Put, which mutates data already reachable
 			// through the existing context, context.WithValue returns a
 			// new context that has to be threaded through explicitly by
 			// replacing r itself.
-			ctx := context.WithValue(r.Context(), playerIDContextKey, token.PlayerID)
+			ctx := context.WithValue(r.Context(), callerContextKey, Caller{
+				PlayerID: token.PlayerID, Kind: CallerClient, GameID: token.GameID,
+			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

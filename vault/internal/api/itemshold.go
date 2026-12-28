@@ -30,13 +30,17 @@ const maxHeldItems = 64
 // adapter talking to an older vault gets a 404 instead of a real import.
 func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	var req struct {
 		GameID string              `json:"gameId"`
 		Items  []importItemRequest `json:"items"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !allowGame(w, caller, req.GameID) {
 		return
 	}
 	if len(req.Items) > maxImportItems {
@@ -99,6 +103,7 @@ func (h *ItemsImportHandler) Hold(w http.ResponseWriter, r *http.Request) {
 			fail(err)
 			return
 		}
+		params.VouchedBy = caller.VouchedBy()
 		// The same steps a checked-out item takes to become Locked, in one
 		// transaction, so it is never visible as Stored.
 		if _, err := txQueries.CreateCanonicalItem(ctx, params); err != nil {
