@@ -1,7 +1,7 @@
 namespace MmoCpg.Stardew.Core.Tests;
 
 /// <summary>How a call to <see cref="StatefulVault"/> goes wrong.</summary>
-internal enum Fault
+public enum Fault
 {
     None,
     /// <summary>The request never arrives.</summary>
