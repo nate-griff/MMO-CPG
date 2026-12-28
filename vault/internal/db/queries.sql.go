@@ -1437,6 +1437,45 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 	return i, err
 }
 
+const reopenLockedSessionItem = `-- name: ReopenLockedSessionItem :one
+UPDATE canonical_items SET vault_state = 'CheckedOut'
+WHERE id = ?1 AND vault_state = 'Locked' AND checked_out_to_session_id = ?2
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type ReopenLockedSessionItemParams struct {
+	ID        string         `json:"id"`
+	SessionID sql.NullString `json:"session_id"`
+}
+
+// ReopenLockedSessionItem takes an item the abandon sweep Locked back to
+// CheckedOut, so that Reconcile can apply a late final report to it in the same
+// transaction. An item an administrator already settled is no longer Locked, or
+// no longer points at this session, and yields sql.ErrNoRows.
+func (q *Queries) ReopenLockedSessionItem(ctx context.Context, arg ReopenLockedSessionItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, reopenLockedSessionItem, arg.ID, arg.SessionID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const resolveLockedItem = `-- name: ResolveLockedItem :one
 UPDATE canonical_items
 SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
@@ -1449,9 +1488,9 @@ type ResolveLockedItemParams struct {
 	ID         string `json:"id"`
 }
 
-// ResolveLockedItem is the only way out of Locked, and only the admin listener
-// calls it: whether the player still holds the item in game is something no
-// query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+// ResolveLockedItem settles a Locked item, and only the admin listener calls it:
+// whether the player still holds the item in game is something no query can
+// tell. The only other way out of Locked is ReopenLockedSessionItem. Compare-and-swap on Locked, so two admins (or two clicks)
 // cannot both resolve one item. Clears the checked-out pointers either way,
 // as UpdateCanonicalItemReconciled does.
 func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemParams) (CanonicalItem, error) {
@@ -1672,6 +1711,37 @@ UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?
 func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string) error {
 	_, err := q.db.ExecContext(ctx, updateCheckoutSessionHeartbeat, id)
 	return err
+}
+
+const updateCheckoutSessionLateReconciled = `-- name: UpdateCheckoutSessionLateReconciled :one
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
+WHERE id = ?1 AND status = 'Abandoned' AND claim_id = ?2
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type UpdateCheckoutSessionLateReconciledParams struct {
+	ID      string         `json:"id"`
+	ClaimID sql.NullString `json:"claim_id"`
+}
+
+// UpdateCheckoutSessionLateReconciled closes an Abandoned session once its
+// claiming client's late final report has been applied. Only that client's claim
+// matches, and only once: a repeat finds the session Reconciled.
+func (q *Queries) UpdateCheckoutSessionLateReconciled(ctx context.Context, arg UpdateCheckoutSessionLateReconciledParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, updateCheckoutSessionLateReconciled, arg.ID, arg.ClaimID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
 }
 
 const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :one

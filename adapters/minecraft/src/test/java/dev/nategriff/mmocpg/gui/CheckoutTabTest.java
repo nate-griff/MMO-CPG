@@ -2054,9 +2054,9 @@ class CheckoutTabTest {
     // ------------------------------------------------------------------
 
     /**
-     * A 409 means the vault's abandon sweeper already swept this session to
-     * {@code Abandoned} and returned its items to {@code Stored} — there is
-     * nothing left for any retry to reconcile, ever. Before #106 this fell
+     * This 409 means the vault's abandon sweeper already swept this session to
+     * {@code Abandoned} and none of its items is still {@code Locked} for this
+     * report to settle — nothing is left for any retry to reconcile, ever. Before #106 this fell
      * into the same generic failure branch as a genuinely transient error:
      * the button stayed active and the raw {@code vault API error 409} sat
      * on the status line, inviting the player to press "Retry" forever
@@ -2098,6 +2098,7 @@ class CheckoutTabTest {
         assertEquals("Nothing to retry — already closed", retryButton.getMessage().getString());
         assertTrue(tab.statusMessage().toLowerCase().contains("abandoned"), tab.statusMessage());
         assertTrue(tab.statusMessage().contains("nothing left to retry"), tab.statusMessage());
+        assertTrue(tab.statusMessage().contains("Keep what you received"), tab.statusMessage());
         assertFalse(tab.statusMessage().contains("vault API error"),
             "a terminal 409 must show a clear message, not the raw vault error text: " + tab.statusMessage());
         assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID),

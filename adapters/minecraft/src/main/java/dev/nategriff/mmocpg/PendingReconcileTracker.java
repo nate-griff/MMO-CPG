@@ -135,8 +135,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>The render thread writes both collections ({@code CheckoutTab}'s claim,
  * finish and retry paths). Two background threads in {@code
  * CheckoutSessionKeeper} also touch them, with no ordering against it: the
- * heartbeat thread only reads {@link #pendingClaimedStates}, to find a session
- * to keep alive, and the disconnect-handling thread reads both collections and
+ * heartbeat thread reads {@link #pendingClaimedStates}, to find a session to
+ * keep alive or a report to deliver late, and clears what it delivered, and the disconnect-handling thread reads both collections and
  * clears entries (issue #73). So every collection here is a concurrent one.
  * The file is a second shared resource that
  * those collections do nothing to protect, so every mutating method holds
@@ -674,13 +674,18 @@ public final class PendingReconcileTracker {
         return sessionId == null ? null : pending.get(sessionId);
     }
 
+    /** The sessions {@link #pendingClaimedStates} has something for, as a copy. */
+    public Set<String> pendingSessionIds() {
+        return Set.copyOf(pending.keySet());
+    }
+
     /**
      * Removes any pending entry for {@code sessionId} — called once the
      * reconcile for it finally succeeds, whether on the original claim or a
      * later retry, <em>or</em> once the vault has told {@code CheckoutTab}
      * that no future retry could ever succeed either (Should-fix batch C,
-     * #106): a reconcile answer of 409 (swept to {@code Abandoned}, items
-     * already back in {@code Stored}) or 404 (the session record itself no
+     * #106): a reconcile answer of 409 (swept to {@code Abandoned}, with
+     * nothing left that the report could settle) or 404 (the session record itself no
      * longer exists) is just as final as an outright success from this
      * tracker's point of view — in both cases there is nothing left to keep
      * pending, so {@code retryReconcile} clears the entry the same way a 200

@@ -75,8 +75,9 @@ func (h *AdminLockedItemsHandler) Resolve(w http.ResponseWriter, r *http.Request
 	if vaultState == "Stored" {
 		// Nothing is left of an item whose last report was quantity 0, so
 		// returning it would only fill a vault slot with an empty row. The
-		// quantity of a Locked item cannot change (live reports only reach
-		// CheckedOut rows), so reading it before the write is safe. A missing
+		// quantity of a Locked item changes only when a late report settles it,
+		// and the write below then finds nothing Locked, or an unconfirmed item
+		// whose quantity is untouched, so reading it before the write is safe. A missing
 		// item is left for the write below to report.
 		item, err := h.Queries.GetCanonicalItemByID(ctx, itemID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

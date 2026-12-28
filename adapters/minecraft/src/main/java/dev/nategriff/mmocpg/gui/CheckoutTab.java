@@ -2721,10 +2721,10 @@ public class CheckoutTab implements VaultTab {
      * Reconcile handler answer three cases distinctly instead of folding two
      * of them into the same 404 as a genuine failure: 200 (already
      * Reconciled — idempotent replay, handled by the existing success path
-     * above), 409 (swept to Abandoned by the vault's own abandon sweeper —
-     * its items are Locked or back in Stored, so there is nothing left to
-     * reconcile, ever), and 404 (the session record itself no longer exists
-     * at all). Both of the latter are permanently terminal: no number of
+     * above), 409 (swept to Abandoned by the vault's own abandon sweeper, with
+     * nothing left that this report could settle; while its items are still
+     * Locked the vault accepts the report late and answers 200), and 404 (the
+     * session record itself no longer exists at all). Both of the latter are permanently terminal: no number of
      * further presses can ever turn either into a success, so this method
      * now clears the pending entry and locks the button on one clear,
      * specific message for each — instead of the old behaviour, which left a
@@ -2737,7 +2737,7 @@ public class CheckoutTab implements VaultTab {
      * genuinely transient reason unrelated to Abandoned. {@link
      * #closeSession}/{@link CloseSessionResult#isAbandonedConflict} now
      * check the 409's response body to tell the two apart (see {@link
-     * #isAbandonedConflictBody}), and only a 409 that genuinely matches the
+     * VaultApiClient.VaultApiException#isAbandonedSession}), and only a 409 that genuinely matches the
      * Abandoned shape takes the terminal branch below — any other 409 falls
      * through to the same transient bucket as a plain 500, since the session
      * is still Active and a later retry may succeed.
@@ -2762,10 +2762,10 @@ public class CheckoutTab implements VaultTab {
         String sessionId = sessionDetail.id();
         List<VaultApiClient.LiveItemState> claimedStates = PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId);
         if (claimedStates == null) {
-            // Nothing pending anymore — e.g. cleared by a retry that landed
-            // through some other path. Reopening the tab re-derives the right
+            // Nothing pending anymore — e.g. CheckoutSessionKeeper delivered the
+            // report in the background. Reopening the tab re-derives the right
             // view via the ordinary build() flow.
-            statusMessage = "Nothing pending to retry — reopen this tab.";
+            statusMessage = "Nothing left to retry — reopen this tab.";
             return;
         }
 
@@ -2795,13 +2795,13 @@ public class CheckoutTab implements VaultTab {
         if (result.success()) {
             button.setMessage(Component.literal("Claimed — vault session closed"));
         } else if (result.isAbandoned()) {
-            // #106: the vault's abandon sweeper has already reclaimed this
-            // session — its items are Locked or back in Stored, so no further
-            // retry could ever reconcile it. Task 14: told apart from the
-            // vault's other, transient 409 by the response body.
+            // #106: the vault gave this session up and will not take the report
+            // any more, so no further retry could ever reconcile it. Task 14:
+            // told apart from the vault's other, transient 409 by the body.
             button.setMessage(Component.literal("Nothing to retry — already closed"));
             status.setLength(0);
-            status.append("This session was already closed by the vault (abandoned) — there is nothing left to retry.");
+            status.append("The vault already closed this session (abandoned) — there is nothing left to retry. ")
+                .append("Keep what you received; ask the vault's admin about anything missing.");
         } else if (result.isGone()) {
             // #106: the session record itself no longer exists.
             button.setMessage(Component.literal("Session no longer exists"));
@@ -3022,46 +3022,12 @@ public class CheckoutTab implements VaultTab {
             // something in front of it must not drop what was given out.
             Integer vaultStatusCode = e.statusCode == 404 && !isUnknownSessionBody(e.body) ? null : e.statusCode;
             return new CloseSessionResult(false, vaultStatusCode,
-                e.statusCode == 409 && isAbandonedConflictBody(e.body),
+                e.isAbandonedSession(),
                 e.statusCode == 409 && isClaimedElsewhereBody(e.body));
         } catch (Exception e) {
             status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
             return CloseSessionResult.failure(null);
         }
-    }
-
-    /**
-     * Task 14: the vault's Reconcile 409 is overloaded — {@code
-     * writeSessionAbandonedConflict} (genuinely terminal: the abandon sweeper
-     * already reclaimed this session) and {@code writeSessionStateError}
-     * (merely transient: {@code sql.ErrNoRows} on an item-state update,
-     * meaning one or more items are no longer checked out, while the session
-     * itself is still {@code Active} — see {@code
-     * TestReconcileRollsBackWhenAnItemIsNoLongerCheckedOut}) both answer with
-     * the same HTTP status code, so the status code alone cannot tell
-     * {@link #retryReconcile} which one actually happened.
-     *
-     * <p>The two are distinguishable by response body, though: {@code
-     * writeSessionAbandonedConflict} writes JSON —
-     * {@code {"error":"session was abandoned and can no longer be
-     * reconciled","id":"<id>"}} — while {@code writeSessionStateError}'s
-     * conflict branch writes plain text via {@code http.Error} ("one or more
-     * items are no longer checked out"), which never contains a quoted
-     * {@code "error"} key at all. Checking for this exact JSON key/value
-     * prefix is a simple, robust substring test rather than a full JSON
-     * parse — this codebase already prefers exactly that lightweight style
-     * for one-off response inspection (see {@code VaultApiClient}'s own
-     * javadoc on why a full JSON schema is not pulled in for shapes this
-     * small) — and it cannot accidentally match the plain-text body, which
-     * carries no JSON punctuation whatsoever.
-     *
-     * @param body the {@link VaultApiClient.VaultApiException#body} of a 409
-     *     response from {@code Reconcile}; {@code null}-safe since a
-     *     transport-level failure or a differently-shaped error could in
-     *     principle carry no body
-     */
-    private static boolean isAbandonedConflictBody(String body) {
-        return body != null && body.contains("\"error\":\"session was abandoned");
     }
 
     /** The vault's 404 for a session it has no record of; see {@code Reconcile} in {@code sessions.go}. */
@@ -3091,7 +3057,7 @@ public class CheckoutTab implements VaultTab {
      * <p>Task 14 adds {@code isAbandonedConflict}: a 409 is no longer on its
      * own proof of the genuine Abandoned case, since the vault's {@code
      * writeSessionStateError} also answers 409 for an unrelated, non-terminal
-     * item-state conflict (see {@link #isAbandonedConflictBody}). This is
+     * item-state conflict (see {@link VaultApiClient.VaultApiException#isAbandonedSession}). This is
      * {@code true} only when the 409's body was actually checked and found
      * to match the Abandoned shape — {@code false} for every other outcome,
      * including success, a non-409 failure, and a transport failure with no

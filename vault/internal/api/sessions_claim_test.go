@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ type claimFixture struct {
 	cookie    *http.Cookie
 	queries   *db.Queries
 	sessionID string
+	sqlDB     *sql.DB
 }
 
 func newClaimFixture(t *testing.T) claimFixture {
@@ -30,7 +32,7 @@ func newClaimFixture(t *testing.T) claimFixture {
 		t.Fatalf("seeding item: %v", err)
 	}
 	cookie := seedSession(t, sessions, player.ID)
-	return claimFixture{router, cookie, queries, createSessionForItems(t, router, cookie, "item-1")}
+	return claimFixture{router, cookie, queries, createSessionForItems(t, router, cookie, "item-1"), sqlDB}
 }
 
 func (f claimFixture) post(t *testing.T, action string, body any) *httptest.ResponseRecorder {
