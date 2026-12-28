@@ -145,14 +145,19 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))
+		// Managing the account takes a dashboard sign-in. A mod token is
+		// for moving items, so it cannot link further games, unlink them
+		// or spend coins on vault slots.
+		signedIn := r.With(auth.RequireSession(deps.Sessions))
+		signedIn.Post("/players/me/link-device", adapterLinkHandler.Confirm)
+		signedIn.Post("/players/me/adapter-tokens/revoke", adapterLinkHandler.Revoke)
+		signedIn.Post("/players/me/vault-capacity/purchase", walletHandler.PurchaseSlots)
 		r.Get("/players/me", playersHandler.Me)
 		r.Get("/players/me/items", playersHandler.MyItems)
 		r.Post("/players/me/items/import", itemsImportHandler.Import)
 		r.Post("/players/me/items/import/preview", itemsImportHandler.Preview)
 		r.Get("/players/me/wallet", walletHandler.Wallet)
 		r.Get("/players/me/vault-capacity", walletHandler.VaultCapacity)
-		r.Post("/players/me/vault-capacity/purchase", walletHandler.PurchaseSlots)
-		r.Post("/players/me/link-device", adapterLinkHandler.Confirm)
 		r.Get("/players/me/sessions/active", sessionsHandler.Active)
 		r.Post("/games/{gameId}/eligibility", sessionsHandler.Eligibility)
 		r.Post("/sessions", sessionsHandler.Create)

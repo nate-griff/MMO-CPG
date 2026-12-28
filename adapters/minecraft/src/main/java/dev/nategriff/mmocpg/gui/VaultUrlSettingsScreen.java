@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.LinkManager;
+import dev.nategriff.mmocpg.VaultAddress;
 import dev.nategriff.mmocpg.VaultConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -193,8 +194,12 @@ public class VaultUrlSettingsScreen extends Screen {
         boolean urlChanged = !trimmed.equals(linkManager.baseUrl());
         linkManager.setBaseUrl(trimmed);
 
-        return SaveResult.success(urlChanged
+        String saved = urlChanged
             ? "Saved. Your previous link (if any) was cleared - open the vault in-game to relink."
-            : "Saved.");
+            : "Saved.";
+        return SaveResult.success(VaultAddress.sendsUnencrypted(trimmed)
+            ? saved + " Warning: this address uses http://, so your link is sent unencrypted. Use https:// "
+                + "unless you trust the whole network."
+            : saved);
     }
 }

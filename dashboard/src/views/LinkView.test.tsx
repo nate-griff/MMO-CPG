@@ -11,9 +11,9 @@ describe("LinkView", () => {
     render(<LinkView />);
 
     await userEvent.type(screen.getByLabelText(/code/i), "ABCD1234");
-    await userEvent.click(screen.getByRole("button", { name: /link/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^link$/i }));
 
-    expect(await screen.findByText(/linked/i)).toBeInTheDocument();
+    expect(await screen.findByText(/device linked/i)).toBeInTheDocument();
     expect(globalThis.fetch).toHaveBeenCalledWith(
       "/api/players/me/link-device",
       expect.objectContaining({ method: "POST" }),
@@ -25,7 +25,7 @@ describe("LinkView", () => {
     render(<LinkView />);
 
     await userEvent.type(screen.getByLabelText(/code/i), "WRONG");
-    await userEvent.click(screen.getByRole("button", { name: /link/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^link$/i }));
 
     expect(await screen.findByText(/invalid or expired code/i)).toBeInTheDocument();
   });

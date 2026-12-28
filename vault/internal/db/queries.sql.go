@@ -473,6 +473,18 @@ func (q *Queries) DeleteShopListings(ctx context.Context, gameID string) error {
 	return err
 }
 
+const expireDeviceLinksForPlayer = `-- name: ExpireDeviceLinksForPlayer :exec
+UPDATE device_links SET status = 'Expired'
+WHERE player_id = ? AND status = 'Confirmed'
+`
+
+// A confirmed code that no game has collected yet would still turn into a
+// token, so revoking has to close those too.
+func (q *Queries) ExpireDeviceLinksForPlayer(ctx context.Context, playerID sql.NullString) error {
+	_, err := q.db.ExecContext(ctx, expireDeviceLinksForPlayer, playerID)
+	return err
+}
+
 const expireStaleDeviceLinks = `-- name: ExpireStaleDeviceLinks :execrows
 UPDATE device_links SET status = 'Expired'
 WHERE status IN ('Pending', 'Confirmed') AND expires_at < ?1
@@ -536,9 +548,14 @@ func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, a
 }
 
 const getAdapterTokenByHash = `-- name: GetAdapterTokenByHash :one
-SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens WHERE token_hash = ? AND revoked_at IS NULL
+SELECT token_hash, player_id, label, created_at, last_used_at, revoked_at FROM adapter_tokens
+WHERE token_hash = ? AND revoked_at IS NULL
+  AND COALESCE(last_used_at, created_at) > datetime('now', '-90 days')
 `
 
+// A token stops working when it is revoked, or after 90 days without a
+// request. Every accepted request touches last_used_at, so a game that is
+// still being played never has to link again.
 func (q *Queries) GetAdapterTokenByHash(ctx context.Context, tokenHash string) (AdapterToken, error) {
 	row := q.db.QueryRowContext(ctx, getAdapterTokenByHash, tokenHash)
 	var i AdapterToken
@@ -1459,6 +1476,19 @@ func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemPa
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const revokeAdapterTokensForPlayer = `-- name: RevokeAdapterTokensForPlayer :execrows
+UPDATE adapter_tokens SET revoked_at = CURRENT_TIMESTAMP
+WHERE player_id = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeAdapterTokensForPlayer(ctx context.Context, playerID string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeAdapterTokensForPlayer, playerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const touchAdapterToken = `-- name: TouchAdapterToken :exec

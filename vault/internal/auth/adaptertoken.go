@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -81,8 +83,15 @@ func RequireAdapterTokenOrSession(sessions *scs.SessionManager, queries *db.Quer
 			}
 
 			token, err := queries.GetAdapterTokenByHash(r.Context(), HashAdapterToken(raw))
-			if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			// Not a 401: the mod drops its link when the vault rejects its
+			// token, and a database fault says nothing about the token.
+			if err != nil {
+				log.Printf("look up adapter token: %v", err)
+				http.Error(w, "failed to check token", http.StatusInternalServerError)
 				return
 			}
 
