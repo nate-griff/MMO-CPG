@@ -11,6 +11,7 @@ import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
@@ -72,6 +73,7 @@ public class VaultPlaytest implements FabricClientGameTest {
                 // render thread on a world save, which deadlocks the framework's lock-step ticking.
                 scenario("singleplayer: import and start a checkout", () -> roundTrip(command, "singleplayer", false));
                 scenario("#118 an item the vault rejects must survive import", () -> rejectedItemSurvives(command));
+                scenario("Sell inventory leaves what the shop does not buy", () -> sellInventory(command));
             }
 
             // A dedicated server in the same JVM: the multiplayer path, where the
@@ -84,6 +86,8 @@ public class VaultPlaytest implements FabricClientGameTest {
                 command.accept("gamemode survival @a");
                 context.waitTicks(20);
                 scenario("dedicated server: import, check out and claim", () -> roundTrip(command, "server", true));
+                scenario("claim with almost no room takes only what fits", () -> fullInventoryClaim(command));
+                scenario("a second game window holds the checkout", () -> secondWindow(command));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
             }
@@ -158,6 +162,74 @@ public class VaultPlaytest implements FabricClientGameTest {
         closeScreen();
         check("the rejected compasses are still in the inventory (found " + count("minecraft:compass") + " of 4)",
             count("minecraft:compass") == 4);
+    }
+
+    private void sellInventory(Consumer<String> command) {
+        harness("reset");
+        // The shop buys diamonds and has no listing for compasses.
+        stock(command, "minecraft:diamond 3", "minecraft:compass 4");
+        long before = wallet();
+        openVault();
+        press("Shop");
+        settle(4); // listings load in the background
+        shot("shop-before");
+        press("Sell inventory");
+        await("the diamonds to be sold", () -> count("minecraft:diamond") == 0 && wallet() > before);
+        settle(3);
+        shot("shop-after");
+        closeScreen();
+        check("the compasses the shop does not buy are still there (found " + count("minecraft:compass") + " of 4)",
+            count("minecraft:compass") == 4);
+    }
+
+    private void fullInventoryClaim(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 5", "minecraft:coal 12", "minecraft:iron_sword 1");
+        importEverything("full");
+        startCheckout("full");
+        // 35 of the 36 slots, leaving room for exactly one of the three.
+        command.accept("give @a minecraft:cobblestone 2240");
+        await("the inventory to fill", () -> count("minecraft:cobblestone") == 2240);
+        press("Claim");
+        await("the vault session to close", () -> vaultState().stream()
+            .anyMatch(l -> l.startsWith("session=") && !l.startsWith("session=Active")));
+        settle(3);
+        shot("full-claimed");
+        closeScreen();
+        int arrived = (count("minecraft:diamond") == 5 ? 1 : 0) + (count("minecraft:coal") == 12 ? 1 : 0)
+            + (count("minecraft:iron_sword") == 1 ? 1 : 0);
+        check("exactly one of the three items arrived (" + arrived + ")", arrived == 1);
+        List<String> vault = vaultState();
+        check("the other two are back in the vault " + vault,
+            vault.stream().filter(l -> l.startsWith("item=") && l.endsWith(",Stored")).count() == 2
+                && vault.stream().noneMatch(l -> l.endsWith(",CheckedOut")));
+        check("nothing was dropped on the ground", context.computeOnClient(mc -> {
+            for (var entity : mc.level.entitiesForRendering()) {
+                if (entity instanceof ItemEntity) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+        command.accept("clear @a");
+    }
+
+    private void secondWindow(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        importEverything("window");
+        startCheckout("window");
+        String session = vaultState().stream().filter(l -> l.startsWith("session=Active"))
+            .findFirst().orElseThrow().split(",")[2];
+        post("/api/sessions/" + session + "/claim", "{\"claimId\":\"other-window\"}");
+        press("Claim");
+        settle(5);
+        shot("window-refused");
+        check("this window was given nothing", count("minecraft:diamond") == 0);
+        check("the session stays with the other window",
+            vaultState().stream().anyMatch(l -> l.startsWith("session=Active"))
+                && vaultState().contains("item=minecraft:diamond,3,CheckedOut"));
+        closeScreen();
     }
 
     private void crashAfterClaim(Consumer<String> command) {
@@ -348,6 +420,11 @@ public class VaultPlaytest implements FabricClientGameTest {
 
     // ---- the vault side -----------------------------------------------------
 
+    private long wallet() {
+        return vaultState().stream().filter(l -> l.startsWith("wallet="))
+            .mapToLong(l -> Long.parseLong(l.substring("wallet=".length()))).findFirst().orElseThrow();
+    }
+
     private boolean stored(String id, int quantity) {
         return vaultState().contains("item=" + id + "," + quantity + ",Stored");
     }
@@ -452,6 +529,12 @@ public class VaultPlaytest implements FabricClientGameTest {
     private void check(String what, boolean ok) {
         failed |= !ok;
         report.add((ok ? "  PASS: " : "  FAIL: ") + what);
+    }
+
+    /** Lets the game and the vault run for a while before looking. */
+    private void settle(int seconds) {
+        long until = System.nanoTime() + seconds * 1_000_000_000L;
+        await("time to pass", seconds + 30, () -> System.nanoTime() >= until);
     }
 
     private void await(String what, BooleanSupplier condition) {

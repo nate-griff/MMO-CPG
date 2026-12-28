@@ -77,11 +77,12 @@ class Handler(BaseHTTPRequestHandler):
                 items = [dict(r) for r in c.execute(
                     "SELECT origin_item_id, quantity, vault_state FROM canonical_items ORDER BY origin_item_id")]
                 sessions = [dict(r) for r in c.execute(
-                    "SELECT status, last_heartbeat_at IS NOT NULL AS heartbeated FROM checkout_sessions ORDER BY rowid")]
+                    "SELECT id, status, last_heartbeat_at IS NOT NULL AS heartbeated FROM checkout_sessions ORDER BY rowid")]
+                wallet = c.execute("SELECT balance FROM wallets WHERE player_id = ?", (PLAYER,)).fetchone()[0]
             # One line per row, so the Java side needs no JSON library.
-            lines = ["dead=%d" % state["dead"]]
+            lines = ["dead=%d" % state["dead"], "wallet=%d" % wallet]
             lines += ["item=%s,%d,%s" % (i["origin_item_id"], i["quantity"], i["vault_state"]) for i in items]
-            lines += ["session=%s,%d" % (s["status"], s["heartbeated"]) for s in sessions]
+            lines += ["session=%s,%d,%s" % (s["status"], s["heartbeated"], s["id"]) for s in sessions]
             return self.reply(200, "\n".join(lines).encode(), "text/plain")
         return self.reply(404)
 

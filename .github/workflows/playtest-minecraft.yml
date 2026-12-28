@@ -17,7 +17,7 @@ concurrency:
 jobs:
   playtest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
@@ -48,10 +48,10 @@ jobs:
           curl -sf http://localhost:8080/healthz
       - name: Play the game
         working-directory: adapters/minecraft
-        timeout-minutes: 9
+        timeout-minutes: 11
         run: |
           set -o pipefail
-          timeout --kill-after=15 480 xvfb-run -a -s "-screen 0 1280x720x24" \
+          timeout --kill-after=15 600 xvfb-run -a -s "-screen 0 1280x720x24" \
             ./gradlew runClientGameTest --no-daemon 2>&1 | tee /tmp/playtest/gradle.log
       - name: Summarise
         if: ${{ !cancelled() }}
