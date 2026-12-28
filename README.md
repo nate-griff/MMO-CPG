@@ -27,6 +27,12 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) (how to propose changes, PR proces
 
 Concrete proposals and bugs go in [Issues](../../issues). Open-ended conversation goes in [Discussions](../../discussions) — Announcements, General, Game Recommendations, Polls, Q&A, and Show and tell.
 
+## Disclaimer
+
+**NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+
+Vault coins are an in-project score with no monetary value. They cannot be bought, sold or cashed out.
+
 ## License
 
-[GPL-3.0](LICENSE) — any derivative adapter or fork stays open source.
+The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The Minecraft adapter (arriving with [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19)) is licensed under LGPL-3.0.
