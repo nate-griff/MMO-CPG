@@ -28,7 +28,7 @@ export default function LinkView() {
     setStatus(null);
     try {
       await linkDevice(code);
-      setStatus("Device linked! Return to Minecraft.");
+      setStatus("Device linked! Return to your game.");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Link failed");
     } finally {
@@ -39,7 +39,7 @@ export default function LinkView() {
   return (
     <div>
       <h2>Link Device</h2>
-      <p>Enter the code shown in the Minecraft mod.</p>
+      <p>Enter the code shown in your game's mod.</p>
       <form onSubmit={handleSubmit}>
         <label htmlFor="link-code">Code</label>
         <input id="link-code" value={code} onChange={(e) => setCode(e.target.value)} />
