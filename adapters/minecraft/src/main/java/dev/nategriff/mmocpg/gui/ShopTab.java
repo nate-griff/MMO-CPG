@@ -314,10 +314,9 @@ import java.util.function.Consumer;
  *   <li><b>It is one button, not a per-row control.</b> The rows are shop
  *       listings; what the player is carrying is not a listing, and a "sell
  *       mine too" button on the Coal row would still only cover the one
- *       subcategory that row names. A single action that offers the whole
- *       inventory to the vault and lets the vault price what it recognises is
- *       both less UI and a better match for what the vault can actually
- *       answer.</li>
+ *       subcategory that row names. A single action that sells every stack
+ *       the loaded listings buy, worn equipment excepted, is less UI (see
+ *       {@link #sellListedFromInventory}).</li>
  *   <li><b>It ignores {@link #selectedQuantity}.</b> That field is the row
  *       buttons' trade size. The inventory run always sells a full stack, the
  *       same all-or-nothing-per-stack shape {@link ImportTab} uses, because
@@ -1958,13 +1957,58 @@ public class ShopTab implements VaultTab {
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
-        sellFromInventory(
+        sellListedFromInventory(
             currentScreen.client(),
             InventoryScanner.scanForImport(player),
             (slotIndex, onConfirmed) -> InventoryScanner.removeImportedStackAndConfirm(
                 player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed),
-            button
+            button,
+            result -> { }
         );
+    }
+
+    /**
+     * Sells only what the loaded listings buy. A stack is removed before the
+     * vault is asked, so anything the shop would refuse has to be left out here.
+     * Worn equipment is never sold. With no listings loaded, nothing is.
+     */
+    void sellListedFromInventory(
+        VaultApiClient client,
+        List<InventoryScanner.ScannedStack> scanned,
+        ConfirmingRemover remover,
+        Button button,
+        Consumer<InventorySellResult> onComplete
+    ) {
+        if (listingsLoading || listings.isEmpty()) {
+            setInventorySellStatus("The shop's listings are not loaded, so nothing was sold.", true);
+            return;
+        }
+        Set<String> bought = new HashSet<>();
+        for (VaultApiClient.ShopListing listing : listings) {
+            if (listing.nativeItemId() != null && listing.sellPrice() > 0) {
+                bought.add(listing.nativeItemId());
+            }
+        }
+        List<InventoryScanner.ScannedStack> sellable = new ArrayList<>();
+        int notBought = 0;
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            if (InventoryScanner.isWornSlot(stack.slotIndex())) {
+                continue;
+            }
+            if (bought.contains(stack.item().nativeItemId())) {
+                sellable.add(stack);
+            } else {
+                notBought++;
+            }
+        }
+        int left = notBought;
+        sellFromInventory(client, sellable, remover, button, result -> {
+            if (left > 0) {
+                setInventorySellStatus(
+                    inventorySellStatus + " Left " + left + " stack(s) the shop does not buy.", inventorySellIsError);
+            }
+            onComplete.accept(result);
+        });
     }
 
     /**
@@ -2028,15 +2072,10 @@ public class ShopTab implements VaultTab {
      * {@link #sellDirectItem}'s two failure shapes differently on purpose:
      *
      * <ul>
-     *   <li><b>An ordinary 400</b> ("not sellable") is the vault's expected,
-     *       everyday verdict — the whole reason this button "lets the vault
-     *       price what it recognises" rather than pre-filtering, a player's
-     *       inventory routinely holds tools and blocks with no listing at
-     *       all. That stack is now lost rather than merely skipped — an
-     *       honest change from before this fix — but the run still continues
-     *       to the rest of the inventory; aborting over the first pickaxe
-     *       found would make this button destroy one tool and quit, every
-     *       time.</li>
+     *   <li><b>An ordinary 400</b> ("not sellable") should be rare, because
+     *       {@link #sellListedFromInventory} only passes on stacks the loaded
+     *       listings buy, but a listing can change after it was loaded. That
+     *       stack is lost, and the run continues.</li>
      *   <li><b>Anything else</b> (a network blip, a non-400 error) is a sign
      *       the vault itself may be unhealthy, so the run stops there rather
      *       than risking the same loss again on every remaining stack.</li>
@@ -2270,8 +2309,10 @@ public class ShopTab implements VaultTab {
         inventorySellInFlight = false;
 
         StringBuilder status = new StringBuilder()
-            .append("Sold ").append(soldCount).append(" stack(s) from your inventory, ")
-            .append(skippedCount).append(" could not be confirmed removed (left untouched)");
+            .append("Sold ").append(soldCount).append(" stack(s) from your inventory");
+        if (skippedCount > 0) {
+            status.append(", ").append(skippedCount).append(" could not be confirmed removed (left untouched)");
+        }
         if (lostCount > 0) {
             status.append(", ").append(lostCount).append(" lost — removed but the vault refused the sale: ")
                 .append(String.join("; ", lossNotes));

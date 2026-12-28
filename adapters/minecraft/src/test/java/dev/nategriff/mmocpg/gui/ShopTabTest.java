@@ -1217,6 +1217,54 @@ class ShopTabTest {
     // coverage for that half) and capped at the selected quantity.
     // ---------------------------------------------------------------------
 
+    /** A stack the shop does not buy must never be removed: the vault would refuse it after it is gone. */
+    @Test
+    void sellInventoryLeavesStacksTheShopDoesNotBuyAndWornEquipment() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
+
+        tab.sellListedFromInventory(client, List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5),
+            stack(36, COAL_ITEM, 1), // a worn slot, even if the shop bought what is in it
+            stack(40, COAL_ITEM, 7)  // the offhand is held, not worn
+        ), removed, inventorySellButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1, 40), removed.attemptedSlots);
+        assertEquals(2, result.get().soldCount());
+        assertEquals(0, result.get().lostCount());
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) the shop does not buy"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventorySkipsListingsThatPayNothing() {
+        tab.layoutForTests(List.of(new VaultApiClient.ShopListing("Material", COAL, 0, 7, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.sellListedFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("Left 1"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventoryDoesNothingWithoutLoadedListings() {
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.sellListedFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertEquals(0, background.pendingCount());
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("not loaded"), tab.inventorySellStatus());
+    }
+
     private static VaultApiClient.ShopListing mappedListing(String subcategory, String nativeItemId) {
         return new VaultApiClient.ShopListing("Material", subcategory, 3, 7, nativeItemId);
     }
