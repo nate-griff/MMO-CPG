@@ -1801,6 +1801,75 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
+     * The dispatches that are certain to fit, allocated in order. {@code /give}
+     * drops whatever does not fit on the ground, where the player can pick it up
+     * although the vault gets the row back. So a row is sent only if all of it
+     * fits, and free slots and part-filled stacks are used up row by row. Rows
+     * that share a spec stack with each other.
+     */
+    static List<GiveDispatch> thatFit(List<GiveDispatch> dispatches, ClaimDispatcher inventory) {
+        int freeSlots = inventory.emptySlots();
+        Map<ItemSpec, Long> stackRoom = new HashMap<>();
+        List<GiveDispatch> fitting = new ArrayList<>();
+        for (GiveDispatch dispatch : dispatches) {
+            long room = stackRoom.computeIfAbsent(dispatch.spec(), spec -> inventory.mergeRoom(dispatch));
+            long overflow = Math.max(0, dispatch.count() - room);
+            long slotsNeeded = (overflow + dispatch.maxStackSize() - 1) / dispatch.maxStackSize();
+            if (slotsNeeded > freeSlots) {
+                continue;
+            }
+            freeSlots -= (int) slotsNeeded;
+            stackRoom.put(dispatch.spec(), room + slotsNeeded * dispatch.maxStackSize() - dispatch.count());
+            fitting.add(dispatch);
+        }
+        return fitting;
+    }
+
+    /** Empty main-inventory slots, the only ones {@code /give} opens a new stack in. */
+    private static int emptySlots(Inventory inventory) {
+        int empty = 0;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            if (inventory.getItem(i).isEmpty()) {
+                empty++;
+            }
+        }
+        return empty;
+    }
+
+    /**
+     * Room in stacks already held that {@code dispatch} is certain to merge into:
+     * only for a plain item, and only stacks with exactly its default components.
+     */
+    private static long mergeRoom(Inventory inventory, GiveDispatch dispatch) {
+        ItemSpec spec = dispatch.spec();
+        if (dispatch.maxStackSize() <= 1 || spec.expectedDamage() != 0 || !spec.enchantmentLevels().isEmpty()) {
+            return 0;
+        }
+        ItemStack plain = referenceStack(spec.nativeItemId());
+        if (plain.isEmpty()) {
+            return 0;
+        }
+        long room = 0;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            ItemStack held = inventory.getItem(i);
+            if (!held.isEmpty() && ItemStack.isSameItemSameComponents(held, plain)) {
+                room += Math.max(0, dispatch.maxStackSize() - held.getCount());
+            }
+        }
+        return room;
+    }
+
+    /** One default stack of an item, or {@link ItemStack#EMPTY} if this game does not have it. */
+    private static ItemStack referenceStack(String nativeItemId) {
+        Identifier itemId = nativeItemId == null ? null : Identifier.tryParse(nativeItemId);
+        if (itemId == null) {
+            return ItemStack.EMPTY;
+        }
+        Optional<Holder.Reference<Item>> itemHolder = BuiltInRegistries.ITEM.get(itemId);
+        return itemHolder.isEmpty() ? ItemStack.EMPTY : new ItemStack(itemHolder.get(), 1);
+    }
+
+    /**
      * One claimed session item's {@code give} command, bundled with the
      * matching data {@link #finishClaim} needs to decide whether it actually
      * landed. {@code spec} and {@code count} are computed alongside {@code
@@ -1809,7 +1878,9 @@ public class CheckoutTab implements VaultTab {
      * place that decides "what does this row's give actually put in the
      * world."
      */
-    record GiveDispatch(VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count) {}
+    record GiveDispatch(
+        VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count, int maxStackSize
+    ) {}
 
     /**
      * A claimed item's full, physical specification — native id plus the
@@ -1873,6 +1944,16 @@ public class CheckoutTab implements VaultTab {
          *                          once per {@link #dispatchAndConfirm} call.
          */
         void dispatchAndConfirm(List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas);
+
+        /** Empty main-inventory slots right now. The default is for tests with no inventory to fill. */
+        default int emptySlots() {
+            return Integer.MAX_VALUE;
+        }
+
+        /** Room for {@code dispatch} in stacks the player already holds. */
+        default long mergeRoom(GiveDispatch dispatch) {
+            return 0;
+        }
     }
 
     /**
@@ -1889,12 +1970,11 @@ public class CheckoutTab implements VaultTab {
      *
      * <p>See {@link #claimRunInFlight}'s own javadoc for the full race
      * reasoning. This method is where that guard is actually checked and
-     * set: {@code claimRunInFlight} is checked and, if clear, set to {@code
-     * true} — together with disabling {@code button} — as the very first
-     * thing this method does, <em>before</em> a single {@code give} is built
-     * or sent, exactly matching the brief's "before dispatch starts, not
-     * after" requirement. A second call while a run is still pending is
-     * refused outright: nothing is sent, nothing about the pending run is
+     * set: {@code claimRunInFlight} is checked first and, once there is
+     * something that fits to give, set to {@code true} — together with
+     * disabling {@code button} — <em>before</em> a single {@code give} is
+     * sent. All of that is one synchronous render-thread step. A second call
+     * while a run is still pending is refused outright: nothing is sent, nothing about the pending run is
      * touched, and {@code button} (which, being a fresh widget from a
      * rebuild — see {@link #addClaimButton} — is a different instance than
      * the one the pending run is holding) is left exactly as {@link
@@ -1915,7 +1995,7 @@ public class CheckoutTab implements VaultTab {
      * at all), alongside {@code claimRunInFlight}, and marks it via {@link
      * PendingReconcileTracker#markClaimInFlight} at the exact same instant
      * {@code claimRunInFlight} itself is set — before a single {@code give}
-     * is built, so the marker exists for the entire window a fresh instance
+     * is sent, so the marker exists for the entire window a fresh instance
      * could otherwise race into. This is exactly the same "not reachable via
      * a click, here as enforcement anyway" defense-in-depth {@code
      * claimRunInFlight}'s own check already applies to the same-instance
@@ -2010,12 +2090,7 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
-        claimRunInFlight = true;
-        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
-        button.active = false;
-        button.setMessage(Component.literal("Claiming..."));
-
-        List<GiveDispatch> dispatches = new ArrayList<>();
+        List<GiveDispatch> resolved = new ArrayList<>();
         int skipped = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
             String command = buildGiveCommand(sessionItem, enchantmentRegistry, useNamespacedCommands);
@@ -2023,14 +2098,28 @@ public class CheckoutTab implements VaultTab {
                 skipped++;
                 continue;
             }
-            dispatches.add(new GiveDispatch(
-                sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item())));
+            resolved.add(new GiveDispatch(
+                sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item()),
+                referenceStack(sessionItem.nativeItemId()).getItem().getDefaultMaxStackSize()));
         }
+        List<GiveDispatch> dispatches = thatFit(resolved, dispatcher);
+        if (dispatches.isEmpty() && !resolved.isEmpty()) {
+            statusMessage = "None of these items fit in your inventory, so nothing was claimed. Free some slots "
+                + "and try again.";
+            return;
+        }
+
+        // Marked before the dispatcher runs, so before any give can be sent.
+        claimRunInFlight = true;
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
+        button.active = false;
+        button.setMessage(Component.literal("Claiming..."));
 
         int totalItems = items.size();
         int skippedFinal = skipped;
+        int noRoom = resolved.size() - dispatches.size();
         dispatcher.dispatchAndConfirm(dispatches, confirmedDeltas ->
-            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, client, button, sessionId));
+            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, noRoom, client, button, sessionId));
     }
 
     /**
@@ -2056,56 +2145,93 @@ public class CheckoutTab implements VaultTab {
         BooleanSupplier playerStillHere,
         ClaimDispatcher delegate
     ) {
-        return (dispatches, onConfirmedDeltas) -> {
-            statusMessage = "Contacting the vault...";
-            fetchExecutor.execute(() -> {
-                // Success is its own flag, never inferred from a message: a
-                // refused connection throws with a null message, and treating
-                // that as success would send the gives with no heartbeat.
-                boolean accepted = false;
-                boolean closed = false;
-                String failure = null;
-                try {
-                    client.heartbeat(sessionId, List.of());
-                    accepted = true;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    failure = "interrupted";
-                } catch (VaultApiClient.VaultApiException e) {
-                    closed = e.statusCode == 404;
-                    failure = e.getMessage();
-                } catch (Exception e) {
-                    failure = e.toString();
-                }
+        return new ClaimDispatcher() {
+            @Override
+            public int emptySlots() {
+                return delegate.emptySlots();
+            }
 
-                boolean finalAccepted = accepted;
-                boolean finalClosed = closed;
-                String finalFailure = failure;
-                renderThreadExecutor.execute(() -> {
-                    boolean stillHere = playerStillHere.getAsBoolean();
-                    if (!finalAccepted) {
-                        abortClaim(sessionId, button, finalClosed,
-                            finalClosed
-                                ? "This checkout session has already closed, so nothing was given."
-                                : "Could not reach the vault, so nothing was given: " + finalFailure);
-                    } else if (!stillHere) {
-                        abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
-                    }
-                    if (!finalAccepted || !stillHere) {
-                        // Nothing was given. If the player is gone, the
-                        // disconnect hook skipped this session because the claim
-                        // was marked in flight, so return its items now. A
-                        // heartbeat that timed out may still have been recorded,
-                        // and the sweeper would otherwise Lock them.
-                        if (!stillHere && !finalClosed) {
-                            fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
-                        }
-                        return;
-                    }
-                    delegate.dispatchAndConfirm(dispatches, onConfirmedDeltas);
-                });
-            });
+            @Override
+            public long mergeRoom(GiveDispatch dispatch) {
+                return delegate.mergeRoom(dispatch);
+            }
+
+            @Override
+            public void dispatchAndConfirm(
+                List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+            ) {
+                heartbeatThenDispatch(
+                    client, sessionId, button, playerStillHere, delegate, dispatches, onConfirmedDeltas);
+            }
         };
+    }
+
+    private void heartbeatThenDispatch(
+        VaultApiClient client,
+        String sessionId,
+        Button button,
+        BooleanSupplier playerStillHere,
+        ClaimDispatcher delegate,
+        List<GiveDispatch> dispatches,
+        Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+    ) {
+        statusMessage = "Contacting the vault...";
+        fetchExecutor.execute(() -> {
+            // Success is its own flag, never inferred from a message: a
+            // refused connection throws with a null message, and treating
+            // that as success would send the gives with no heartbeat.
+            boolean accepted = false;
+            boolean closed = false;
+            String failure = null;
+            try {
+                client.heartbeat(sessionId, List.of());
+                accepted = true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failure = "interrupted";
+            } catch (VaultApiClient.VaultApiException e) {
+                closed = e.statusCode == 404;
+                failure = e.getMessage();
+            } catch (Exception e) {
+                failure = e.toString();
+            }
+
+            boolean finalAccepted = accepted;
+            boolean finalClosed = closed;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> {
+                boolean stillHere = playerStillHere.getAsBoolean();
+                if (!finalAccepted) {
+                    abortClaim(sessionId, button, finalClosed,
+                        finalClosed
+                            ? "This checkout session has already closed, so nothing was given."
+                            : "Could not reach the vault, so nothing was given: " + finalFailure);
+                } else if (!stillHere) {
+                    abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
+                }
+                if (!finalAccepted || !stillHere) {
+                    // Nothing was given. If the player is gone, the
+                    // disconnect hook skipped this session because the claim
+                    // was marked in flight, so return its items now. A
+                    // heartbeat that timed out may still have been recorded,
+                    // and the sweeper would otherwise Lock them.
+                    if (!stillHere && !finalClosed) {
+                        fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
+                    }
+                    return;
+                }
+                if (thatFit(dispatches, delegate).size() < dispatches.size()) {
+                    // The inventory filled up during the round trip. The
+                    // session has heartbeated, so leaving it open would
+                    // Lock it. Return the items instead.
+                    abortClaim(sessionId, button, true, "Your inventory filled up, so nothing was given. The items "
+                        + "are going back to your vault, so free some slots and check them out again.");
+                    fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
+                    return;
+                }
+                delegate.dispatchAndConfirm(dispatches, onConfirmedDeltas);
+            });
+        });
     }
 
     /** Releases the in-flight guards of a claim that sent no {@code give}. */
@@ -2136,29 +2262,44 @@ public class CheckoutTab implements VaultTab {
      * this class.
      */
     private ClaimDispatcher productionClaimDispatcher(LocalPlayer player) {
-        return (dispatches, onConfirmedDeltas) -> {
-            // The baseline snapshot -- taken before a single give is sent --
-            // is what lets the eventual read-back tell "a claimed item
-            // arrived" apart from "the player already had one just like it."
-            Map<ItemSpec, Long> baseline = countBySpec(player.getInventory());
-            for (GiveDispatch dispatch : dispatches) {
-                player.connection.sendCommand(dispatch.command());
+        return new ClaimDispatcher() {
+            @Override
+            public int emptySlots() {
+                return CheckoutTab.emptySlots(player.getInventory());
             }
-            // Forces the world to disk before the vault is ever told anything
-            // is Consumed — see requestWorldSave's javadoc for why this
-            // specific ordering, and for the honest limits of what it does
-            // and doesn't fix. Unchanged in spirit from the pre-#83 claim():
-            // still runs immediately after every give is sent and before the
-            // vault hears anything, just now also before the (new)
-            // confirmation wait rather than immediately before closeSession —
-            // harmless, since nothing between here and closeSession touches
-            // disk.
-            if (!dispatches.isEmpty()) {
-                requestWorldSave();
+
+            @Override
+            public long mergeRoom(GiveDispatch dispatch) {
+                return CheckoutTab.mergeRoom(player.getInventory(), dispatch);
             }
-            Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
-            confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
-                confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+
+            @Override
+            public void dispatchAndConfirm(
+                List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+            ) {
+                // The baseline snapshot -- taken before a single give is sent --
+                // is what lets the eventual read-back tell "a claimed item
+                // arrived" apart from "the player already had one just like it."
+                Map<ItemSpec, Long> baseline = countBySpec(player.getInventory());
+                for (GiveDispatch dispatch : dispatches) {
+                    player.connection.sendCommand(dispatch.command());
+                }
+                // Forces the world to disk before the vault is ever told anything
+                // is Consumed — see requestWorldSave's javadoc for why this
+                // specific ordering, and for the honest limits of what it does
+                // and doesn't fix. Unchanged in spirit from the pre-#83 claim():
+                // still runs immediately after every give is sent and before the
+                // vault hears anything, just now also before the (new)
+                // confirmation wait rather than immediately before closeSession —
+                // harmless, since nothing between here and closeSession touches
+                // disk.
+                if (!dispatches.isEmpty()) {
+                    requestWorldSave();
+                }
+                Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
+                confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
+                    confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+            }
         };
     }
 
@@ -2214,6 +2355,7 @@ public class CheckoutTab implements VaultTab {
         Map<ItemSpec, Long> confirmedDeltas,
         int totalItems,
         int skipped,
+        int noRoom,
         VaultApiClient client,
         Button button,
         String sessionId
@@ -2268,6 +2410,10 @@ public class CheckoutTab implements VaultTab {
             status.append(' ').append(notConfirmed)
                 .append(" sent but could not be confirmed in your inventory (full inventory, or a permission "
                     + "change?) and were not marked as claimed — check the ground near you.");
+        }
+        if (noRoom > 0) {
+            status.append(' ').append(noRoom)
+                .append(" did not fit in your inventory and stayed in the vault.");
         }
         if (skipped > 0) {
             // Silent skips would look like the vault lost the item, so name them.

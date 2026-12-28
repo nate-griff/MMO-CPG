@@ -1484,6 +1484,123 @@ class CheckoutTabTest {
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
     }
 
+    // ------------------------------------------------------------------
+    // Room in the inventory: /give drops what does not fit on the ground, so
+    // a row that does not fit completely must never be sent.
+    // ------------------------------------------------------------------
+
+    /** Confirms everything it is given, with a limited number of free slots and room in held stacks. */
+    private static final class RoomLimitedDispatcher implements CheckoutTab.ClaimDispatcher {
+        int emptySlots;
+        long mergeRoom;
+        final List<String> givenIds = new ArrayList<>();
+
+        RoomLimitedDispatcher(int emptySlots, long mergeRoom) {
+            this.emptySlots = emptySlots;
+            this.mergeRoom = mergeRoom;
+        }
+
+        @Override
+        public int emptySlots() {
+            return emptySlots;
+        }
+
+        @Override
+        public long mergeRoom(CheckoutTab.GiveDispatch dispatch) {
+            return mergeRoom;
+        }
+
+        @Override
+        public void dispatchAndConfirm(List<CheckoutTab.GiveDispatch> dispatches, Consumer<Map<CheckoutTab.ItemSpec, Long>> onConfirmedDeltas) {
+            for (CheckoutTab.GiveDispatch dispatch : dispatches) {
+                givenIds.add(dispatch.sessionItem().item().id());
+            }
+            onConfirmedDeltas.accept(confirmAll(dispatches));
+        }
+    }
+
+    @Test
+    void rowsThatDoNotFitAreNotGivenAndNotReportedConsumed() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-b", "minecraft:iron_sword", null, 1, List.of()));
+        RoomLimitedDispatcher oneSlot = new RoomLimitedDispatcher(1, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, oneSlot, claimButtonForTests());
+
+        assertEquals(List.of("row-a"), oneSlot.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-b"), reconcileRequests.getFirst());
+        assertTrue(tab.statusMessage().contains("1 did not fit"), tab.statusMessage());
+    }
+
+    @Test
+    void aFullInventoryClaimsNothing() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        RoomLimitedDispatcher full = new RoomLimitedDispatcher(0, 0);
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, full, button);
+
+        assertEquals(List.of(), full.givenIds);
+        assertEquals(0, reconcileRequests.size(), "the session stays open for another try");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertTrue(button.active);
+        assertTrue(tab.statusMessage().contains("nothing was claimed"), tab.statusMessage());
+    }
+
+    /** 40 + 40 coal needs two slots, and the 48 left over in the second one still takes a third row. */
+    @Test
+    void roomIsAllocatedCumulativelyAcrossRows() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 40, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 40, List.of()),
+            sessionItem("row-3", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-4", "minecraft:coal", null, 48, List.of()));
+        RoomLimitedDispatcher twoSlots = new RoomLimitedDispatcher(2, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, twoSlots, claimButtonForTests());
+
+        assertEquals(List.of("row-1", "row-2", "row-4"), twoSlots.givenIds);
+    }
+
+    @Test
+    void roomInAHeldStackCountsOnlyOnce() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 10, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 10, List.of()));
+        RoomLimitedDispatcher partStack = new RoomLimitedDispatcher(0, 15);
+
+        tab.dispatchClaim(items, enchantments, false, client, partStack, claimButtonForTests());
+
+        assertEquals(List.of("row-1"), partStack.givenIds);
+    }
+
+    @Test
+    void anInventoryThatFillsUpDuringTheVaultCallGivesNothingAndReturnsTheItems() {
+        primeActiveSessionDetail();
+        heartbeatServer(200, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        RoomLimitedDispatcher room = new RoomLimitedDispatcher(1, 0);
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, room), button);
+        room.emptySlots = 0;
+        drainHeartbeat();
+        background.runNext(); // the release of the session
+
+        assertEquals(List.of(), room.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-1"), reconcileRequests.getFirst());
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertFalse(button.active);
+    }
+
     /** The normal case: every claimed item confirms, and reconcile reports every one of them Consumed. */
     @Test
     void aNormalClaimConfirmsEveryItemAndReconcilesReportingAllConsumed() {
