@@ -129,6 +129,7 @@ A new game needs more than a mod. Today:
 | Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
 | A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
 | Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
+| An operator setting that limits client-only import and sell to solo or friends' vaults | [Decisions](#decisions) | Phase 1.5 |
 | Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
 | Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
 | One price check across all games | custody rule 7 | Phase 2 |
