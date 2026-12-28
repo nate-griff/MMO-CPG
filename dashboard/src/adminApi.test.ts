@@ -8,6 +8,8 @@ import {
   putAdminShopListings,
   getGameItemMappings,
   putGameItemMappings,
+  getLockedItems,
+  resolveLockedItem,
 } from "./adminApi";
 
 function jsonResponse(body: unknown, status = 200) {
@@ -154,5 +156,25 @@ describe("adminApi", () => {
     expect(mappings).toHaveLength(1);
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/game-item-mappings/minecraft");
+  });
+
+  it("fetches locked items", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(() => jsonResponse([]));
+    globalThis.fetch = fetchMock;
+
+    expect(await getLockedItems()).toEqual([]);
+    expect(fetchMock.mock.calls[0][0]).toBe("/admin/locked-items");
+  });
+
+  it("posts the chosen action when resolving a locked item", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(() => textResponse("", 200));
+    globalThis.fetch = fetchMock;
+
+    await resolveLockedItem("item-1", "discard");
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/admin/locked-items/item-1/resolve");
+    expect(init).toMatchObject({ method: "POST", credentials: "include" });
+    expect(JSON.parse(init.body)).toEqual({ action: "discard" });
   });
 });

@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
 
 import java.util.ArrayList;
@@ -314,10 +315,9 @@ import java.util.function.Consumer;
  *   <li><b>It is one button, not a per-row control.</b> The rows are shop
  *       listings; what the player is carrying is not a listing, and a "sell
  *       mine too" button on the Coal row would still only cover the one
- *       subcategory that row names. A single action that offers the whole
- *       inventory to the vault and lets the vault price what it recognises is
- *       both less UI and a better match for what the vault can actually
- *       answer.</li>
+ *       subcategory that row names. A single action that sells every stack
+ *       the loaded listings buy, worn equipment excepted, is less UI (see
+ *       {@link #sellListedFromInventory}).</li>
  *   <li><b>It ignores {@link #selectedQuantity}.</b> That field is the row
  *       buttons' trade size. The inventory run always sells a full stack, the
  *       same all-or-nothing-per-stack shape {@link ImportTab} uses, because
@@ -676,7 +676,7 @@ public class ShopTab implements VaultTab {
      * for why confirmation, not just a reorder, is the actual fix.
      */
     @FunctionalInterface
-    interface ConfirmingRemover {
+    interface ConfirmingRemover extends RemovalContext {
         void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed);
     }
 
@@ -709,7 +709,7 @@ public class ShopTab implements VaultTab {
      * skip it (nothing to undo — it was never touched) and move on.
      */
     @FunctionalInterface
-    interface ConfirmingStackAdjuster {
+    interface ConfirmingStackAdjuster extends RemovalContext {
         void adjustAndConfirm(InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed);
     }
 
@@ -1543,17 +1543,36 @@ public class ShopTab implements VaultTab {
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
+            .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
             .toList();
+        IntegratedServer server = WorldSave.hostedServer();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
-            (stack, remainingQuantity, onConfirmed) -> {
-                if (remainingQuantity <= 0) {
-                    InventoryScanner.removeImportedStackAndConfirm(
-                        player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
-                        onConfirmed);
-                } else {
-                    InventoryScanner.reduceImportedStackAndConfirm(
-                        player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
-                        confirmScheduler, renderThreadExecutor, onConfirmed);
+            new ConfirmingStackAdjuster() {
+                @Override
+                public boolean playerStillHere() {
+                    return Minecraft.getInstance().player == player;
+                }
+
+                @Override
+                public boolean saveWorld() {
+                    return WorldSave.saveAndWait(server);
+                }
+
+                @Override
+                public void adjustAndConfirm(
+                    InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
+                ) {
+                    if (!InventoryScanner.slotStillHolds(player, stack.slotIndex(), stack.item())) {
+                        onConfirmed.accept(false);
+                    } else if (remainingQuantity <= 0) {
+                        InventoryScanner.removeImportedStackAndConfirm(
+                            player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                            onConfirmed);
+                    } else {
+                        InventoryScanner.reduceImportedStackAndConfirm(
+                            player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
+                            confirmScheduler, renderThreadExecutor, onConfirmed);
+                    }
                 }
             },
             button);
@@ -1776,6 +1795,11 @@ public class ShopTab implements VaultTab {
             finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes, null, onComplete);
             return;
         }
+        if (!adjustStack.playerStillHere()) {
+            finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                RemovalContext.PLAYER_LEFT, onComplete);
+            return;
+        }
         InventoryScanner.ScannedStack stack = matchingStacks.get(index);
         long amountToSell = Math.min(stack.item().quantity(), targetQuantity - soldQuantity);
         long remainingQuantity = stack.item().quantity() - amountToSell;
@@ -1793,6 +1817,7 @@ public class ShopTab implements VaultTab {
             tradeExecutor.execute(() -> {
                 boolean sold = false;
                 boolean ordinaryRefusal = false;
+                boolean saved = adjustStack.saveWorld();
                 String failureReason = null;
                 try {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
@@ -1818,6 +1843,11 @@ public class ShopTab implements VaultTab {
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (finalSold && !saved) {
+                        finishRowSell(key, button, subcategory, soldQuantity + amountToSell, targetQuantity,
+                            lossNotes, RemovalContext.NOT_SAVED, onComplete);
+                        return;
+                    }
                     if (finalSold) {
                         dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
                             soldQuantity + amountToSell, adjustStack, button, lossNotes, onComplete);
@@ -1870,9 +1900,9 @@ public class ShopTab implements VaultTab {
      *                   (non-empty {@code lossNotes} with a {@code null}
      *                   {@code abortReason} means "reached the target, but
      *                   lost part of one stack along the way")
-     * @param abortReason non-null only for a genuine vault failure (not an
-     *                     ordinary 400), which is the one condition that
-     *                     still stops the run early
+     * @param abortReason non-null when the run stopped early: a genuine vault
+     *                     failure (not an ordinary 400), a failed world
+     *                     save, or the player left
      */
     private void finishRowSell(
         String key,
@@ -1900,7 +1930,7 @@ public class ShopTab implements VaultTab {
             message = "Sold " + soldQuantity + " " + subcategory + " from your inventory.";
         } else {
             message = "Sold " + soldQuantity + " of " + targetQuantity + " " + subcategory
-                + " from your inventory (that's all you had).";
+                + " from your inventory" + (abortReason == null ? " (that's all you had)." : ".");
         }
         if (!lossNotes.isEmpty()) {
             message += " " + String.join(" ", lossNotes);
@@ -1958,13 +1988,79 @@ public class ShopTab implements VaultTab {
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
-        sellFromInventory(
-            currentScreen.client(),
-            InventoryScanner.scanForImport(player),
-            (slotIndex, onConfirmed) -> InventoryScanner.removeImportedStackAndConfirm(
-                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed),
-            button
-        );
+        List<InventoryScanner.ScannedStack> scanned = InventoryScanner.scanForImport(player);
+        Map<Integer, VaultApiClient.ImportItem> expected = new HashMap<>();
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            expected.put(stack.slotIndex(), stack.item());
+        }
+        IntegratedServer server = WorldSave.hostedServer();
+        sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
+            @Override
+            public boolean playerStillHere() {
+                return Minecraft.getInstance().player == player;
+            }
+
+            @Override
+            public boolean saveWorld() {
+                return WorldSave.saveAndWait(server);
+            }
+
+            @Override
+            public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                // The run takes a while, and an emptied slot reads as a
+                // confirmed removal even if the player moved the stack.
+                if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
+                    onConfirmed.accept(false);
+                    return;
+                }
+                InventoryScanner.removeImportedStackAndConfirm(
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+            }
+        }, button, result -> { });
+    }
+
+    /**
+     * Sells only what the loaded listings buy. A stack is removed before the
+     * vault is asked, so anything the shop would refuse has to be left out here.
+     * Worn equipment is never sold. With no listings loaded, nothing is.
+     */
+    void sellListedFromInventory(
+        VaultApiClient client,
+        List<InventoryScanner.ScannedStack> scanned,
+        ConfirmingRemover remover,
+        Button button,
+        Consumer<InventorySellResult> onComplete
+    ) {
+        if (listingsLoading || listings.isEmpty()) {
+            setInventorySellStatus("The shop's listings are not loaded, so nothing was sold.", true);
+            return;
+        }
+        Set<String> bought = new HashSet<>();
+        for (VaultApiClient.ShopListing listing : listings) {
+            if (listing.nativeItemId() != null && listing.sellPrice() > 0) {
+                bought.add(listing.nativeItemId());
+            }
+        }
+        List<InventoryScanner.ScannedStack> sellable = new ArrayList<>();
+        int notBought = 0;
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            if (InventoryScanner.isWornSlot(stack.slotIndex())) {
+                continue;
+            }
+            if (bought.contains(stack.item().nativeItemId())) {
+                sellable.add(stack);
+            } else {
+                notBought++;
+            }
+        }
+        int left = notBought;
+        sellFromInventory(client, sellable, remover, button, result -> {
+            if (left > 0) {
+                setInventorySellStatus(
+                    inventorySellStatus + " Left " + left + " stack(s) the shop does not buy.", inventorySellIsError);
+            }
+            onComplete.accept(result);
+        });
     }
 
     /**
@@ -2028,15 +2124,10 @@ public class ShopTab implements VaultTab {
      * {@link #sellDirectItem}'s two failure shapes differently on purpose:
      *
      * <ul>
-     *   <li><b>An ordinary 400</b> ("not sellable") is the vault's expected,
-     *       everyday verdict — the whole reason this button "lets the vault
-     *       price what it recognises" rather than pre-filtering, a player's
-     *       inventory routinely holds tools and blocks with no listing at
-     *       all. That stack is now lost rather than merely skipped — an
-     *       honest change from before this fix — but the run still continues
-     *       to the rest of the inventory; aborting over the first pickaxe
-     *       found would make this button destroy one tool and quit, every
-     *       time.</li>
+     *   <li><b>An ordinary 400</b> ("not sellable") should be rare, because
+     *       {@link #sellListedFromInventory} only passes on stacks the loaded
+     *       listings buy, but a listing can change after it was loaded. That
+     *       stack is lost, and the run continues.</li>
      *   <li><b>Anything else</b> (a network blip, a non-400 error) is a sign
      *       the vault itself may be unhealthy, so the run stops there rather
      *       than risking the same loss again on every remaining stack.</li>
@@ -2167,6 +2258,11 @@ public class ShopTab implements VaultTab {
             finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes, null, onComplete);
             return;
         }
+        if (!remover.playerStillHere()) {
+            finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes, RemovalContext.PLAYER_LEFT,
+                onComplete);
+            return;
+        }
         InventoryScanner.ScannedStack stack = scanned.get(index);
         remover.removeAndConfirm(stack.slotIndex(), confirmed -> {
             if (!confirmed) {
@@ -2181,6 +2277,7 @@ public class ShopTab implements VaultTab {
             tradeExecutor.execute(() -> {
                 boolean sold = false;
                 boolean ordinaryRefusal = false;
+                boolean saved = remover.saveWorld();
                 String failureReason = null;
                 try {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), stack.item().quantity());
@@ -2215,6 +2312,11 @@ public class ShopTab implements VaultTab {
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
+                    if (finalSold && !saved) {
+                        finishInventorySell(button, soldCount + 1, skippedCount, lostCount, lossNotes,
+                            RemovalContext.NOT_SAVED, onComplete);
+                        return;
+                    }
                     if (finalSold) {
                         dispatchInventorySellStack(client, scanned, index + 1, remover, button,
                             soldCount + 1, skippedCount, lostCount, lossNotes, onComplete);
@@ -2270,8 +2372,10 @@ public class ShopTab implements VaultTab {
         inventorySellInFlight = false;
 
         StringBuilder status = new StringBuilder()
-            .append("Sold ").append(soldCount).append(" stack(s) from your inventory, ")
-            .append(skippedCount).append(" could not be confirmed removed (left untouched)");
+            .append("Sold ").append(soldCount).append(" stack(s) from your inventory");
+        if (skippedCount > 0) {
+            status.append(", ").append(skippedCount).append(" could not be confirmed removed (left untouched)");
+        }
         if (lostCount > 0) {
             status.append(", ").append(lostCount).append(" lost — removed but the vault refused the sale: ")
                 .append(String.join("; ", lossNotes));

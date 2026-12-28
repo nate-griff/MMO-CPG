@@ -218,6 +218,21 @@ RETURNING *;
 -- name: UpdateCheckoutSessionHeartbeat :exec
 UPDATE checkout_sessions SET last_heartbeat_at = CURRENT_TIMESTAMP WHERE id = ?;
 
+-- ClaimCheckoutSession makes one game client the exclusive holder of an
+-- Active session, and starts its heartbeat clock in the same write. It is a
+-- compare-and-swap on claim_id: sql.ErrNoRows means the session is missing,
+-- not this player's, not Active, or already claimed with a different id.
+-- Repeating a claim with the same id matches again, so a client whose first
+-- response was lost can safely retry. Stamping last_heartbeat_at here matters:
+-- it moves the session onto the abandon sweep's Locked branch, so a client
+-- that dies right after claiming cannot have its items returned to Stored.
+-- name: ClaimCheckoutSession :one
+UPDATE checkout_sessions
+SET claim_id = sqlc.arg(claim_id), last_heartbeat_at = CURRENT_TIMESTAMP
+WHERE id = sqlc.arg(id) AND player_id = sqlc.arg(player_id) AND status = 'Active'
+  AND (claim_id IS NULL OR claim_id = sqlc.arg(claim_id))
+RETURNING *;
+
 -- UpdateCheckoutSessionReconciled closes out a session at the end of
 -- Reconcile. Same compare-and-swap pattern as UpdateCanonicalItemCheckedOut /
 -- UpdateCanonicalItemReconciled above: WHERE status = 'Active' + RETURNING +
@@ -301,14 +316,35 @@ RETURNING *;
 
 -- MarkCanonicalItemLocked strands an item whose session was abandoned: it was
 -- live in a game the vault lost contact with, so its true state is unknown and
--- it must not be spendable from the vault until a human resolves it (Phase 1
--- ships no admin unlock tooling - see the spec's scope cut). Same CheckedOut
+-- it must not be spendable from the vault until an admin resolves it (see
+-- ResolveLockedItem). Same CheckedOut
 -- compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
 -- structurally unable to drag an item that some other path already returned to
 -- the vault back out of Stored.
 -- name: MarkCanonicalItemLocked :one
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = sqlc.arg(id) AND vault_state = 'CheckedOut'
+RETURNING *;
+
+-- ListLockedItems is the admin view of every item the abandon sweep stranded,
+-- oldest first, with who owns it and which session it was checked out to.
+-- name: ListLockedItems :many
+SELECT ci.id, ci.owner_id, p.username AS owner_username, ci.category, ci.subcategory,
+    ci.material, ci.quantity, ci.origin_game, ci.checked_out_to_session_id
+FROM canonical_items ci
+JOIN players p ON p.id = ci.owner_id
+WHERE ci.vault_state = 'Locked'
+ORDER BY ci.created_at, ci.id;
+
+-- ResolveLockedItem is the only way out of Locked, and only the admin listener
+-- calls it: whether the player still holds the item in game is something no
+-- query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+-- cannot both resolve one item. Clears the checked-out pointers either way,
+-- as UpdateCanonicalItemReconciled does.
+-- name: ResolveLockedItem :one
+UPDATE canonical_items
+SET vault_state = sqlc.arg(vault_state), checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = sqlc.arg(id) AND vault_state = 'Locked'
 RETURNING *;
 
 -- name: GetStoredItemByOwnerAndSubcategory :one

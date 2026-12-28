@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -35,22 +36,25 @@ import java.util.concurrent.locks.ReentrantLock;
  *       {@code /give}s and the closing {@code reconcile} has not finished.
  *       While it is set (and no failed reconcile is recorded for the same
  *       session, which takes precedence), {@code CheckoutTab.addClaimButton}
- *       renders a disabled "Claim in progress..." button, and {@code
- *       CheckoutSessionKeeper.heartbeatTick} stops heartbeating that
+ *       renders a disabled "Claim in progress..." button. {@code
+ *       CheckoutSessionKeeper.heartbeatTick} does not heartbeat such a
  *       session, so the vault's abandon sweeper can reclaim it if this
- *       process never finishes the claim. {@code CheckoutTab} sends one
- *       heartbeat before the first {@code /give} (issue #119), so a claim
- *       that handed anything out has its items Locked, not returned to
- *       Stored.</li>
+ *       process never finishes the claim. {@code CheckoutTab} claims the
+ *       session in the vault before the first {@code /give} (issue #119),
+ *       which also counts as a heartbeat, so a claim that handed anything
+ *       out has its items Locked, not returned to Stored.</li>
  *   <li><b>Failed reconcile</b> ({@link #recordFailure}, {@link
  *       #pendingClaimedStates}, {@link #clear}; issue #60): the {@code
  *       /give}s were sent but the closing reconcile call failed. The entry
  *       keeps the item states that were claimed, so {@code
  *       CheckoutTab.retryReconcile} can resend only the reconcile, never the
- *       {@code /give}s. The heartbeat keeps running for such a session, so it
+ *       {@code /give}s. The heartbeat runs only for such a session, so it
  *       stays {@code Active} for as long as the player might still press
  *       "Retry closing session".</li>
  * </ul>
+ *
+ * <p>Beside both, the claim id the session was claimed with ({@link
+ * #claimIdFor}), which every reconcile of it has to send.
  *
  * <p>The two facts are normally mutually exclusive: {@code
  * CheckoutTab.finishClaim} records a failure (or clears one) before it clears
@@ -102,8 +106,9 @@ import java.util.concurrent.locks.ReentrantLock;
  *       sit in the file forever. See that constant for what the prune
  *       assumes, and for the known gaps that assumption leaves: a
  *       failed-reconcile entry can be pruned while its session is still
- *       {@code Active} (issue #116). A claim sends a heartbeat before its first
- *       {@code /give} (issue #119), so a claim that handed anything out is
+ *       {@code Active} (issue #116). The vault then refuses a new claim,
+ *       because the next process has a different claim id. Claiming counts as
+ *       a heartbeat (issue #119), so a claim that handed anything out is
  *       reclaimed on the vault's short heartbeat timeout, not after an hour.</li>
  *   <li><b>Failure handling.</b> A missing file (the ordinary case) or an
  *       empty one loads as nothing, silently. Every other failure degrades
@@ -134,8 +139,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * <p>The render thread writes both collections ({@code CheckoutTab}'s claim,
  * finish and retry paths). Two background threads in {@code
  * CheckoutSessionKeeper} also touch them, with no ordering against it: the
- * heartbeat thread only reads {@link #isClaimInFlight}, to skip a session in
- * flight, and the disconnect-handling thread reads both collections and
+ * heartbeat thread only reads {@link #pendingClaimedStates}, to find a session
+ * to keep alive, and the disconnect-handling thread reads both collections and
  * clears entries (issue #73). So every collection here is a concurrent one.
  * The file is a second shared resource that
  * those collections do nothing to protect, so every mutating method holds
@@ -160,6 +165,12 @@ public final class PendingReconcileTracker {
     static final String STORAGE_FILE_NAME = "pending-reconcile.json";
 
     /**
+     * What this game process calls itself when it claims a session, so that two
+     * game windows cannot both claim one. Random per process.
+     */
+    private static final String PROCESS_CLAIM_ID = UUID.randomUUID().toString();
+
+    /**
      * How old a disk-persisted entry can be before {@link #loadFromDisk}
      * drops it instead of restoring it. Chosen comfortably longer than the
      * vault's own abandon-sweep window — {@code SweepAbandonedSessions} runs
@@ -171,10 +182,9 @@ public final class PendingReconcileTracker {
      * threshold" relationship) — so by 30 minutes any session this tracker
      * still has a {@link #claimInFlight} entry for has certainly already
      * been swept server-side one way or another, now that {@code
-     * CheckoutSessionKeeper.heartbeatTick} stops heartbeating a session
-     * while {@link #isClaimInFlight} reports it in flight (see that
-     * method's own javadoc) rather than pinning it {@code Active}
-     * indefinitely. (A session that never heartbeated is one whose claim
+     * CheckoutSessionKeeper.heartbeatTick} does not heartbeat a session
+     * with a claim in flight (see that method's own javadoc) rather than
+     * pinning it {@code Active} indefinitely. (A session that never heartbeated is one whose claim
      * failed before any {@code /give}, so the vault returning its items to
      * {@code Stored} after an hour is correct — issue #119.) Not tied
      * precisely to that 5-minute figure on purpose: a wide margin costs nothing (a stale file entry is harmless clutter, not
@@ -291,6 +301,8 @@ public final class PendingReconcileTracker {
      */
     private final Set<String> claimInFlight = ConcurrentHashMap.newKeySet();
 
+    private final Set<String> unresolvedClaims = ConcurrentHashMap.newKeySet();
+
     /**
      * When each {@link #pending} entry was recorded ({@link
      * System#currentTimeMillis()}), mirrored to disk alongside it purely for
@@ -307,6 +319,13 @@ public final class PendingReconcileTracker {
 
     /** {@link #claimInFlight}'s analogue of {@link #pendingTimestamps} — see that field's javadoc. */
     private final Map<String, Long> claimInFlightTimestamps = new ConcurrentHashMap<>();
+
+    /**
+     * The claim id each session in {@link #pending} or {@link #claimInFlight}
+     * was claimed with. Persisted, because the vault accepts a retry after a
+     * restart only with the id of the process that claimed.
+     */
+    private final Map<String, String> claimIds = new ConcurrentHashMap<>();
 
     /**
      * The file this instance mirrors {@link #pending}/{@link #claimInFlight}
@@ -341,6 +360,8 @@ public final class PendingReconcileTracker {
     private static final class DiskState {
         Map<String, PendingEntry> pending = new LinkedHashMap<>();
         Map<String, Long> claimInFlight = new LinkedHashMap<>();
+        /** Absent from files written before claims had ids. */
+        Map<String, String> claimIds = new LinkedHashMap<>();
     }
 
     /** One {@link #pending} entry: {@link #recordFailure}'s exact list, plus when it was recorded (for {@link #MAX_ENTRY_AGE} pruning). */
@@ -488,6 +509,13 @@ public final class PendingReconcileTracker {
                     }
                 }
             }
+            if (state.claimIds != null) {
+                for (Map.Entry<String, String> e : state.claimIds.entrySet()) {
+                    if (e.getValue() != null && (pending.containsKey(e.getKey()) || claimInFlight.contains(e.getKey()))) {
+                        claimIds.put(e.getKey(), e.getValue());
+                    }
+                }
+            }
         } catch (Exception e) {
             // Best-effort, matching VaultConfig.load: a missing, unreadable
             // or malformed file degrades to "nothing recorded" rather than
@@ -563,6 +591,7 @@ public final class PendingReconcileTracker {
             Long timestamp = claimInFlightTimestamps.get(sessionId);
             state.claimInFlight.put(sessionId, timestamp != null ? timestamp : System.currentTimeMillis());
         }
+        state.claimIds.putAll(claimIds);
 
         try {
             Path parent = storageFile.getParent();
@@ -693,6 +722,7 @@ public final class PendingReconcileTracker {
         try {
             pending.put(sessionId, claimedStates);
             pendingTimestamps.put(sessionId, System.currentTimeMillis());
+            claimIds.putIfAbsent(sessionId, PROCESS_CLAIM_ID);
             persistToDisk();
         } finally {
             diskLock.unlock();
@@ -737,14 +767,33 @@ public final class PendingReconcileTracker {
         if (sessionId == null) {
             return;
         }
+        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
             pending.remove(sessionId);
             pendingTimestamps.remove(sessionId);
+            forgetClaimIdIfUnused(sessionId);
             persistToDisk();
         } finally {
             diskLock.unlock();
         }
+    }
+
+    /**
+     * Records that the vault may hold a claim on {@code sessionId} although
+     * nothing was given out, for example because its answer was lost. The
+     * keeper heartbeats such a session so the sweeper does not Lock its items
+     * while the player can still retry or leave the world. Kept in memory only:
+     * a process that ends takes its retry with it.
+     */
+    public void markClaimUnresolved(String sessionId) {
+        if (sessionId != null) {
+            unresolvedClaims.add(sessionId);
+        }
+    }
+
+    public boolean isClaimUnresolved(String sessionId) {
+        return sessionId != null && unresolvedClaims.contains(sessionId);
     }
 
     /**
@@ -773,10 +822,12 @@ public final class PendingReconcileTracker {
         if (sessionId == null) {
             return;
         }
+        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
             claimInFlight.add(sessionId);
             claimInFlightTimestamps.put(sessionId, System.currentTimeMillis());
+            claimIds.put(sessionId, PROCESS_CLAIM_ID);
             persistToDisk();
         } finally {
             diskLock.unlock();
@@ -827,9 +878,27 @@ public final class PendingReconcileTracker {
         try {
             claimInFlight.remove(sessionId);
             claimInFlightTimestamps.remove(sessionId);
+            forgetClaimIdIfUnused(sessionId);
             persistToDisk();
         } finally {
             diskLock.unlock();
+        }
+    }
+
+    /**
+     * The claim id to send for {@code sessionId}: the one it was claimed with, or
+     * this process's own if nothing is recorded. Never {@code null}. Sending it
+     * for a session this process has not claimed is right too: the vault ignores
+     * it if nobody has, and refuses the call if another client has.
+     */
+    public String claimIdFor(String sessionId) {
+        return sessionId == null ? PROCESS_CLAIM_ID : claimIds.getOrDefault(sessionId, PROCESS_CLAIM_ID);
+    }
+
+    /** Called under {@link #diskLock}. The two records of a session share one claim id. */
+    private void forgetClaimIdIfUnused(String sessionId) {
+        if (!pending.containsKey(sessionId) && !claimInFlight.contains(sessionId)) {
+            claimIds.remove(sessionId);
         }
     }
 }

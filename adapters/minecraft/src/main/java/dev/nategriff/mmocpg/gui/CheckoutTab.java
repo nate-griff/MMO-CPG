@@ -1795,9 +1795,78 @@ public class CheckoutTab implements VaultTab {
         String sessionId = sessionDetail != null ? sessionDetail.id() : null;
         dispatchClaim(items, enchantmentRegistry, screen.linkManager().useNamespacedCommands(),
             screen.client(),
-            heartbeatFirst(screen.client(), sessionId, button, () -> Minecraft.getInstance().player == player,
+            claimFirst(screen.client(), sessionId, button, () -> Minecraft.getInstance().player == player,
                 productionClaimDispatcher(player)),
             button);
+    }
+
+    /**
+     * The dispatches that are certain to fit, allocated in order. {@code /give}
+     * drops whatever does not fit on the ground, where the player can pick it up
+     * although the vault gets the row back. So a row is sent only if all of it
+     * fits, and free slots and part-filled stacks are used up row by row. Rows
+     * that share a spec stack with each other.
+     */
+    static List<GiveDispatch> thatFit(List<GiveDispatch> dispatches, ClaimDispatcher inventory) {
+        int freeSlots = inventory.emptySlots();
+        Map<ItemSpec, Long> stackRoom = new HashMap<>();
+        List<GiveDispatch> fitting = new ArrayList<>();
+        for (GiveDispatch dispatch : dispatches) {
+            long room = stackRoom.computeIfAbsent(dispatch.spec(), spec -> inventory.mergeRoom(dispatch));
+            long overflow = Math.max(0, dispatch.count() - room);
+            long slotsNeeded = (overflow + dispatch.maxStackSize() - 1) / dispatch.maxStackSize();
+            if (slotsNeeded > freeSlots) {
+                continue;
+            }
+            freeSlots -= (int) slotsNeeded;
+            stackRoom.put(dispatch.spec(), room + slotsNeeded * dispatch.maxStackSize() - dispatch.count());
+            fitting.add(dispatch);
+        }
+        return fitting;
+    }
+
+    /** Empty main-inventory slots, the only ones {@code /give} opens a new stack in. */
+    private static int emptySlots(Inventory inventory) {
+        int empty = 0;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            if (inventory.getItem(i).isEmpty()) {
+                empty++;
+            }
+        }
+        return empty;
+    }
+
+    /**
+     * Room in stacks already held that {@code dispatch} is certain to merge into:
+     * only for a plain item, and only stacks with exactly its default components.
+     */
+    private static long mergeRoom(Inventory inventory, GiveDispatch dispatch) {
+        ItemSpec spec = dispatch.spec();
+        if (dispatch.maxStackSize() <= 1 || spec.expectedDamage() != 0 || !spec.enchantmentLevels().isEmpty()) {
+            return 0;
+        }
+        ItemStack plain = referenceStack(spec.nativeItemId());
+        if (plain.isEmpty()) {
+            return 0;
+        }
+        long room = 0;
+        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
+            ItemStack held = inventory.getItem(i);
+            if (!held.isEmpty() && ItemStack.isSameItemSameComponents(held, plain)) {
+                room += Math.max(0, dispatch.maxStackSize() - held.getCount());
+            }
+        }
+        return room;
+    }
+
+    /** One default stack of an item, or {@link ItemStack#EMPTY} if this game does not have it. */
+    private static ItemStack referenceStack(String nativeItemId) {
+        Identifier itemId = nativeItemId == null ? null : Identifier.tryParse(nativeItemId);
+        if (itemId == null) {
+            return ItemStack.EMPTY;
+        }
+        Optional<Holder.Reference<Item>> itemHolder = BuiltInRegistries.ITEM.get(itemId);
+        return itemHolder.isEmpty() ? ItemStack.EMPTY : new ItemStack(itemHolder.get(), 1);
     }
 
     /**
@@ -1809,7 +1878,9 @@ public class CheckoutTab implements VaultTab {
      * place that decides "what does this row's give actually put in the
      * world."
      */
-    record GiveDispatch(VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count) {}
+    record GiveDispatch(
+        VaultApiClient.SessionItem sessionItem, String command, ItemSpec spec, long count, int maxStackSize
+    ) {}
 
     /**
      * A claimed item's full, physical specification — native id plus the
@@ -1873,6 +1944,16 @@ public class CheckoutTab implements VaultTab {
          *                          once per {@link #dispatchAndConfirm} call.
          */
         void dispatchAndConfirm(List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas);
+
+        /** Empty main-inventory slots right now. The default is for tests with no inventory to fill. */
+        default int emptySlots() {
+            return Integer.MAX_VALUE;
+        }
+
+        /** Room for {@code dispatch} in stacks the player already holds. */
+        default long mergeRoom(GiveDispatch dispatch) {
+            return 0;
+        }
     }
 
     /**
@@ -1889,12 +1970,11 @@ public class CheckoutTab implements VaultTab {
      *
      * <p>See {@link #claimRunInFlight}'s own javadoc for the full race
      * reasoning. This method is where that guard is actually checked and
-     * set: {@code claimRunInFlight} is checked and, if clear, set to {@code
-     * true} — together with disabling {@code button} — as the very first
-     * thing this method does, <em>before</em> a single {@code give} is built
-     * or sent, exactly matching the brief's "before dispatch starts, not
-     * after" requirement. A second call while a run is still pending is
-     * refused outright: nothing is sent, nothing about the pending run is
+     * set: {@code claimRunInFlight} is checked first and, once there is
+     * something that fits to give, set to {@code true} — together with
+     * disabling {@code button} — <em>before</em> a single {@code give} is
+     * sent. All of that is one synchronous render-thread step. A second call
+     * while a run is still pending is refused outright: nothing is sent, nothing about the pending run is
      * touched, and {@code button} (which, being a fresh widget from a
      * rebuild — see {@link #addClaimButton} — is a different instance than
      * the one the pending run is holding) is left exactly as {@link
@@ -1915,7 +1995,7 @@ public class CheckoutTab implements VaultTab {
      * at all), alongside {@code claimRunInFlight}, and marks it via {@link
      * PendingReconcileTracker#markClaimInFlight} at the exact same instant
      * {@code claimRunInFlight} itself is set — before a single {@code give}
-     * is built, so the marker exists for the entire window a fresh instance
+     * is sent, so the marker exists for the entire window a fresh instance
      * could otherwise race into. This is exactly the same "not reachable via
      * a click, here as enforcement anyway" defense-in-depth {@code
      * claimRunInFlight}'s own check already applies to the same-instance
@@ -2010,12 +2090,7 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
-        claimRunInFlight = true;
-        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
-        button.active = false;
-        button.setMessage(Component.literal("Claiming..."));
-
-        List<GiveDispatch> dispatches = new ArrayList<>();
+        List<GiveDispatch> resolved = new ArrayList<>();
         int skipped = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
             String command = buildGiveCommand(sessionItem, enchantmentRegistry, useNamespacedCommands);
@@ -2023,89 +2098,149 @@ public class CheckoutTab implements VaultTab {
                 skipped++;
                 continue;
             }
-            dispatches.add(new GiveDispatch(
-                sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item())));
+            resolved.add(new GiveDispatch(
+                sessionItem, command, specOf(sessionItem, enchantmentRegistry), giveCount(sessionItem.item()),
+                referenceStack(sessionItem.nativeItemId()).getMaxStackSize()));
         }
+        List<GiveDispatch> dispatches = thatFit(resolved, dispatcher);
+        if (dispatches.isEmpty() && !resolved.isEmpty()) {
+            statusMessage = "None of these items fit in your inventory, so nothing was claimed. Free some slots "
+                + "and try again.";
+            return;
+        }
+
+        // Marked before the dispatcher runs, so before any give can be sent.
+        claimRunInFlight = true;
+        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
+        button.active = false;
+        button.setMessage(Component.literal("Claiming..."));
 
         int totalItems = items.size();
         int skippedFinal = skipped;
+        int noRoom = resolved.size() - dispatches.size();
         dispatcher.dispatchAndConfirm(dispatches, confirmedDeltas ->
-            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, client, button, sessionId));
+            finishClaim(dispatches, confirmedDeltas, totalItems, skippedFinal, noRoom, client, button, sessionId));
     }
 
     /**
-     * Issue #119: tells the vault a claim is starting before the first
-     * {@code give} is sent. The vault treats a session that never heartbeated as
-     * one that never handed anything to a game, and returns its items to Stored
-     * after an hour. {@code CheckoutSessionKeeper}'s first tick is 60s away, so
-     * without this a claim interrupted before then could duplicate its items.
-     * After this heartbeat, a crash leaves the session Abandoned and its items
-     * Locked instead.
+     * Claims the session in the vault before the first {@code give} is sent. The
+     * vault accepts one claim id per session, so a second game window cannot give
+     * the same items. Claiming also counts as a heartbeat (issue #119): a crash
+     * after it leaves the items Locked instead of returning them to Stored while
+     * the player holds them.
      *
-     * <p>If the heartbeat fails, nothing is sent and the claim is released. It
-     * also fails (404) for a session that is no longer Active, so a stale claim
-     * view cannot give items for a closed session.
+     * <p>Unless the vault accepts, nothing is sent and the claim is released. A
+     * 404 means the session is no longer Active or the vault has no claim route.
      *
      * <p>Runs as a wrapper around the real dispatcher, so it is covered by the
      * in-flight guard {@link #dispatchClaim} has already set.
      */
-    ClaimDispatcher heartbeatFirst(
+    ClaimDispatcher claimFirst(
         VaultApiClient client,
         String sessionId,
         Button button,
         BooleanSupplier playerStillHere,
         ClaimDispatcher delegate
     ) {
-        return (dispatches, onConfirmedDeltas) -> {
-            statusMessage = "Contacting the vault...";
-            fetchExecutor.execute(() -> {
-                // Success is its own flag, never inferred from a message: a
-                // refused connection throws with a null message, and treating
-                // that as success would send the gives with no heartbeat.
-                boolean accepted = false;
-                boolean closed = false;
-                String failure = null;
-                try {
-                    client.heartbeat(sessionId, List.of());
-                    accepted = true;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    failure = "interrupted";
-                } catch (VaultApiClient.VaultApiException e) {
-                    closed = e.statusCode == 404;
-                    failure = e.getMessage();
-                } catch (Exception e) {
-                    failure = e.toString();
-                }
+        return new ClaimDispatcher() {
+            @Override
+            public int emptySlots() {
+                return delegate.emptySlots();
+            }
 
-                boolean finalAccepted = accepted;
-                boolean finalClosed = closed;
-                String finalFailure = failure;
-                renderThreadExecutor.execute(() -> {
-                    boolean stillHere = playerStillHere.getAsBoolean();
-                    if (!finalAccepted) {
-                        abortClaim(sessionId, button, finalClosed,
-                            finalClosed
-                                ? "This checkout session has already closed, so nothing was given."
-                                : "Could not reach the vault, so nothing was given: " + finalFailure);
-                    } else if (!stillHere) {
-                        abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
-                    }
-                    if (!finalAccepted || !stillHere) {
-                        // Nothing was given. If the player is gone, the
-                        // disconnect hook skipped this session because the claim
-                        // was marked in flight, so return its items now. A
-                        // heartbeat that timed out may still have been recorded,
-                        // and the sweeper would otherwise Lock them.
-                        if (!stillHere && !finalClosed) {
-                            fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
-                        }
-                        return;
-                    }
-                    delegate.dispatchAndConfirm(dispatches, onConfirmedDeltas);
-                });
-            });
+            @Override
+            public long mergeRoom(GiveDispatch dispatch) {
+                return delegate.mergeRoom(dispatch);
+            }
+
+            @Override
+            public void dispatchAndConfirm(
+                List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+            ) {
+                claimThenDispatch(
+                    client, sessionId, button, playerStillHere, delegate, dispatches, onConfirmedDeltas);
+            }
         };
+    }
+
+    private void claimThenDispatch(
+        VaultApiClient client,
+        String sessionId,
+        Button button,
+        BooleanSupplier playerStillHere,
+        ClaimDispatcher delegate,
+        List<GiveDispatch> dispatches,
+        Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+    ) {
+        statusMessage = "Contacting the vault...";
+        fetchExecutor.execute(() -> {
+            // Success is its own flag, never inferred from a message: a
+            // refused connection throws with a null message, and treating
+            // that as success would send the gives with no claim.
+            boolean accepted = false;
+            boolean closed = false;
+            boolean claimedElsewhere = false;
+            String failure = null;
+            try {
+                client.claimSession(sessionId, PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
+                accepted = true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failure = "interrupted";
+            } catch (VaultApiClient.VaultApiException e) {
+                closed = e.statusCode == 404;
+                claimedElsewhere = e.statusCode == 409;
+                failure = e.getMessage();
+            } catch (Exception e) {
+                failure = e.toString();
+            }
+
+            boolean finalAccepted = accepted;
+            boolean finalClosed = closed;
+            boolean finalClaimedElsewhere = claimedElsewhere;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> {
+                boolean stillHere = playerStillHere.getAsBoolean();
+                if (!finalAccepted) {
+                    String message;
+                    if (finalClosed) {
+                        message = "This checkout session has already closed, or the vault is older than this mod, "
+                            + "so nothing was given.";
+                    } else if (finalClaimedElsewhere) {
+                        message = "Another game window has claimed this checkout session, so nothing was given.";
+                    } else {
+                        message = "The vault did not accept the claim, so nothing was given: " + finalFailure;
+                        // The answer may have been lost after the vault
+                        // recorded the claim.
+                        PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
+                    }
+                    abortClaim(sessionId, button, finalClosed, message);
+                } else if (!stillHere) {
+                    abortClaim(sessionId, button, false, "You left the world or respawned, so nothing was given.");
+                }
+                if (!finalAccepted || !stillHere) {
+                    // Nothing was given. If the player is gone, the
+                    // disconnect hook skipped this session because the claim
+                    // was marked in flight, so return its items now. A
+                    // claim that timed out may still have been recorded,
+                    // and the sweeper would otherwise Lock them.
+                    if (!stillHere && !finalClosed && !finalClaimedElsewhere) {
+                        fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
+                    }
+                    return;
+                }
+                if (thatFit(dispatches, delegate).size() < dispatches.size()) {
+                    // The inventory filled up during the round trip. The
+                    // session is claimed, so leaving it open would Lock its
+                    // items. Return them instead.
+                    abortClaim(sessionId, button, true, "Your inventory filled up, so nothing was given. The items "
+                        + "are going back to your vault, so free some slots and check them out again.");
+                    fetchExecutor.execute(() -> releaseUnclaimedSession(client, sessionId));
+                    return;
+                }
+                delegate.dispatchAndConfirm(dispatches, onConfirmedDeltas);
+            });
+        });
     }
 
     /** Releases the in-flight guards of a claim that sent no {@code give}. */
@@ -2119,10 +2254,12 @@ public class CheckoutTab implements VaultTab {
 
     private static void releaseUnclaimedSession(VaultApiClient client, String sessionId) {
         try {
-            client.reconcile(sessionId, List.of());
+            client.reconcile(sessionId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
+            PendingReconcileTracker.INSTANCE.clear(sessionId);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
+            PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
             MmoCpgMod.LOGGER.warn("could not return the unclaimed checkout session {}", sessionId, e);
         }
     }
@@ -2136,29 +2273,44 @@ public class CheckoutTab implements VaultTab {
      * this class.
      */
     private ClaimDispatcher productionClaimDispatcher(LocalPlayer player) {
-        return (dispatches, onConfirmedDeltas) -> {
-            // The baseline snapshot -- taken before a single give is sent --
-            // is what lets the eventual read-back tell "a claimed item
-            // arrived" apart from "the player already had one just like it."
-            Map<ItemSpec, Long> baseline = countBySpec(player.getInventory());
-            for (GiveDispatch dispatch : dispatches) {
-                player.connection.sendCommand(dispatch.command());
+        return new ClaimDispatcher() {
+            @Override
+            public int emptySlots() {
+                return CheckoutTab.emptySlots(player.getInventory());
             }
-            // Forces the world to disk before the vault is ever told anything
-            // is Consumed — see requestWorldSave's javadoc for why this
-            // specific ordering, and for the honest limits of what it does
-            // and doesn't fix. Unchanged in spirit from the pre-#83 claim():
-            // still runs immediately after every give is sent and before the
-            // vault hears anything, just now also before the (new)
-            // confirmation wait rather than immediately before closeSession —
-            // harmless, since nothing between here and closeSession touches
-            // disk.
-            if (!dispatches.isEmpty()) {
-                requestWorldSave();
+
+            @Override
+            public long mergeRoom(GiveDispatch dispatch) {
+                return CheckoutTab.mergeRoom(player.getInventory(), dispatch);
             }
-            Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
-            confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
-                confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+
+            @Override
+            public void dispatchAndConfirm(
+                List<GiveDispatch> dispatches, Consumer<Map<ItemSpec, Long>> onConfirmedDeltas
+            ) {
+                // The baseline snapshot -- taken before a single give is sent --
+                // is what lets the eventual read-back tell "a claimed item
+                // arrived" apart from "the player already had one just like it."
+                Map<ItemSpec, Long> baseline = countBySpec(player.getInventory());
+                for (GiveDispatch dispatch : dispatches) {
+                    player.connection.sendCommand(dispatch.command());
+                }
+                // Forces the world to disk before the vault is ever told anything
+                // is Consumed — see requestWorldSave's javadoc for why this
+                // specific ordering, and for the honest limits of what it does
+                // and doesn't fix. Unchanged in spirit from the pre-#83 claim():
+                // still runs immediately after every give is sent and before the
+                // vault hears anything, just now also before the (new)
+                // confirmation wait rather than immediately before closeSession —
+                // harmless, since nothing between here and closeSession touches
+                // disk.
+                if (!dispatches.isEmpty()) {
+                    requestWorldSave();
+                }
+                Map<ItemSpec, Long> expectedTotals = totalsBySpec(dispatches);
+                confirmClaim(() -> countBySpec(player.getInventory()), baseline, expectedTotals,
+                    confirmScheduler, renderThreadExecutor, onConfirmedDeltas);
+            }
         };
     }
 
@@ -2214,6 +2366,7 @@ public class CheckoutTab implements VaultTab {
         Map<ItemSpec, Long> confirmedDeltas,
         int totalItems,
         int skipped,
+        int noRoom,
         VaultApiClient client,
         Button button,
         String sessionId
@@ -2269,6 +2422,10 @@ public class CheckoutTab implements VaultTab {
                 .append(" sent but could not be confirmed in your inventory (full inventory, or a permission "
                     + "change?) and were not marked as claimed — check the ground near you.");
         }
+        if (noRoom > 0) {
+            status.append(' ').append(noRoom)
+                .append(" did not fit in your inventory and stayed in the vault.");
+        }
         if (skipped > 0) {
             // Silent skips would look like the vault lost the item, so name them.
             status.append(' ').append(skipped)
@@ -2312,6 +2469,9 @@ public class CheckoutTab implements VaultTab {
             } else {
                 PendingReconcileTracker.INSTANCE.recordFailure(sessionId, claimedStates);
             }
+        } else if (!closed) {
+            // Nothing was given, but the session is still claimed.
+            PendingReconcileTracker.INSTANCE.markClaimUnresolved(sessionId);
         }
         button.active = false;
         button.setMessage(Component.literal(closed ? "Claimed — vault session closed" : "Claim sent"));
@@ -2568,7 +2728,7 @@ public class CheckoutTab implements VaultTab {
      * of them into the same 404 as a genuine failure: 200 (already
      * Reconciled — idempotent replay, handled by the existing success path
      * above), 409 (swept to Abandoned by the vault's own abandon sweeper —
-     * its items are already back in Stored, so there is nothing left to
+     * its items are Locked or back in Stored, so there is nothing left to
      * reconcile, ever), and 404 (the session record itself no longer exists
      * at all). Both of the latter are permanently terminal: no number of
      * further presses can ever turn either into a success, so this method
@@ -2625,7 +2785,7 @@ public class CheckoutTab implements VaultTab {
         } else if (vaultStatusCode != null && vaultStatusCode == 409 && result.isAbandonedConflict()) {
             // #106: the vault's abandon sweeper has already reclaimed this
             // session (Task 3 Should-fix #4's distinct 409) — its items are
-            // already back in Stored, so no further retry could ever
+            // Locked or back in Stored, so no further retry could ever
             // reconcile it. Replace closeSession's generic "(warning: ...
             // vault API error 409: ...)" text with one clear, honest sentence
             // instead of leaving the raw error alongside it.
@@ -2654,6 +2814,11 @@ public class CheckoutTab implements VaultTab {
             button.setMessage(Component.literal("Session no longer exists"));
             status.setLength(0);
             status.append("This session no longer exists in the vault — it cannot be retried.");
+        } else if (result.isClaimedElsewhere()) {
+            // The record stays: it is what keeps a Claim button from being
+            // offered for items this player already has.
+            status.setLength(0);
+            status.append("Another game window has claimed this checkout session, so only that one can close it.");
         }
         // Any other outcome (a 409 that is NOT the genuine Abandoned case —
         // Task 14 — a non-404/409 HTTP error, or a transport-level failure
@@ -2851,7 +3016,7 @@ public class CheckoutTab implements VaultTab {
             return CloseSessionResult.failure(null);
         }
         try {
-            client.reconcile(sessionId, claimedStates);
+            client.reconcile(sessionId, claimedStates, PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
             return CloseSessionResult.SUCCESS;
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching build() — whatever owns this
@@ -2861,7 +3026,9 @@ public class CheckoutTab implements VaultTab {
             return CloseSessionResult.failure(null);
         } catch (VaultApiClient.VaultApiException e) {
             status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
-            return CloseSessionResult.failure(e.statusCode, e.statusCode == 409 && isAbandonedConflictBody(e.body));
+            return new CloseSessionResult(false, e.statusCode,
+                e.statusCode == 409 && isAbandonedConflictBody(e.body),
+                e.statusCode == 409 && isClaimedElsewhereBody(e.body));
         } catch (Exception e) {
             status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
             return CloseSessionResult.failure(null);
@@ -2902,6 +3069,11 @@ public class CheckoutTab implements VaultTab {
         return body != null && body.contains("\"error\":\"session was abandoned");
     }
 
+    /** The vault's third 409: the session was claimed with a different claim id. */
+    private static boolean isClaimedElsewhereBody(String body) {
+        return body != null && body.contains("claimed by another game client");
+    }
+
     /**
      * {@link #closeSession}'s outcome. {@code vaultStatusCode} is only ever
      * non-null when the vault answered with a distinguishable HTTP error
@@ -2925,15 +3097,13 @@ public class CheckoutTab implements VaultTab {
      * including success, a non-409 failure, and a transport failure with no
      * body to check at all.
      */
-    private record CloseSessionResult(boolean success, Integer vaultStatusCode, boolean isAbandonedConflict) {
-        private static final CloseSessionResult SUCCESS = new CloseSessionResult(true, null, false);
+    private record CloseSessionResult(
+        boolean success, Integer vaultStatusCode, boolean isAbandonedConflict, boolean isClaimedElsewhere
+    ) {
+        private static final CloseSessionResult SUCCESS = new CloseSessionResult(true, null, false, false);
 
         private static CloseSessionResult failure(Integer vaultStatusCode) {
-            return new CloseSessionResult(false, vaultStatusCode, false);
-        }
-
-        private static CloseSessionResult failure(Integer vaultStatusCode, boolean isAbandonedConflict) {
-            return new CloseSessionResult(false, vaultStatusCode, isAbandonedConflict);
+            return new CloseSessionResult(false, vaultStatusCode, false, false);
         }
     }
 

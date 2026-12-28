@@ -11,6 +11,45 @@ import (
 	"time"
 )
 
+const claimCheckoutSession = `-- name: ClaimCheckoutSession :one
+UPDATE checkout_sessions
+SET claim_id = ?1, last_heartbeat_at = CURRENT_TIMESTAMP
+WHERE id = ?2 AND player_id = ?3 AND status = 'Active'
+  AND (claim_id IS NULL OR claim_id = ?1)
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
+`
+
+type ClaimCheckoutSessionParams struct {
+	ClaimID  sql.NullString `json:"claim_id"`
+	ID       string         `json:"id"`
+	PlayerID string         `json:"player_id"`
+}
+
+// ClaimCheckoutSession makes one game client the exclusive holder of an
+// Active session, and starts its heartbeat clock in the same write. It is a
+// compare-and-swap on claim_id: sql.ErrNoRows means the session is missing,
+// not this player's, not Active, or already claimed with a different id.
+// Repeating a claim with the same id matches again, so a client whose first
+// response was lost can safely retry. Stamping last_heartbeat_at here matters:
+// it moves the session onto the abandon sweep's Locked branch, so a client
+// that dies right after claiming cannot have its items returned to Stored.
+func (q *Queries) ClaimCheckoutSession(ctx context.Context, arg ClaimCheckoutSessionParams) (CheckoutSession, error) {
+	row := q.db.QueryRowContext(ctx, claimCheckoutSession, arg.ClaimID, arg.ID, arg.PlayerID)
+	var i CheckoutSession
+	err := row.Scan(
+		&i.ID,
+		&i.PlayerID,
+		&i.GameID,
+		&i.ItemIdsJson,
+		&i.StartedAt,
+		&i.LastHeartbeatAt,
+		&i.EndedAt,
+		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
 const claimDeviceLink = `-- name: ClaimDeviceLink :one
 UPDATE device_links SET status = 'Claimed'
 WHERE code = ?1 AND status = 'Confirmed'
@@ -147,7 +186,7 @@ func (q *Queries) CreateCanonicalItem(ctx context.Context, arg CreateCanonicalIt
 }
 
 const createCheckoutSession = `-- name: CreateCheckoutSession :one
-INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+INSERT INTO checkout_sessions (id, player_id, game_id, item_ids_json) VALUES (?, ?, ?, ?) RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 type CreateCheckoutSessionParams struct {
@@ -174,6 +213,7 @@ func (q *Queries) CreateCheckoutSession(ctx context.Context, arg CreateCheckoutS
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -470,7 +510,7 @@ func (q *Queries) ExpireStaleDeviceLinks(ctx context.Context, now time.Time) (in
 }
 
 const getActiveCheckoutSessionByPlayerAndGame = `-- name: GetActiveCheckoutSessionByPlayerAndGame :one
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE player_id = ? AND game_id = ? AND status = 'Active' ORDER BY started_at DESC LIMIT 1
 `
 
 type GetActiveCheckoutSessionByPlayerAndGameParams struct {
@@ -490,6 +530,7 @@ func (q *Queries) GetActiveCheckoutSessionByPlayerAndGame(ctx context.Context, a
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -541,7 +582,7 @@ func (q *Queries) GetCanonicalItemByID(ctx context.Context, id string) (Canonica
 }
 
 const getCheckoutSessionByID = `-- name: GetCheckoutSessionByID :one
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions WHERE id = ?
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions WHERE id = ?
 `
 
 func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (CheckoutSession, error) {
@@ -556,6 +597,7 @@ func (q *Queries) GetCheckoutSessionByID(ctx context.Context, id string) (Checko
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }
@@ -1061,6 +1103,62 @@ func (q *Queries) ListItemsByOwnerAndVaultState(ctx context.Context, arg ListIte
 	return items, nil
 }
 
+const listLockedItems = `-- name: ListLockedItems :many
+SELECT ci.id, ci.owner_id, p.username AS owner_username, ci.category, ci.subcategory,
+    ci.material, ci.quantity, ci.origin_game, ci.checked_out_to_session_id
+FROM canonical_items ci
+JOIN players p ON p.id = ci.owner_id
+WHERE ci.vault_state = 'Locked'
+ORDER BY ci.created_at, ci.id
+`
+
+type ListLockedItemsRow struct {
+	ID                    string         `json:"id"`
+	OwnerID               string         `json:"owner_id"`
+	OwnerUsername         string         `json:"owner_username"`
+	Category              string         `json:"category"`
+	Subcategory           string         `json:"subcategory"`
+	Material              sql.NullString `json:"material"`
+	Quantity              int64          `json:"quantity"`
+	OriginGame            string         `json:"origin_game"`
+	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
+}
+
+// ListLockedItems is the admin view of every item the abandon sweep stranded,
+// oldest first, with who owns it and which session it was checked out to.
+func (q *Queries) ListLockedItems(ctx context.Context) ([]ListLockedItemsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLockedItems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLockedItemsRow
+	for rows.Next() {
+		var i ListLockedItemsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.OwnerUsername,
+			&i.Category,
+			&i.Subcategory,
+			&i.Material,
+			&i.Quantity,
+			&i.OriginGame,
+			&i.CheckedOutToSessionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShopListings = `-- name: ListShopListings :many
 SELECT id, game_id, category, subcategory, sell_price, buy_price FROM shop_listings WHERE game_id = ? ORDER BY subcategory
 `
@@ -1096,7 +1194,7 @@ func (q *Queries) ListShopListings(ctx context.Context, gameID string) ([]ShopLi
 }
 
 const listStaleActiveSessions = `-- name: ListStaleActiveSessions :many
-SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status FROM checkout_sessions
+SELECT id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id FROM checkout_sessions
 WHERE status = 'Active' AND ended_at IS NULL
   AND (
     (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?1)
@@ -1154,6 +1252,7 @@ func (q *Queries) ListStaleActiveSessions(ctx context.Context, arg ListStaleActi
 			&i.LastHeartbeatAt,
 			&i.EndedAt,
 			&i.Status,
+			&i.ClaimID,
 		); err != nil {
 			return nil, err
 		}
@@ -1236,8 +1335,8 @@ RETURNING id, owner_id, category, subcategory, tier, material, element, stats_js
 
 // MarkCanonicalItemLocked strands an item whose session was abandoned: it was
 // live in a game the vault lost contact with, so its true state is unknown and
-// it must not be spendable from the vault until a human resolves it (Phase 1
-// ships no admin unlock tooling - see the spec's scope cut). Same CheckedOut
+// it must not be spendable from the vault until an admin resolves it (see
+// ResolveLockedItem). Same CheckedOut
 // compare-and-swap as UpdateCanonicalItemReconciled, so the sweep is
 // structurally unable to drag an item that some other path already returned to
 // the vault back out of Stored.
@@ -1273,7 +1372,7 @@ WHERE id = ?1
     (last_heartbeat_at IS NOT NULL AND last_heartbeat_at < ?2)
     OR (last_heartbeat_at IS NULL AND started_at < ?3)
   )
-RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 type MarkCheckoutSessionAbandonedParams struct {
@@ -1316,6 +1415,48 @@ func (q *Queries) MarkCheckoutSessionAbandoned(ctx context.Context, arg MarkChec
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
+	)
+	return i, err
+}
+
+const resolveLockedItem = `-- name: ResolveLockedItem :one
+UPDATE canonical_items
+SET vault_state = ?1, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL
+WHERE id = ?2 AND vault_state = 'Locked'
+RETURNING id, owner_id, category, subcategory, tier, material, element, stats_json, quantity, origin_game, origin_item_id, tags_json, vault_state, checked_out_to_game_id, checked_out_to_session_id, created_at
+`
+
+type ResolveLockedItemParams struct {
+	VaultState string `json:"vault_state"`
+	ID         string `json:"id"`
+}
+
+// ResolveLockedItem is the only way out of Locked, and only the admin listener
+// calls it: whether the player still holds the item in game is something no
+// query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+// cannot both resolve one item. Clears the checked-out pointers either way,
+// as UpdateCanonicalItemReconciled does.
+func (q *Queries) ResolveLockedItem(ctx context.Context, arg ResolveLockedItemParams) (CanonicalItem, error) {
+	row := q.db.QueryRowContext(ctx, resolveLockedItem, arg.VaultState, arg.ID)
+	var i CanonicalItem
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerID,
+		&i.Category,
+		&i.Subcategory,
+		&i.Tier,
+		&i.Material,
+		&i.Element,
+		&i.StatsJson,
+		&i.Quantity,
+		&i.OriginGame,
+		&i.OriginItemID,
+		&i.TagsJson,
+		&i.VaultState,
+		&i.CheckedOutToGameID,
+		&i.CheckedOutToSessionID,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1506,7 +1647,7 @@ func (q *Queries) UpdateCheckoutSessionHeartbeat(ctx context.Context, id string)
 const updateCheckoutSessionReconciled = `-- name: UpdateCheckoutSessionReconciled :one
 UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
 WHERE id = ?1 AND status = 'Active'
-RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status
+RETURNING id, player_id, game_id, item_ids_json, started_at, last_heartbeat_at, ended_at, status, claim_id
 `
 
 // UpdateCheckoutSessionReconciled closes out a session at the end of
@@ -1530,6 +1671,7 @@ func (q *Queries) UpdateCheckoutSessionReconciled(ctx context.Context, id string
 		&i.LastHeartbeatAt,
 		&i.EndedAt,
 		&i.Status,
+		&i.ClaimID,
 	)
 	return i, err
 }

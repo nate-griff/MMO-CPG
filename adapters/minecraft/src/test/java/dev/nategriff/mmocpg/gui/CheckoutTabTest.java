@@ -1367,54 +1367,56 @@ class CheckoutTabTest {
     // returned to Stored while the player holds the items.
     // ------------------------------------------------------------------
 
-    private static final String HEARTBEAT_PATH = SESSIONS_PATH + "/" + SESSION_ID + "/heartbeat";
+    private static final String CLAIM_PATH = SESSIONS_PATH + "/" + SESSION_ID + "/claim";
 
-    /** Drains the heartbeat call and then its render-thread continuation. */
-    private void drainHeartbeat() {
+    /** Drains the claim call and then its render-thread continuation. */
+    private void drainClaim() {
         background.runNext();
         renderThread.runNext();
     }
 
-    private void heartbeatServer(int status, List<String> requests) {
-        server.createContext(HEARTBEAT_PATH, exchange -> {
+    private void claimServer(int status, List<String> requests) {
+        server.createContext(CLAIM_PATH, exchange -> {
             requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             respond(exchange, status, status == 200 ? "" : "boom");
         });
     }
 
     @Test
-    void noGiveIsSentUntilTheVaultHasAcceptedAHeartbeat() {
+    void noGiveIsSentUntilTheVaultHasAcceptedTheClaim() {
         primeActiveSessionDetail();
-        List<String> heartbeats = new CopyOnWriteArrayList<>();
-        heartbeatServer(200, heartbeats);
+        List<String> claims = new CopyOnWriteArrayList<>();
+        claimServer(200, claims);
         List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
         HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client,
-            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
+            tab.claimFirst(client, SESSION_ID, button, () -> true, holding), button);
 
-        assertEquals(0, holding.callCount, "nothing may be given before the heartbeat has been sent");
+        assertEquals(0, holding.callCount, "nothing may be given before the session is claimed");
         assertTrue(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
-        drainHeartbeat();
+        drainClaim();
 
-        assertEquals(1, heartbeats.size());
-        assertEquals(1, holding.callCount, "the gives follow an accepted heartbeat");
+        String claimId = PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID);
+        assertEquals(List.of("{\"claimId\":\"" + claimId + "\"}"), claims);
+        assertEquals(1, holding.callCount, "the gives follow an accepted claim");
         holding.release(confirmAll(holding.lastDispatches));
         assertEquals(1, reconcileRequests.size());
+        assertTrue(reconcileRequests.getFirst().contains(claimId), reconcileRequests.getFirst());
     }
 
     @Test
-    void aFailedHeartbeatGivesNothingAndReleasesTheClaim() {
+    void aFailedClaimGivesNothingAndReleasesTheClaim() {
         primeActiveSessionDetail();
-        heartbeatServer(500, new CopyOnWriteArrayList<>());
+        claimServer(500, new CopyOnWriteArrayList<>());
         List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
         HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client,
-            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
-        drainHeartbeat();
+            tab.claimFirst(client, SESSION_ID, button, () -> true, holding), button);
+        drainClaim();
 
         assertEquals(0, holding.callCount);
         assertEquals(0, reconcileRequests.size(), "the session stays open so the player can try again");
@@ -1425,10 +1427,10 @@ class CheckoutTabTest {
 
     /**
      * A refused connection throws with a null message, unlike an HTTP error. It
-     * must still count as a failed heartbeat.
+     * must still count as a failed claim.
      */
     @Test
-    void anUnreachableVaultAtHeartbeatGivesNothing() throws IOException {
+    void anUnreachableVaultAtClaimGivesNothing() throws IOException {
         primeActiveSessionDetail();
         int deadPort;
         try (ServerSocket probe = new ServerSocket(0)) {
@@ -1440,8 +1442,8 @@ class CheckoutTabTest {
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, unreachable,
-            tab.heartbeatFirst(unreachable, SESSION_ID, button, () -> true, holding), button);
-        drainHeartbeat();
+            tab.claimFirst(unreachable, SESSION_ID, button, () -> true, holding), button);
+        drainClaim();
 
         assertEquals(0, holding.callCount);
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
@@ -1449,16 +1451,16 @@ class CheckoutTabTest {
     }
 
     @Test
-    void aHeartbeatForAClosedSessionLocksTheClaimButton() {
+    void aClaimOfAClosedSessionLocksTheClaimButton() {
         primeActiveSessionDetail();
-        heartbeatServer(404, new CopyOnWriteArrayList<>());
+        claimServer(404, new CopyOnWriteArrayList<>());
         List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
         HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client,
-            tab.heartbeatFirst(client, SESSION_ID, button, () -> true, holding), button);
-        drainHeartbeat();
+            tab.claimFirst(client, SESSION_ID, button, () -> true, holding), button);
+        drainClaim();
 
         assertEquals(0, holding.callCount);
         assertFalse(button.active);
@@ -1466,22 +1468,177 @@ class CheckoutTabTest {
     }
 
     @Test
-    void leavingTheWorldDuringTheHeartbeatGivesNothingAndReturnsTheItems() {
+    void leavingTheWorldDuringTheClaimGivesNothingAndReturnsTheItems() {
         primeActiveSessionDetail();
-        heartbeatServer(200, new CopyOnWriteArrayList<>());
+        claimServer(200, new CopyOnWriteArrayList<>());
         List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
         HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
         Button button = claimButtonForTests();
 
         tab.dispatchClaim(items, enchantments, false, client,
-            tab.heartbeatFirst(client, SESSION_ID, button, () -> false, holding), button);
-        drainHeartbeat();
+            tab.claimFirst(client, SESSION_ID, button, () -> false, holding), button);
+        drainClaim();
         background.runNext(); // the release of the unclaimed session
 
         assertEquals(0, holding.callCount);
         assertEquals(1, reconcileRequests.size());
         assertFalse(reconcileRequests.getFirst().contains("row-1"), "nothing was given, so nothing is Consumed");
+        assertTrue(reconcileRequests.getFirst().contains("\"claimId\":"), "the session was claimed, so its release needs the id");
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+    }
+
+    /** Two game windows on one session: only the first claim is accepted. */
+    @Test
+    void aSessionClaimedByAnotherWindowGivesNothing() {
+        primeActiveSessionDetail();
+        claimServer(409, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.claimFirst(client, SESSION_ID, button, () -> false, holding), button);
+        drainClaim();
+
+        assertEquals(0, holding.callCount);
+        assertEquals(0, background.pendingCount(), "the other window's session must not be released");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertTrue(tab.statusMessage().contains("Another game window"), tab.statusMessage());
+    }
+
+    /** This 409 is not the Abandoned one: the items were not returned to the vault. */
+    @Test
+    void retryReconcileKeepsTheRecordWhenAnotherWindowHasClaimedTheSession() {
+        primeActiveSessionDetail();
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("row-1", null, 0L)));
+        reconcileResponseStatus = 409;
+        reconcileResponseBody = "session was claimed by another game client\n";
+        Button retryButton = claimButtonForTests();
+
+        tab.retryReconcile(client, retryButton);
+
+        assertTrue(tab.statusMessage().contains("Another game window"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("abandoned"), tab.statusMessage());
+        assertTrue(retryButton.active);
+        assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+    }
+
+    // ------------------------------------------------------------------
+    // Room in the inventory: /give drops what does not fit on the ground, so
+    // a row that does not fit completely must never be sent.
+    // ------------------------------------------------------------------
+
+    /** Confirms everything it is given, with a limited number of free slots and room in held stacks. */
+    private static final class RoomLimitedDispatcher implements CheckoutTab.ClaimDispatcher {
+        int emptySlots;
+        long mergeRoom;
+        final List<String> givenIds = new ArrayList<>();
+
+        RoomLimitedDispatcher(int emptySlots, long mergeRoom) {
+            this.emptySlots = emptySlots;
+            this.mergeRoom = mergeRoom;
+        }
+
+        @Override
+        public int emptySlots() {
+            return emptySlots;
+        }
+
+        @Override
+        public long mergeRoom(CheckoutTab.GiveDispatch dispatch) {
+            return mergeRoom;
+        }
+
+        @Override
+        public void dispatchAndConfirm(List<CheckoutTab.GiveDispatch> dispatches, Consumer<Map<CheckoutTab.ItemSpec, Long>> onConfirmedDeltas) {
+            for (CheckoutTab.GiveDispatch dispatch : dispatches) {
+                givenIds.add(dispatch.sessionItem().item().id());
+            }
+            onConfirmedDeltas.accept(confirmAll(dispatches));
+        }
+    }
+
+    @Test
+    void rowsThatDoNotFitAreNotGivenAndNotReportedConsumed() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-a", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-b", "minecraft:iron_sword", null, 1, List.of()));
+        RoomLimitedDispatcher oneSlot = new RoomLimitedDispatcher(1, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, oneSlot, claimButtonForTests());
+
+        assertEquals(List.of("row-a"), oneSlot.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-b"), reconcileRequests.getFirst());
+        assertTrue(tab.statusMessage().contains("1 did not fit"), tab.statusMessage());
+    }
+
+    @Test
+    void aFullInventoryClaimsNothing() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        RoomLimitedDispatcher full = new RoomLimitedDispatcher(0, 0);
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client, full, button);
+
+        assertEquals(List.of(), full.givenIds);
+        assertEquals(0, reconcileRequests.size(), "the session stays open for another try");
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertTrue(button.active);
+        assertTrue(tab.statusMessage().contains("nothing was claimed"), tab.statusMessage());
+    }
+
+    /** 40 + 40 coal needs two slots, and the 48 left over in the second one still takes a third row. */
+    @Test
+    void roomIsAllocatedCumulativelyAcrossRows() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 40, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 40, List.of()),
+            sessionItem("row-3", "minecraft:diamond_sword", null, 1, List.of()),
+            sessionItem("row-4", "minecraft:coal", null, 48, List.of()));
+        RoomLimitedDispatcher twoSlots = new RoomLimitedDispatcher(2, 0);
+
+        tab.dispatchClaim(items, enchantments, false, client, twoSlots, claimButtonForTests());
+
+        assertEquals(List.of("row-1", "row-2", "row-4"), twoSlots.givenIds);
+    }
+
+    @Test
+    void roomInAHeldStackCountsOnlyOnce() {
+        primeActiveSessionDetail();
+        List<VaultApiClient.SessionItem> items = List.of(
+            sessionItem("row-1", "minecraft:coal", null, 10, List.of()),
+            sessionItem("row-2", "minecraft:coal", null, 10, List.of()));
+        RoomLimitedDispatcher partStack = new RoomLimitedDispatcher(0, 15);
+
+        tab.dispatchClaim(items, enchantments, false, client, partStack, claimButtonForTests());
+
+        assertEquals(List.of("row-1"), partStack.givenIds);
+    }
+
+    @Test
+    void anInventoryThatFillsUpDuringTheVaultCallGivesNothingAndReturnsTheItems() {
+        primeActiveSessionDetail();
+        claimServer(200, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        RoomLimitedDispatcher room = new RoomLimitedDispatcher(1, 0);
+        Button button = claimButtonForTests();
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.claimFirst(client, SESSION_ID, button, () -> true, room), button);
+        room.emptySlots = 0;
+        drainClaim();
+        background.runNext(); // the release of the session
+
+        assertEquals(List.of(), room.givenIds);
+        assertEquals(1, reconcileRequests.size());
+        assertFalse(reconcileRequests.getFirst().contains("row-1"), reconcileRequests.getFirst());
+        assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+        assertFalse(button.active);
     }
 
     /** The normal case: every claimed item confirms, and reconcile reports every one of them Consumed. */

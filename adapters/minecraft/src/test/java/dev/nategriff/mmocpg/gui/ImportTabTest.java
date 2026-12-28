@@ -300,6 +300,24 @@ class ImportTabTest {
         private final Set<Integer> slotsToFailConfirmation;
         private final List<Integer> attemptedSlots = new ArrayList<>();
         private final List<Integer> confirmedSlots = new ArrayList<>();
+        /** The player leaves the world once this many removals have been attempted. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        /** Vault requests seen when each world save ran, and what the save answers. */
+        private final List<Integer> requestsAtSave = new ArrayList<>();
+        private List<String> vaultRequests = List.of();
+        private boolean saveSucceeds = true;
+
+        @Override
+        public boolean saveWorld() {
+            requestsAtSave.add(vaultRequests.size());
+            return saveSucceeds;
+        }
+
+        @Override
+        public boolean playerStillHere() {
+            return attemptedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingRemover() {
             this(Set.of());
@@ -674,6 +692,51 @@ class ImportTabTest {
         assertEquals(1, result.importedCount());
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
+    }
+
+    /** A crash after the vault call must not bring the stack back, so the save comes first. */
+    @Test
+    void theWorldIsSavedBeforeEachVaultCall() {
+        importServer(body -> 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.vaultRequests = importRequests;
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        importSelected(client, removed);
+
+        assertEquals(List.of(0, 1), removed.requestsAtSave);
+        assertEquals(2, importRequests.size());
+    }
+
+    /** The removed stack is credited anyway, since it is gone, but no further stack is put at risk. */
+    @Test
+    void aFailedWorldSaveStopsTheRunAfterTheCurrentStack() {
+        importServer(body -> 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.saveSucceeds = false;
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, result.importedCount());
+        assertTrue(tab.statusMessage().contains("could not be saved"), tab.statusMessage());
+    }
+
+    /** The stack already removed is still imported, and nothing after it is touched. */
+    @Test
+    void leavingTheWorldStopsTheRun() {
+        importServer(body -> 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.leavesAfter = 1;
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, result.importedCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(result.abortReason().contains("left the world"), result.abortReason());
     }
 
     /** An unreachable vault is found by the preview, before anything is removed. */

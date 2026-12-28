@@ -669,6 +669,24 @@ class ShopTabTest {
         private final Set<Integer> slotsToFailConfirmation;
         private final List<Integer> attemptedSlots = new ArrayList<>();
         private final List<Integer> confirmedSlots = new ArrayList<>();
+        /** The player leaves the world once this many removals have been attempted. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        /** Vault requests seen when each world save ran, and what the save answers. */
+        private final List<Integer> requestsAtSave = new ArrayList<>();
+        private List<String> vaultRequests = List.of();
+        private boolean saveSucceeds = true;
+
+        @Override
+        public boolean saveWorld() {
+            requestsAtSave.add(vaultRequests.size());
+            return saveSucceeds;
+        }
+
+        @Override
+        public boolean playerStillHere() {
+            return attemptedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingRemover() {
             this(Set.of());
@@ -707,6 +725,24 @@ class ShopTabTest {
         private final List<Long> remainingQuantities = new ArrayList<>();
         /** The exact {@link InventoryScanner.ScannedStack} handed to each confirmed call, so a test can inspect its item data. */
         private final List<InventoryScanner.ScannedStack> stacks = new ArrayList<>();
+        /** The player leaves the world once this many adjustments have been confirmed. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        /** Vault requests seen when each world save ran, and what the save answers. */
+        private final List<Integer> requestsAtSave = new ArrayList<>();
+        private List<String> vaultRequests = List.of();
+        private boolean saveSucceeds = true;
+
+        @Override
+        public boolean saveWorld() {
+            requestsAtSave.add(vaultRequests.size());
+            return saveSucceeds;
+        }
+
+        @Override
+        public boolean playerStillHere() {
+            return confirmedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingStackAdjuster() {
             this(Set.of());
@@ -1216,6 +1252,130 @@ class ShopTabTest {
     // vault-side via catalog.ReverseLookup -- see shop_test.go's own new
     // coverage for that half) and capped at the selected quantity.
     // ---------------------------------------------------------------------
+
+    /** A crash after the vault call must not bring the stack back, so the save comes first. */
+    @Test
+    void theWorldIsSavedBeforeEachSale() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.vaultRequests = sellDirectRequests;
+        sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+        assertEquals(List.of(0, 1), removed.requestsAtSave);
+
+        sellDirectRequests.clear();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.vaultRequests = sellDirectRequests;
+        tab.sellRowFromInventory(client, COAL, 10, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), r -> { });
+        drainInventorySell();
+        assertEquals(List.of(0, 1), adjusted.requestsAtSave);
+    }
+
+    /** The removed stack is paid for anyway, since it is gone, but no further stack is put at risk. */
+    @Test
+    void aFailedWorldSaveStopsASellRunAfterTheCurrentStack() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.saveSucceeds = false;
+        ShopTab.InventorySellResult bulk = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, bulk.soldCount());
+        assertTrue(tab.inventorySellStatus().contains("could not be saved"), tab.inventorySellStatus());
+
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.saveSucceeds = false;
+        AtomicReference<ShopTab.RowSellResult> row = new AtomicReference<>();
+        tab.sellRowFromInventory(client, COAL, 10, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), row::set);
+        drainInventorySell();
+        assertEquals(List.of(0), adjusted.confirmedSlots);
+        assertEquals(5, row.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("could not be saved"), tab.statusMessage());
+    }
+
+    /** The stack already removed is still sold, and nothing after it is touched. */
+    @Test
+    void leavingTheWorldStopsABulkSellRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.leavesAfter = 1;
+
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, result.soldCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(tab.inventorySellStatus().contains("left the world"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void leavingTheWorldStopsARowSellRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.leavesAfter = 1;
+        AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
+
+        tab.sellRowFromInventory(client, COAL, 64, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(0), adjusted.confirmedSlots);
+        assertEquals(5, result.get().soldQuantity());
+        assertNotEquals(null, result.get().abortReason());
+        assertTrue(tab.statusMessage().contains("left the world"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("all you had"), tab.statusMessage());
+    }
+
+    /** A stack the shop does not buy must never be removed: the vault would refuse it after it is gone. */
+    @Test
+    void sellInventoryLeavesStacksTheShopDoesNotBuyAndWornEquipment() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
+
+        tab.sellListedFromInventory(client, List.of(
+            stack(0, SWORD_ITEM, 1),
+            stack(1, COAL_ITEM, 5),
+            stack(36, COAL_ITEM, 1), // a worn slot, even if the shop bought what is in it
+            stack(40, COAL_ITEM, 7)  // the offhand is held, not worn
+        ), removed, inventorySellButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1, 40), removed.attemptedSlots);
+        assertEquals(2, result.get().soldCount());
+        assertEquals(0, result.get().lostCount());
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) the shop does not buy"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventorySkipsListingsThatPayNothing() {
+        tab.layoutForTests(List.of(new VaultApiClient.ShopListing("Material", COAL, 0, 7, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.sellListedFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("Left 1"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventoryDoesNothingWithoutLoadedListings() {
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.sellListedFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { });
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertEquals(0, background.pendingCount());
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("not loaded"), tab.inventorySellStatus());
+    }
 
     private static VaultApiClient.ShopListing mappedListing(String subcategory, String nativeItemId) {
         return new VaultApiClient.ShopListing("Material", subcategory, 3, 7, nativeItemId);

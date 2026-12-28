@@ -16,10 +16,9 @@ import (
 
 // SweepAbandonedSessions flips any 'Active' checkout session that looks
 // abandoned to 'Abandoned', reconciling its items so they're excluded from
-// any new checkout until a manual reconciliation step runs - see
-// Architecture section 4's crash/abandon case and the spec's stated Phase 1
-// scope cut (no admin unlock tooling yet; a Locked item is fixed via direct
-// DB access). It returns the number of sessions actually flipped.
+// any new checkout until an administrator resolves them (the admin listener's
+// locked-items endpoints) - see Architecture section 4's crash/abandon case.
+// It returns the number of sessions actually flipped.
 //
 // "Abandoned" is judged by two independent rules (rc.2 stabilization B2 and
 // Should-fix #1 - both live in this one function because B2 needs a second
@@ -37,9 +36,8 @@ import (
 //     only place checkout sessions are actually created in Phase 1 - never
 //     calls the heartbeat endpoint at all, so a player who checks an item
 //     out before launching the game must not be judged by rule 1's short
-//     window (that was B2: it permanently Locked a perfectly normal
-//     dashboard checkout's items 5 minutes after checkout, with no
-//     admin-unlock tooling to recover them). A session that matches this rule
+//     window (that was B2: it Locked a perfectly normal dashboard
+//     checkout's items 5 minutes after checkout). A session that matches this rule
 //     is taken never to have handed anything to a live game, so its items are
 //     returned straight to Stored instead of Locked - see sweepSession. That
 //     holds only because an adapter must heartbeat before it hands out the
@@ -209,7 +207,7 @@ func sweepSession(ctx context.Context, sqlDB *sql.DB, q *db.Queries, sessionID s
 	// (see MarkCheckoutSessionAbandoned's doc comment): NULL means this
 	// session never heartbeated at all, so it provably never handed anything
 	// to a live game (B2) - its items go straight back to Stored rather than
-	// being stranded Locked with no admin-unlock tooling in Phase 1. A
+	// being stranded Locked until an admin steps in. A
 	// non-NULL value means it heartbeated at some point and then went quiet
 	// past heartbeatCutoff, so its true in-game state is unknown and it must
 	// be Locked, exactly as before this fix.

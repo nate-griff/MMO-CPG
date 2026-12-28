@@ -379,6 +379,60 @@ class PendingReconcileTrackerTest {
     }
 
     // ------------------------------------------------------------------
+    // Claim ids: the vault only accepts a reconcile with the id the session was
+    // claimed with, so a retry after a restart must send the earlier process's.
+    // ------------------------------------------------------------------
+
+    @Test
+    void theClaimIdOfTheProcessThatClaimedSurvivesARestart(@TempDir Path storageDir) throws Exception {
+        long now = System.currentTimeMillis();
+        Files.writeString(storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME),
+            "{\"pending\":{" + pendingEntryJson("sess-failed", now) + "},"
+                + "\"claimInFlight\":{\"sess-in-flight\":" + now + "},"
+                + "\"claimIds\":{\"sess-failed\":\"earlier-a\",\"sess-in-flight\":\"earlier-b\",\"sess-gone\":\"earlier-c\"}}");
+
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        assertEquals("earlier-a", tracker.claimIdFor("sess-failed"));
+        assertEquals("earlier-b", tracker.claimIdFor("sess-in-flight"));
+        assertEquals(tracker.claimIdFor("sess-new"), tracker.claimIdFor("sess-gone"),
+            "an id with no record behind it is not kept");
+
+        // Any later write must keep them.
+        tracker.markClaimInFlight("sess-new");
+        assertEquals("earlier-a", new PendingReconcileTracker(storageDir).claimIdFor("sess-failed"));
+    }
+
+    /** A file from a mod version without claim ids still loads. */
+    @Test
+    void aFileWithoutClaimIdsStillLoads(@TempDir Path storageDir) throws Exception {
+        Files.writeString(storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME),
+            "{\"pending\":{" + pendingEntryJson("sess-1", System.currentTimeMillis()) + "},\"claimInFlight\":{}}");
+
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+
+        assertNotNull(tracker.pendingClaimedStates("sess-1"));
+        assertNotNull(tracker.claimIdFor("sess-1"));
+    }
+
+    /** {@code finishClaim} records the failure and then clears the in-flight marker. */
+    @Test
+    void theClaimIdIsKeptUntilNeitherRecordNeedsIt(@TempDir Path storageDir) throws Exception {
+        Path file = storageDir.resolve(PendingReconcileTracker.STORAGE_FILE_NAME);
+        PendingReconcileTracker tracker = new PendingReconcileTracker(storageDir);
+        String claimId = tracker.claimIdFor("sess-1");
+        assertTrue(claimId.length() <= 64, "the vault's limit");
+
+        tracker.markClaimInFlight("sess-1");
+        tracker.recordFailure("sess-1", List.of(state("item-a")));
+        tracker.clearClaimInFlight("sess-1");
+        assertTrue(Files.readString(file).contains(claimId));
+
+        tracker.clear("sess-1");
+        assertFalse(Files.readString(file).contains(claimId));
+    }
+
+    // ------------------------------------------------------------------
     // Issue #88's stale-entry pruning: PendingReconcileTracker.MAX_ENTRY_AGE
     // — see that constant's own javadoc for why the threshold is
     // comfortably longer than the vault's own abandon-sweep window (a 5

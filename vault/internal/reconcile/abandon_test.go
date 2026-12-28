@@ -612,3 +612,29 @@ func TestSweepJudgesNeverHeartbeatedSessionByPlainClockNotProcessStart(t *testin
 	assertSessionStatus(t, q, "session-1", "Abandoned")
 	assertItemVaultState(t, q, "item-1", "Stored")
 }
+
+// TestSweepLocksClaimedSilentSession: a client that claimed a session and then
+// went quiet may have handed the items out, so they must be Locked, not
+// returned - even though the claim was the only sign of life it ever sent.
+func TestSweepLocksClaimedSilentSession(t *testing.T) {
+	q, sqlDB := newTestQueries(t)
+	seedNeverHeartbeatedSession(t, q, sqlDB, 2*time.Hour)
+	if _, err := q.ClaimCheckoutSession(t.Context(), db.ClaimCheckoutSessionParams{
+		ClaimID: sql.NullString{String: "client-a", Valid: true}, ID: "session-1", PlayerID: "player-1",
+	}); err != nil {
+		t.Fatalf("ClaimCheckoutSession: %v", err)
+	}
+
+	// Freshly claimed: left alone, although it started over an hour ago.
+	if count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour); err != nil || count != 0 {
+		t.Fatalf("sweeping a just-claimed session: count=%d err=%v, want 0, nil", count, err)
+	}
+	if _, err := sqlDB.Exec(`UPDATE checkout_sessions SET last_heartbeat_at = datetime('now', '-10 minutes') WHERE id = 'session-1'`); err != nil {
+		t.Fatalf("ageing the claim: %v", err)
+	}
+	if count, err := SweepAbandonedSessions(t.Context(), sqlDB, q, longRunning, 5*time.Minute, time.Hour); err != nil || count != 1 {
+		t.Fatalf("sweeping a silent claimed session: count=%d err=%v, want 1, nil", count, err)
+	}
+	assertSessionStatus(t, q, "session-1", "Abandoned")
+	assertItemVaultState(t, q, "item-1", "Locked")
+}

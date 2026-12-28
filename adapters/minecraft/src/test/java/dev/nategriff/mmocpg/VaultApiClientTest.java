@@ -295,12 +295,32 @@ class VaultApiClientTest {
             exchange.close();
         });
 
-        client.reconcile("session-1", List.of(new VaultApiClient.LiveItemState("item-1", null, 0L)));
+        client.reconcile("session-1", List.of(new VaultApiClient.LiveItemState("item-1", null, 0L)), "claim-1");
 
         assertTrue(captured.toString().contains("\"itemId\":\"item-1\""));
         // 0, not omitted: the vault reads `quantity <= 0` as Consumed, and an
         // omitted quantity means "unchanged" instead.
         assertTrue(captured.toString().contains("\"quantity\":0"));
+        assertTrue(captured.toString().contains("\"claimId\":\"claim-1\""));
+    }
+
+    @Test
+    void claimSessionPostsTheClaimIdAndReportsAConflict() throws IOException, InterruptedException {
+        StringBuilder captured = new StringBuilder();
+        server.createContext("/api/sessions/session-1/claim", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            captured.append(new String(exchange.getRequestBody().readAllBytes()));
+            boolean first = captured.toString().equals("{\"claimId\":\"claim-1\"}");
+            exchange.sendResponseHeaders(first ? 200 : 409, -1);
+            exchange.close();
+        });
+
+        client.claimSession("session-1", "claim-1");
+
+        assertEquals("{\"claimId\":\"claim-1\"}", captured.toString());
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.claimSession("session-1", "claim-2"));
+        assertEquals(409, ex.statusCode);
     }
 
     @Test

@@ -26,7 +26,7 @@ import java.util.concurrent.Executors;
  * {@link CheckoutTab}, a short read-only sequence of them) with no mutating
  * side effect — nothing here spends coin, moves an item, or opens/closes a
  * session the way {@code ShopTab}'s trades and {@code CheckoutTab}'s Claim
- * flow do. (Claim also borrows this thread for its pre-claim heartbeat and,
+ * flow do. (Claim also borrows this thread for claiming the session and,
  * if it gave nothing, for releasing the session.) So unlike {@link ShopTab#inFlight}/{@link ShopTab#tradeButtons},
  * there is no cross-tab or cross-instance state a second, concurrent fetch
  * could corrupt: the worst outcome of two of these queueing behind each

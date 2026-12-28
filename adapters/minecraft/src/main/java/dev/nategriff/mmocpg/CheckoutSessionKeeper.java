@@ -11,34 +11,27 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Keeps an open checkout session alive while the player still has one, and
- * closes it out cleanly if they leave the world without claiming it.
+ * Keeps a claimed session that could not be closed alive until the player
+ * retries, and returns an unclaimed session's items when they leave the world.
  *
  * <h2>What this is protecting against</h2>
  *
  * <p>The vault runs an abandon sweeper ({@code reconcile.SweepAbandonedSessions},
- * started from {@code cmd/vault/main.go} on a 60s tick with a 5 minute timeout).
- * Any session that has neither heartbeated nor reconciled inside that window is
- * flipped to {@code Abandoned} and every item it holds is put into {@code Locked}
- * — a state Phase 1 ships no recovery tooling for.
- *
- * <p>{@code CheckoutTab.claim} already reconciles on a successful claim, so the
- * sweeper cannot bite a session that was claimed. This class covers the two
- * windows that claim path does not:
+ * started from {@code cmd/vault/main.go} on a 60s tick). A session that has
+ * heartbeated or been claimed, and then goes quiet for 5 minutes, is flipped to
+ * {@code Abandoned} and every item it holds is put into {@code Locked}, a state
+ * only an administrator can release. A session that never did either returns
+ * its items to {@code Stored} after an hour.
  *
  * <ul>
- *   <li><b>Before the claim.</b> A session created on the dashboard and left open
- *       while the player walks to a safe spot, finishes a fight, or just reads
- *       the tab is a perfectly ordinary thing to do — and after five minutes of
- *       it the sweeper Locks the items. The periodic heartbeat is what makes
- *       "open but unclaimed" a legal, indefinite state rather than a five-minute
- *       fuse.</li>
- *   <li><b>Instead of the claim.</b> A player who quits to the title screen or
- *       closes the game with a session still open gets the same Lock five
- *       minutes later, except nobody is around to see it happen. Reconciling on
- *       disconnect turns that into the correct outcome — the vault's
- *       {@code Reconcile} handler returns every item the session holds to
- *       {@code Stored} — while the player is still there for it to happen.</li>
+ *   <li><b>Claimed, but the closing reconcile failed.</b> The player holds the
+ *       items, so the periodic heartbeat keeps the session {@code Active} until
+ *       they press "Retry closing session".</li>
+ *   <li><b>Not claimed.</b> Never heartbeated: nothing is given without a claim
+ *       the vault accepted, so returning the items after an hour is right, and
+ *       a heartbeat would only turn a later crash into {@code Locked} items. A
+ *       player who leaves the world gets the items back at once, because {@link
+ *       #onDisconnect} reconciles the session.</li>
  * </ul>
  *
  * <h2>The third window: disconnecting mid-claim (issue #73)</h2>
@@ -217,8 +210,16 @@ public class CheckoutSessionKeeper {
     }
 
     /**
-     * One heartbeat: pings the vault if — and only if — there is a session open
-     * to ping about.
+     * One heartbeat: pings the vault if, and only if, the open session is one
+     * whose items this install has given out but not yet closed, i.e. {@link
+     * PendingReconcileTracker#pendingClaimedStates} has a record for it, or one
+     * whose claim the vault may have recorded without this process learning of
+     * it ({@link PendingReconcileTracker#isClaimUnresolved}).
+     *
+     * <p>An unclaimed session is left alone (see the class javadoc). So is one
+     * with a claim in flight: the claim itself counted as a heartbeat, and if
+     * this process never finishes it, the sweeper has to be able to reclaim the
+     * session.
      *
      * <p><b>This method must not throw.</b> {@code scheduleAtFixedRate} cancels
      * all future executions of a task that throws, and does so silently: a single
@@ -228,45 +229,6 @@ public class CheckoutSessionKeeper {
      * surfaced — a vault that is down produces one of these every 60 seconds, and
      * at any louder level that is log spam about a condition the player already
      * knows about from every other tab.
-     *
-     * <h2>Skips a session with a claim genuinely in flight (B5)</h2>
-     *
-     * <p>Before this check existed, this method heartbeated whatever session
-     * {@code getActiveSession} reported {@code Active} unconditionally —
-     * including one {@link PendingReconcileTracker#isClaimInFlight} reports
-     * still in flight from a <em>previous</em> process (issue #88: the
-     * marker survives an Alt+F4 via {@link PendingReconcileTracker}'s disk
-     * persistence). {@link PendingReconcileTracker#MAX_ENTRY_AGE}'s own
-     * javadoc justifies its 30-minute prune on the premise that "any session
-     * this tracker still has [a {@code claimInFlight}] entry for has
-     * certainly already been swept server-side" by then — a premise this
-     * method used to quietly defeat: heartbeating that session every 60
-     * seconds kept it {@code Active} indefinitely, so the vault's own
-     * abandon sweeper (5 minutes with no heartbeat) never fired, and 30
-     * minutes later {@link PendingReconcileTracker#loadFromDisk} pruned the
-     * now-stale marker on the next relaunch while the session was still
-     * genuinely {@code Active} — {@code addClaimButton} then rendered a
-     * fresh, enabled Claim button for a session whose items were already
-     * given out once, and clicking it duplicated them. Skipping the
-     * heartbeat here restores the premise: an in-flight claim that never
-     * gets to finish now goes properly {@code Abandoned}/{@code Locked} on
-     * the vault's own schedule instead of being propped up forever, which
-     * — per {@code CheckoutSessionKeeper.reconcileActiveSession}'s own
-     * "either branch trades a duplication risk for a strictly safer one"
-     * reasoning for the identical marker — is the correct, contained
-     * failure mode for a claim this process cannot itself resolve, not a
-     * new risk.
-     *
-     * <p>Deliberately does <em>not</em> skip a session {@link
-     * PendingReconcileTracker#pendingClaimedStates} reports pending
-     * (issue #60's failed-reconcile retry case): that session's items were
-     * already confirmed given and the vault still needs to hear about them,
-     * so this class keeps heartbeating it for as long as it takes the
-     * player to notice and press "Retry closing session" — an intentional
-     * exception to the reasoning above, not an oversight. See {@link
-     * PendingReconcileTracker#MAX_ENTRY_AGE}'s own javadoc for the real,
-     * narrower, tracked (issue #116) duplication-risk gap this exception
-     * leaves between the two cases — not merely a UX rough edge.
      *
      * <p>Package-private so {@code CheckoutSessionKeeperTest} can drive a tick
      * directly instead of waiting a real minute on a real scheduler. Same
@@ -292,13 +254,8 @@ public class CheckoutSessionKeeper {
                 // CheckoutTab.build applies to the same response.
                 return;
             }
-            if (PendingReconcileTracker.INSTANCE.isClaimInFlight(session.id())) {
-                // B5: see this method's own javadoc. Left un-heartbeated on
-                // purpose, so the vault's abandon sweeper can eventually
-                // reclaim a claim this process never got to finish, rather
-                // than pinning it Active forever.
-                MmoCpgMod.LOGGER.debug(
-                    "skipping heartbeat for session {} -- a claim is still in flight for it", session.id());
+            if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(session.id()) == null
+                    && !PendingReconcileTracker.INSTANCE.isClaimUnresolved(session.id())) {
                 return;
             }
             client.heartbeat(session.id(), List.of());
@@ -462,7 +419,7 @@ public class CheckoutSessionKeeper {
                 // control falls into the catch blocks below and the record is
                 // deliberately left in place — the abandon sweeper remains the
                 // fallback, same as any other disconnect-time reconcile failure.
-                client.reconcile(sessionId, failedCloseStates);
+                client.reconcile(sessionId, failedCloseStates, PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
                 PendingReconcileTracker.INSTANCE.clear(sessionId);
                 return;
             }
@@ -493,7 +450,9 @@ public class CheckoutSessionKeeper {
                     "skipping disconnect reconcile for session {} -- a claim is still in flight for it", sessionId);
                 return;
             }
-            client.reconcile(sessionId, List.of());
+            // The claim id makes the vault refuse this if another game window
+            // has claimed the session and is giving its items out.
+            client.reconcile(sessionId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
         } catch (VaultApiClient.VaultApiException e) {
             if (e.statusCode != HTTP_NOT_FOUND) {
                 MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);

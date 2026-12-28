@@ -346,8 +346,23 @@ public class VaultApiClient {
         request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states), Void.class);
     }
 
-    public void reconcile(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/reconcile", Map.of("items", states), Void.class);
+    /**
+     * Makes this game client the only one that may give out and reconcile the
+     * session's items. Also counts as a heartbeat, and may be repeated with the
+     * same {@code claimId}. Answers 409 if another client has claimed the
+     * session, and 404 if it is not Active or the vault predates this route.
+     */
+    public void claimSession(String sessionId, String claimId) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId), Void.class);
+    }
+
+    /**
+     * Closes a session. If it was claimed with a different {@code claimId}, the
+     * vault answers 409 and changes nothing. An unclaimed session ignores it.
+     */
+    public void reconcile(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/reconcile",
+            Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     public List<ShopListing> getShopListing(String gameId) throws IOException, InterruptedException {

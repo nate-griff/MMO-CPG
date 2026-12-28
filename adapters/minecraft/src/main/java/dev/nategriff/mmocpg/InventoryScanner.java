@@ -73,6 +73,11 @@ public class InventoryScanner {
         return results;
     }
 
+    /** Whether a slot holds worn equipment. The offhand is held, not worn. */
+    public static boolean isWornSlot(int slotIndex) {
+        return slotIndex >= Inventory.INVENTORY_SIZE && slotIndex != Inventory.SLOT_OFFHAND;
+    }
+
     /**
      * Whether the slot still holds the stack that was scanned. Removal confirms
      * by reading the slot back as empty, so a stack the player moved while the
