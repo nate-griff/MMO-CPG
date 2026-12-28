@@ -70,6 +70,8 @@ final class ServerHandlers {
     private final ClaimFlow claimFlow;
     private final LinkFlow linkFlow;
     private final RequestGate gate = new RequestGate();
+    /** Kept across a disconnect, so that a player who comes back cannot repeat one unawares. */
+    private final Map<UUID, TradeFlow.Open> openTrades = new ConcurrentHashMap<>();
     private final ExecutorService vaultPool = Executors.newFixedThreadPool(VAULT_THREADS, daemon("mmocpg-vault"));
     private final ScheduledExecutorService settling = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-settle"));
     private final ScheduledExecutorService statuses = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-status"));
@@ -247,15 +249,19 @@ final class ServerHandlers {
         return switch (request.op()) {
             case IMPORT -> reply(new ImportFlow(client, linked.playerId()).run(port, args.stacks()));
             case SELL_DIRECT -> reply(new SellDirectFlow(client, linked.playerId()).run(port, args.stacks()));
-            case BUY -> reply(new TradeFlow(client).buy(args.subcategory(), quantity(args)));
-            case SELL -> reply(new TradeFlow(client).sell(args.subcategory(), quantity(args)));
+            case BUY -> reply(trades(client, linked, port).buy(args.subcategory(), quantity(args)));
+            case SELL -> reply(trades(client, linked, port).sell(args.subcategory(), quantity(args)));
             case CLAIM -> isSessionId(args.sessionId())
                 ? reply(claimFlow.run(port, linked.playerId(), args.sessionId()))
                 : Reply.refused("That request makes no sense to this server.");
             case CHECKOUT_START -> startCheckout(client, args);
-            case RETRY -> reply(retry(port));
+            case RETRY -> reply(retry(port, trades(client, linked, port)));
             default -> read(port.subject(), client, request.op(), args);
         };
+    }
+
+    private TradeFlow trades(VaultApiClient client, Linked linked, InventoryPort port) {
+        return new TradeFlow(client, linked.playerId(), port.subject(), openTrades);
     }
 
     private static long quantity(Args args) {
@@ -331,14 +337,22 @@ final class ServerHandlers {
         return new Reply(Result.UNRESOLVED, "", "The vault has not answered. Look again before you retry.");
     }
 
-    /** The player asked for what the sweep does. Their action slot is held already. */
-    private FlowResult retry(InventoryPort port) throws InterruptedException {
-        List<String> lines = settleOpen(port);
-        List<PendingEntry> open = port.inTick(() -> port.isPresent() ? port.pending() : List.<PendingEntry>of());
+    /**
+     * The player asked for what the sweep does, and about an unanswered trade,
+     * which only they can ask about. Their action slot is held already.
+     *
+     * <p>Unresolved only while the trade still is: repeating it could trade
+     * twice. What else waits has left the inventory, so it cannot be sent again,
+     * and may wait long, for instance for room in the vault.
+     */
+    private FlowResult retry(InventoryPort port, TradeFlow trades) throws InterruptedException {
+        List<String> lines = new ArrayList<>();
+        trades.settle().ifPresent(trade -> lines.addAll(trade.lines()));
+        lines.addAll(settleOpen(port));
         if (lines.isEmpty()) {
-            lines = List.of("Nothing is waiting for the vault.");
+            lines.add("Nothing is waiting for the vault.");
         }
-        return new FlowResult(open.isEmpty() ? Result.OK : Result.UNRESOLVED, lines);
+        return new FlowResult(trades.isOpen() ? Result.UNRESOLVED : Result.OK, List.copyOf(lines));
     }
 
     static boolean isSessionId(String sessionId) {

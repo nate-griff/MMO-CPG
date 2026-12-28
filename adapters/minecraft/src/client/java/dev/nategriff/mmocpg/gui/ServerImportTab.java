@@ -11,15 +11,22 @@ import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /** Names the stacks to import. The server looks at its own inventory, takes them and sends them. */
 final class ServerImportTab extends ServerTab {
     private static final int SEND_X = ROW_X + 60 + 4 + 66 + 8;
 
+    /** What the player decided about the item in one slot. */
+    record Choice(String nativeItemId, boolean ticked) {}
+
     private List<ScannedStack> scanned = List.of();
+    /** By slot, and kept when the tab is built again. */
+    private final Map<Integer, Choice> choices = new HashMap<>();
     private final Set<Integer> chosen = new HashSet<>();
     private Button sendButton;
 
@@ -40,7 +47,7 @@ final class ServerImportTab extends ServerTab {
             showText("Nothing in your inventory to import.");
             return;
         }
-        choose(true);
+        applyChoices();
         screen.addRenderableWidget(control("Select All", ROW_X, 60, b -> {
             choose(true);
             rebuildRows();
@@ -49,18 +56,47 @@ final class ServerImportTab extends ServerTab {
             choose(false);
             rebuildRows();
         }));
-        sendButton = control("", SEND_X, 140, b -> gateway.act(Op.IMPORT, picks(scanned, chosen)));
+        sendButton = control("", SEND_X, 140, b -> {
+            ServerGateway.Stacks picks = picks(scanned, chosen);
+            // What is sent leaves. Whatever turns up in its slot later gets the default tick.
+            choices.values().removeIf(Choice::ticked);
+            gateway.act(Op.IMPORT, picks);
+        });
         screen.addRenderableWidget(sendButton);
         refreshSendButton();
         showRows();
     }
 
+    /** Select All goes back to the default ticks, and Select None unticks every stack. */
     private void choose(boolean all) {
-        chosen.clear();
-        if (all) {
-            chosen.addAll(preselected(scanned));
+        choices.clear();
+        if (!all) {
+            scanned.forEach(stack -> choices.put(stack.slotIndex(), new Choice(stack.item().nativeItemId(), false)));
         }
+        applyChoices();
+    }
+
+    private void applyChoices() {
+        chosen.clear();
+        chosen.addAll(ticked(scanned, choices));
         refreshSendButton();
+    }
+
+    /** The slots to tick: the default, except where the player decided about what is still there. */
+    static Set<Integer> ticked(List<ScannedStack> scanned, Map<Integer, Choice> choices) {
+        Set<Integer> slots = preselected(scanned);
+        for (ScannedStack stack : scanned) {
+            Choice choice = choices.get(stack.slotIndex());
+            if (choice == null || !choice.nativeItemId().equals(stack.item().nativeItemId())) {
+                continue;
+            }
+            if (!choice.ticked()) {
+                slots.remove(stack.slotIndex());
+            } else if (stack.dataNotKept() == null) {
+                slots.add(stack.slotIndex());
+            }
+        }
+        return slots;
     }
 
     /** Everything the vault can keep, without what the player is wearing. */
@@ -106,6 +142,7 @@ final class ServerImportTab extends ServerTab {
             .pos(ROW_X, y)
             .selected(chosen.contains(slot))
             .onValueChange((checkbox, selected) -> {
+                choices.put(slot, new Choice(stack.item().nativeItemId(), selected));
                 if (selected) {
                     chosen.add(slot);
                 } else {

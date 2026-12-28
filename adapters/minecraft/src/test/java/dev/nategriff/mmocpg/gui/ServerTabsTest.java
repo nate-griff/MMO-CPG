@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,6 +57,22 @@ class ServerTabsTest {
             stack(0, "minecraft:coal", 7, null),
             stack(1, "minecraft:coal", 7, "custom name"),
             stack(BOOTS, "minecraft:iron_boots", 1, null))));
+    }
+
+    @Test
+    void whatThePlayerTickedOrUntickedSurvivesANewScan() {
+        List<ScannedStack> scanned = List.of(
+            stack(0, "minecraft:coal", 7, null),
+            stack(1, "minecraft:dirt", 1, null),
+            stack(2, "minecraft:stick", 1, "custom name"),
+            stack(BOOTS, "minecraft:iron_boots", 1, null));
+        assertEquals(Set.of(1, BOOTS), ServerImportTab.ticked(scanned, Map.of(
+            0, new ServerImportTab.Choice("minecraft:coal", false),
+            2, new ServerImportTab.Choice("minecraft:stick", true),
+            BOOTS, new ServerImportTab.Choice("minecraft:iron_boots", true))));
+        // Another item in the slot gets the default tick.
+        assertEquals(Set.of(0, 1),
+            ServerImportTab.ticked(scanned, Map.of(0, new ServerImportTab.Choice("minecraft:gravel", false))));
     }
 
     @Test

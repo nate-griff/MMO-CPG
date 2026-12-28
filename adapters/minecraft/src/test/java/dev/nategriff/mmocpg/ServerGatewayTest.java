@@ -150,6 +150,18 @@ class ServerGatewayTest {
     }
 
     @Test
+    void checkingAgainStaysLockedWhileTheTradeHasNoAnswer() {
+        gateway.act(Op.BUY, ONE_COAL);
+        mode.answerLast(Op.BUY, Result.UNRESOLVED, "{\"lines\":[\"No answer.\"]}", "");
+        gateway.checkAgain();
+        mode.answerLast(Op.RETRY, Result.UNRESOLVED, "{\"lines\":[\"Still no answer.\"]}", "");
+        assertTrue(gateway.unresolved());
+        int sent = mode.requests().size();
+        gateway.act(Op.BUY, ONE_COAL);
+        assertEquals(sent, mode.requests().size(), "nothing may be sent twice");
+    }
+
+    @Test
     void aLateAnswerSaysWhatBecameOfTheAction() {
         gateway.act(Op.IMPORT, new Nothing());
         Payloads.Request slow = mode.last();

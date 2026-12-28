@@ -340,8 +340,9 @@ public final class ServerGateway {
         boolean answered = response.requestId() != 0;
         if (op == Op.RETRY) {
             afterRetry = linesOf(response);
-            // The server refuses while the first action still runs. Once it has looked, that one is over.
-            if (answered && response.result() != Result.REFUSED) {
+            // The server refuses while the first action still runs, and answers UNRESOLVED
+            // while a trade is still without an answer from the vault.
+            if (answered && (response.result() == Result.OK || response.result() == Result.PARTIAL)) {
                 unresolved = false;
             }
             return;
