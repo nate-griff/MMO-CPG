@@ -133,7 +133,7 @@ Items are also Locked when the mod sends them into the game and never sees them 
 
 Phase 1 is a working, tested round trip, but these are real edges — worth knowing before you trust it with items you'd be upset to lose:
 
-- **A failed vault call after removal loses the items.** Import and Sell from Inventory remove the items first, then call the vault. If the vault is unreachable at that moment (or the call is interrupted), the items are gone with no record on the vault side, and nothing retries it. Loss rather than duplication is the deliberate direction, but it is still loss. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104))
+- **A failed vault call can still lose items.** Import and Sell from Inventory remove the items first, then call the vault. In `v0.1.2`, if the vault can't be reached at that moment, the items are gone and nothing retries. On `main` (newer than `v0.1.2`, with both the mod and the vault updated), the mod retries without acting twice, and in a world it saves itself it keeps an unanswered import or sale on disk and sends it again. On a server you don't host, retries are brief and items can still be lost. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104), [PR #133](https://github.com/nate-griff/MMO-CPG/pull/133))
 - **Locked items need a vault admin** to release (above).
 - **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
 - **Update every install.** A mod older than the claim step does not take part in the claim lock.

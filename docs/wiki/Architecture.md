@@ -273,6 +273,8 @@ POST   /api/shop/{gameId}/sell-direct            # sell straight from the game i
 
 Request bodies are capped at 1 MiB on every route, and one import request carries at most 64 items. `reconcile` answers distinguishably so an adapter knows whether to keep retrying: `200` (closed — including an already-closed session, so replays are safe), `404` (no such session — nothing to retry), and `409`, which has **two causes told apart by the response body**: a JSON body whose `error` says the session *was abandoned* (the sweeper closed it — nothing to retry), versus a plain-text "one or more items are no longer checked out" (the session is still `Active`; the report didn't match the vault's item state and was rolled back). An adapter must not treat every `409` as terminal. (Auction house endpoints deliberately omitted — unscheduled backlog item, see [Roadmap](Roadmap) Phase 6 and [Economy](Economy).)
 
+On `main`, newer than `v0.1.2`: import, `buy`, `sell` and `sell-direct` accept an `Idempotency-Key` header (16 to 64 letters, digits or hyphens). A retry with the same key and body acts once and gets the same answer, and a key reused for anything else gets `409`. A vault that supports this says so with `X-Request-Keys`.
+
 Adapters use a small subset of these — linking, import, item listing, sessions, wallet, and shop; the dashboard uses the rest. Keeping that boundary narrow means a new adapter is a small, well-defined integration surface.
 
 ### Admin API sketch (separate origin, admin-only)
