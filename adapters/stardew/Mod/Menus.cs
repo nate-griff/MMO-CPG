@@ -51,7 +51,7 @@ internal sealed partial class Menus
             ("Box the stack I'm holding (sells after sleep)", this.adapter.SellHeld),
             ($"Sell box ({this.adapter.SellBox.Count})", () => this.ShowSellBox(0)),
             ("Order delivery of what I bought", this.Order),
-            ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)})", this.adapter.OpenParcels),
+            ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)} ready, {this.adapter.Parcels.Count(x => x.Sealed)} sealed)", this.adapter.OpenParcels),
             ("Link to my vault", this.Link),
         };
         this.Ask("MMO CPG", choices);

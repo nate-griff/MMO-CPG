@@ -321,6 +321,17 @@ public sealed class DeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task ACheckoutAnotherGameClaimedSaysSoEachTime()
+    {
+        var open = (await this.vault.CreateSession(new[] { this.itemId })).Value!;
+        await this.vault.Claim(open.Id, "their-claim");
+        var machine = this.Load();
+
+        Assert.Equal(OrderOutcome.HeldElsewhere, await this.Order(machine));
+        Assert.Equal(OrderOutcome.HeldElsewhere, await this.Order(machine));
+    }
+
+    [Fact]
     public async Task OnlyWhatFitsIsTakenFromAParcel()
     {
         var machine = this.Load();
