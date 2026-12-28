@@ -49,6 +49,26 @@ func (h *AdminShopHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// crossGamePriceConflict describes the first listing that would let coins be
+// made by buying a subcategory in one game and selling it in another, or ""
+// when there is none.
+func crossGamePriceConflict(listings []shopListingResponse, others []db.ShopListing) string {
+	for _, listing := range listings {
+		for _, other := range others {
+			if other.Subcategory != listing.Subcategory {
+				continue
+			}
+			if listing.BuyPrice <= other.SellPrice {
+				return fmt.Sprintf("subcategory %q: buyPrice must exceed %d, which %s pays for it", listing.Subcategory, other.SellPrice, other.GameID)
+			}
+			if listing.SellPrice >= other.BuyPrice {
+				return fmt.Sprintf("subcategory %q: sellPrice must be below %d, which %s charges for it", listing.Subcategory, other.BuyPrice, other.GameID)
+			}
+		}
+	}
+	return ""
+}
+
 // Replace fully overwrites the shop listings for a game: it deletes every
 // existing listing row and re-inserts the request body's rows. This touches a
 // potentially large number of rows across a delete-then-bulk-insert
@@ -123,6 +143,20 @@ func (h *AdminShopHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	}
 	if !ifMatchAllows(r, currentETag) {
 		http.Error(w, "The shop listings were changed after you loaded them, so nothing was saved. Reload them and make your changes again.", http.StatusConflict)
+		return
+	}
+
+	// Coins are shared between games, so prices have to hold up across them
+	// too: whatever one game charges for a subcategory has to be more than any
+	// game pays for it. Checked here, inside the transaction, against what the
+	// other games have saved.
+	others, err := txQueries.ListOtherGamesShopListings(ctx, gameID)
+	if err != nil {
+		http.Error(w, "failed to load other shops", http.StatusInternalServerError)
+		return
+	}
+	if msg := crossGamePriceConflict(req, others); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
 		return
 	}
 
