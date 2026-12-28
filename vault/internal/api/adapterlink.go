@@ -95,6 +95,36 @@ func (h *AdapterLinkHandler) Confirm(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// Revoke unlinks every game this player has linked. A game finds out on its
+// next request and offers to link again.
+func (h *AdapterLinkHandler) Revoke(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	playerID := auth.PlayerID(r, h.Sessions)
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	revoked, err := txQueries.RevokeAdapterTokensForPlayer(ctx, playerID)
+	if err != nil {
+		http.Error(w, "failed to unlink", http.StatusInternalServerError)
+		return
+	}
+	if err := txQueries.ExpireDeviceLinksForPlayer(ctx, sql.NullString{String: playerID, Valid: true}); err != nil {
+		http.Error(w, "failed to unlink", http.StatusInternalServerError)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to unlink", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]int64{"revoked": revoked})
+}
+
 func (h *AdapterLinkHandler) Poll(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	// code is a bearer-equivalent credential (see generateLinkCode's doc

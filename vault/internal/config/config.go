@@ -23,6 +23,10 @@ type Config struct {
 	// OAuth exchange) rather than failing loudly.
 	AdminBaseURL    string
 	AdminDiscordIDs map[string]struct{}
+	// ClientIPHeader names the request header a reverse proxy or tunnel puts
+	// the client's address in (CLIENT_IP_HEADER). Empty, the default, means
+	// no header is trusted.
+	ClientIPHeader string
 }
 
 func Load() (Config, error) {
@@ -35,6 +39,7 @@ func Load() (Config, error) {
 		AdminPort:           getEnvDefault("ADMIN_PORT", "8081"),
 		AdminBaseURL:        os.Getenv("ADMIN_BASE_URL"),
 		AdminDiscordIDs:     parseAllowlist(os.Getenv("ADMIN_DISCORD_IDS")),
+		ClientIPHeader:      strings.TrimSpace(os.Getenv("CLIENT_IP_HEADER")),
 	}
 
 	var missing []string

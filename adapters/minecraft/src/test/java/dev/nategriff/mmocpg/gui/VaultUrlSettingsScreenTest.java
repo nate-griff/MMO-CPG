@@ -135,4 +135,31 @@ class VaultUrlSettingsScreenTest {
         assertEquals("http://localhost:8080", linkManager.baseUrl(),
             "LinkManager must not be updated when the save itself failed");
     }
+
+    @Test
+    void savingAPlainHttpAddressOnAnotherMachineWarns(@TempDir Path configDir) {
+        for (String url : new String[] {"http://vault.example.com", "http://192.168.1.20:8080", "http://127.example.com"}) {
+            LinkManager linkManager = new LinkManager(configDir, "http://localhost:8080");
+
+            VaultUrlSettingsScreen.SaveResult result =
+                VaultUrlSettingsScreen.applyBaseUrlChange(configDir, linkManager, url);
+
+            assertTrue(result.success(), url);
+            assertTrue(result.message().contains("unencrypted"), url + ": " + result.message());
+        }
+    }
+
+    @Test
+    void httpsAndThisMachineDoNotWarn(@TempDir Path configDir) {
+        for (String url : new String[] {"https://vault.example.com", "http://localhost:9000",
+                "http://127.0.0.1:8080", "http://[::1]:8080"}) {
+            LinkManager linkManager = new LinkManager(configDir, "http://localhost:8080");
+
+            VaultUrlSettingsScreen.SaveResult result =
+                VaultUrlSettingsScreen.applyBaseUrlChange(configDir, linkManager, url);
+
+            assertTrue(result.success(), url);
+            assertFalse(result.message().contains("unencrypted"), url + ": " + result.message());
+        }
+    }
 }

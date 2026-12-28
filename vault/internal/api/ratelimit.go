@@ -3,6 +3,8 @@ package api
 import (
 	"net"
 	"net/http"
+	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +25,9 @@ type ipRateLimiter struct {
 	visitors map[string]*rateVisitor
 	r        rate.Limit
 	b        int
+	// ipHeader is the header a trusted proxy puts the client's address in,
+	// or "" to use the connection's own address. See clientIP.
+	ipHeader string
 }
 
 type rateVisitor struct {
@@ -34,11 +39,12 @@ type rateVisitor struct {
 // per client IP, with bursts up to b. It also starts a background goroutine
 // that prunes IPs not seen in a while, so the visitors map doesn't grow
 // forever over the process's lifetime -- see cleanupVisitors.
-func newIPRateLimiter(r rate.Limit, b int) *ipRateLimiter {
+func newIPRateLimiter(r rate.Limit, b int, ipHeader string) *ipRateLimiter {
 	rl := &ipRateLimiter{
 		visitors: make(map[string]*rateVisitor),
 		r:        r,
 		b:        b,
+		ipHeader: ipHeader,
 	}
 	go rl.cleanupVisitors()
 	return rl
@@ -85,7 +91,7 @@ func (rl *ipRateLimiter) cleanupVisitors() {
 // IP has exhausted its token bucket, otherwise passes it through unchanged.
 func (rl *ipRateLimiter) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !rl.getLimiter(clientIP(r)).Allow() {
+		if !rl.getLimiter(clientIP(r, rl.ipHeader)).Allow() {
 			http.Error(w, "too many requests", http.StatusTooManyRequests)
 			return
 		}
@@ -93,24 +99,28 @@ func (rl *ipRateLimiter) middleware(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP resolves the request's client IP from r.RemoteAddr alone --
-// deliberately not X-Forwarded-For or any other proxy-supplied header, even
-// though RELEASING.md documents this vault running behind a reverse proxy in
-// its self-hosting deployment. Trusting a client-controlled header for the
-// value a rate limiter keys its bucket on would let anyone reset their own
-// bucket at will by simply sending a different X-Forwarded-For value on
-// every request -- worse than having no rate limiter's IP-bucketing at all,
-// since it would look like protection while providing none. Honoring that
-// header correctly requires knowing which hop is the trusted proxy (so only
-// its innermost, proxy-appended entry is trusted, not anything the original
-// client sent), and nothing in this codebase currently establishes that
-// trust boundary (grepped for X-Forwarded-For handling anywhere in vault/ --
-// there is none). r.RemoteAddr is therefore the safe default until a
-// trusted-proxy configuration is introduced deliberately, with its own
-// review -- see the report for the operational consequence this has for the
-// documented reverse-proxy deployment (every request arrives from the
-// proxy's own address, not the original client's).
-func clientIP(r *http.Request) string {
+// clientIP resolves the address the rate limiter keys its bucket on.
+//
+// With header empty (the default) it is the connection's own address
+// (r.RemoteAddr) and no request header is read: a caller can send any header
+// value, and trusting one would let them get a fresh bucket on every request.
+//
+// Behind a proxy or tunnel every connection comes from the proxy, so all
+// players would share one bucket. An operator can then name the header their
+// proxy sets (CLIENT_IP_HEADER, for example CF-Connecting-IP or X-Real-IP).
+// This is only safe when the vault can be reached through that proxy alone.
+// For a list such as X-Forwarded-For only the last entry is used, the one the
+// nearest proxy appended; earlier entries are whatever the caller sent. A
+// missing or unreadable value falls back to the connection's own address.
+func clientIP(r *http.Request, header string) string {
+	if header != "" {
+		if values := r.Header.Values(header); len(values) > 0 {
+			entries := strings.Split(values[len(values)-1], ",")
+			if addr, err := netip.ParseAddr(strings.TrimSpace(entries[len(entries)-1])); err == nil {
+				return addr.String()
+			}
+		}
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		// RemoteAddr didn't parse as host:port (e.g. a test harness that set

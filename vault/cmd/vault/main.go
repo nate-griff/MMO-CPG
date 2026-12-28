@@ -314,7 +314,12 @@ func main() {
 		Queries:       queries,
 		DB:            sqlDB,
 		StaticHandler: api.NewStaticHandler(web.FS),
+
+		ClientIPHeader: cfg.ClientIPHeader,
 	})
+	if cfg.ClientIPHeader != "" {
+		log.Printf("rate limiting by the %q request header; the player port must be reachable only through the proxy that sets it", cfg.ClientIPHeader)
+	}
 
 	adminRouter := api.NewAdminRouter(api.Dependencies{
 		Sessions:           sessions,

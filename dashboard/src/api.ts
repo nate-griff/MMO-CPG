@@ -117,6 +117,19 @@ export async function linkDevice(code: string): Promise<void> {
   }
 }
 
+/** Unlinks every game this player has linked, and returns how many there were. */
+export async function unlinkAllGames(): Promise<number> {
+  const res = await apiFetch("/api/players/me/adapter-tokens/revoke", {
+    method: "POST",
+  });
+  if (!res.ok) {
+    const message = await res.text();
+    throw new Error(message || `POST revoke failed: ${res.status}`);
+  }
+  const body: { revoked: number } = await res.json();
+  return body.revoked;
+}
+
 export interface EligibilityResult {
   itemId: string;
   eligible: boolean;

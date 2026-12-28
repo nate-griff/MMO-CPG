@@ -94,3 +94,24 @@ func TestLoadParsesAdminAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadClientIPHeader(t *testing.T) {
+	t.Setenv("DISCORD_CLIENT_ID", "id")
+	t.Setenv("DISCORD_CLIENT_SECRET", "secret")
+	t.Setenv("BASE_URL", "http://localhost:8080")
+	t.Setenv("ADMIN_BASE_URL", "http://localhost:8081")
+
+	for _, tc := range []struct{ raw, want string }{
+		{"", ""},
+		{"  CF-Connecting-IP  ", "CF-Connecting-IP"},
+	} {
+		t.Setenv("CLIENT_IP_HEADER", tc.raw)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ClientIPHeader != tc.want {
+			t.Errorf("CLIENT_IP_HEADER=%q: expected %q, got %q", tc.raw, tc.want, cfg.ClientIPHeader)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package dev.nategriff.mmocpg.gui;
 
 import dev.nategriff.mmocpg.LinkManager;
+import dev.nategriff.mmocpg.VaultAddress;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -67,6 +68,9 @@ public class LinkTab implements VaultTab {
     private static final int STATUS_MAX_WIDTH = 280;
     private static final int STATUS_SIDE_MARGIN = 20;
     private static final int OPAQUE_WHITE = 0xFFFFFFFF;
+    private static final int WARNING_COLOR = 0xFFFFAA00;
+    /** Above the link button, leaving room for the warning to wrap once. */
+    private static final int WARNING_Y_OFFSET = 36;
 
     /** Matches the existing "Link this game to your vault" button's own height. */
     private static final int CODE_BUTTON_HEIGHT = 20;
@@ -140,6 +144,11 @@ public class LinkTab implements VaultTab {
     /** See {@link #copyCodeButton}. */
     private Button openBrowserButton;
 
+    /** True while a code is being asked for, which keeps a second press from asking again. */
+    private volatile boolean requesting;
+
+    private Button linkButton;
+
     @Override
     public String label() {
         return "Link";
@@ -155,18 +164,25 @@ public class LinkTab implements VaultTab {
         // Button instances that are no longer on screen.
         copyCodeButton = null;
         openBrowserButton = null;
+        linkButton = null;
 
         LinkManager linkManager = screen.linkManager();
         if (linkManager.getState() == LinkManager.State.LINKED) {
             statusMessage = "Linked! Reopen this screen to see your vault.";
             return;
         }
-        screen.addRenderableWidget(Button.builder(Component.literal("Link this game to your vault"), b -> {
+        if (linkManager.linkRejected() && code == null && !requesting) {
+            statusMessage = "Your vault no longer accepts this link. Link again.";
+        }
+        Button startButton = Button.builder(Component.literal("Link this game to your vault"), b -> {
+            requesting = true;
+            b.active = false;
             statusMessage = "Requesting a code...";
             code = null;
             copyFeedback = "";
             linkManager.startLinking(
                 c -> {
+                    requesting = false;
                     code = c;
                     statusMessage = "Enter this code on the dashboard: " + c;
                 },
@@ -176,11 +192,15 @@ public class LinkTab implements VaultTab {
                     // code from a since-failed attempt would stay live enough
                     // to still copy/open buttons, even though statusMessage
                     // has already moved on to the failure text.
+                    requesting = false;
                     code = null;
                     statusMessage = "Link failed: " + err.getMessage();
                 }
             );
-        }).bounds(screen.width / 2 - 100, screen.height / 2 - 10, 200, 20).build());
+        }).bounds(screen.width / 2 - 100, screen.height / 2 - 10, 200, 20).build();
+        startButton.active = !requesting;
+        screen.addRenderableWidget(startButton);
+        linkButton = startButton;
 
         int codeButtonsY = screen.height / 2 + CODE_BUTTONS_Y_OFFSET;
         int totalWidth = COPY_BUTTON_WIDTH + CODE_BUTTON_GAP + BROWSER_BUTTON_WIDTH;
@@ -225,6 +245,9 @@ public class LinkTab implements VaultTab {
         // call below already relies on — see the class javadoc's "issue #77"
         // section for why this can't instead happen once, from onCodeReady.
         boolean codeReady = code != null;
+        if (linkButton != null) {
+            linkButton.active = !requesting;
+        }
         if (copyCodeButton != null) {
             copyCodeButton.active = codeReady;
         }
@@ -236,6 +259,16 @@ public class LinkTab implements VaultTab {
         // puts a whole VaultApiException message ("vault API error 500: <body>")
         // in here, which would otherwise run off both edges of the screen.
         int wrapWidth = Math.min(STATUS_MAX_WIDTH, Math.max(80, currentScreen.width - 2 * STATUS_SIDE_MARGIN));
+        if (VaultAddress.sendsUnencrypted(currentScreen.linkManager().baseUrl())) {
+            graphics.textWithWordWrap(
+                currentScreen.font(),
+                Component.literal("Warning: this vault uses http://, so your link is sent unencrypted."),
+                currentScreen.width / 2 - wrapWidth / 2,
+                currentScreen.height / 2 - WARNING_Y_OFFSET,
+                wrapWidth,
+                WARNING_COLOR
+            );
+        }
         graphics.textWithWordWrap(
             currentScreen.font(),
             Component.literal(statusMessage),
