@@ -29,6 +29,9 @@ public sealed partial class StardewAdapter
     private string? lastWarning;
     private int linking;
 
+    /// <summary>True from <see cref="OnSaving"/> until the save is on disk.</summary>
+    private bool saving;
+
     /// <param name="refuseBesideMods">
     /// Ids of mods that save during the day. The list is not decided yet, so the
     /// mod ships it empty (PLAT-1).
@@ -71,6 +74,7 @@ public sealed partial class StardewAdapter
     public void OnSaveLoaded(string farmId, AdapterSaveData? data, IReadOnlyCollection<string> loadedMods)
     {
         this.farm = null;
+        this.saving = false;
         this.lastSealedWarning = null;
         if (this.game.IsMultiplayer)
         {
@@ -98,6 +102,7 @@ public sealed partial class StardewAdapter
         {
             return;
         }
+        this.saving = true;
         current.Box.BeginSave();
         current.Delivery.OnSaving();
         this.Write(current);
@@ -107,6 +112,7 @@ public sealed partial class StardewAdapter
     /// <summary>The save is on disk. Follow with <see cref="SyncAsync"/>.</summary>
     public void OnSaved()
     {
+        this.saving = false;
         if (this.farm is not { } current)
         {
             return;
@@ -135,7 +141,11 @@ public sealed partial class StardewAdapter
     {
         if (this.farm is { } current && !this.game.IsMultiplayer)
         {
-            this.HandBackRefused(current);
+            // The game may already have written the inventory, so it stays as it is until the save is done.
+            if (!this.saving)
+            {
+                this.HandBackRefused(current);
+            }
             this.TellDeliveryNews(current);
             this.Write(current);
         }
