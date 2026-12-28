@@ -21,6 +21,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BooleanSupplier;
@@ -39,7 +40,14 @@ public class VaultPlaytest implements FabricClientGameTest {
     private static final int MOUSE_LEFT = 0;
 
     private final HttpClient http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-    private final List<String> report = new ArrayList<>();
+    /** Echoed as it grows, so a run that hangs still shows how far it got. */
+    private final List<String> report = new ArrayList<>() {
+        @Override
+        public boolean add(String line) {
+            System.out.println("PLAYTEST " + line);
+            return super.add(line);
+        }
+    };
     private boolean failed;
     private ClientGameTestContext context;
 
@@ -274,6 +282,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private void press(String label) {
+        System.out.println("PLAYTEST   press " + label);
         await("button '" + label + "'", () -> widgetActive(label));
         click(widget(label));
         context.waitTicks(5);
@@ -295,6 +304,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private void shot(String name) {
+        System.out.println("PLAYTEST   screenshot " + name);
         context.takeScreenshot(name);
     }
 
@@ -346,7 +356,8 @@ public class VaultPlaytest implements FabricClientGameTest {
 
     private String send(HttpRequest.Builder request) {
         try {
-            HttpResponse<String> response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = http.send(request.timeout(Duration.ofSeconds(20)).build(),
+                HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() >= 300) {
                 throw new AssertionError("HTTP " + response.statusCode() + " from " + response.uri() + ": " + response.body());
             }
@@ -401,7 +412,6 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private void writeReport() {
-        report.forEach(line -> System.out.println("PLAYTEST " + line));
         try {
             Files.write(FabricLoader.getInstance().getGameDir().resolve("playtest-report.txt"), report);
         } catch (IOException e) {

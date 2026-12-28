@@ -93,3 +93,9 @@ fabricApi {
 		eula = true
 	}
 }
+
+// The mod sends its item commands from background callbacks, which the test
+// framework's lock-step packet synchroniser does not expect (it can hang).
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+	vmArg("-Dfabric.client.gametest.disableNetworkSynchronizer=true")
+}

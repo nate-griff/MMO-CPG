@@ -50,7 +50,12 @@ jobs:
         working-directory: adapters/minecraft
         run: |
           set -o pipefail
-          xvfb-run -a -s "-screen 0 1280x720x24" ./gradlew runClientGameTest --no-daemon 2>&1 | tee /tmp/playtest/gradle.log
+          # If the game hangs, save every thread's stack before it is killed.
+          ( sleep 540
+            for pid in $(jps | awk '$2 != "Jps" {print $1}'); do echo "== $pid"; jcmd "$pid" Thread.print; done \
+              > /tmp/playtest/threads.log 2>&1 ) &
+          timeout --kill-after=30 600 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./gradlew runClientGameTest --no-daemon 2>&1 | tee /tmp/playtest/gradle.log
       - name: Summarise
         if: ${{ !cancelled() }}
         run: |
