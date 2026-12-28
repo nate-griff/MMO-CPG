@@ -1544,6 +1544,7 @@ public class ShopTab implements VaultTab {
         List<InventoryScanner.ScannedStack> matching = InventoryScanner.scanForImport(player).stream()
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .filter(stack -> !InventoryScanner.isWornSlot(stack.slotIndex()))
+            .filter(stack -> stack.dataNotKept() == null)
             .toList();
         IntegratedServer server = WorldSave.hostedServer();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
@@ -2049,21 +2050,30 @@ public class ShopTab implements VaultTab {
         }
         List<InventoryScanner.ScannedStack> sellable = new ArrayList<>();
         int notBought = 0;
+        int carriesData = 0;
         for (InventoryScanner.ScannedStack stack : scanned) {
             if (InventoryScanner.isWornSlot(stack.slotIndex())) {
                 continue;
             }
-            if (bought.contains(stack.item().nativeItemId())) {
-                sellable.add(stack);
-            } else {
+            if (!bought.contains(stack.item().nativeItemId())) {
                 notBought++;
+            } else if (stack.dataNotKept() != null) {
+                carriesData++;
+            } else {
+                sellable.add(stack);
             }
         }
         int left = notBought;
+        int kept = carriesData;
         sellFromInventory(client, sellable, remover, button, result -> {
             if (left > 0) {
                 setInventorySellStatus(
                     inventorySellStatus + " Left " + left + " stack(s) the shop does not buy.", inventorySellIsError);
+            }
+            if (kept > 0) {
+                setInventorySellStatus(
+                    inventorySellStatus + " Left " + kept + " stack(s) with a name, trim or other data.",
+                    inventorySellIsError);
             }
             onComplete.accept(result);
         });

@@ -215,8 +215,8 @@ public class ImportTab implements VaultTab {
      * let {@code VaultScreen.switchTo} re-selecting this already-active tab —
      * a rebuild on the very same live instance, not a fresh one — re-arm the
      * send button and start a second run while the first was still genuinely
-     * waiting on a background read-back (up to ~1.75s: 250+500+1000ms across
-     * 3 attempts). Both chains' removals would then target the same slots,
+     * waiting on a background read-back (up to ~16s: 250ms doubling to 8000ms across
+     * 6 attempts). Both chains' removals would then target the same slots,
      * and once the (idempotent) removal landed, both confirmations could
      * succeed and both mint into the vault — duplication, not merely stale
      * UI. This field now changes only at the two points named above: set the
@@ -486,7 +486,9 @@ public class ImportTab implements VaultTab {
         this.scanned = List.copyOf(scanned);
         this.selectedSlots.clear();
         for (InventoryScanner.ScannedStack stack : this.scanned) {
-            this.selectedSlots.add(stack.slotIndex());
+            if (stack.dataNotKept() == null) {
+                this.selectedSlots.add(stack.slotIndex());
+            }
         }
         this.visibleCount = Math.min(this.scanned.size(), Math.max(0, rowCapacity));
         this.scrollOffset = 0;
@@ -556,13 +558,14 @@ public class ImportTab implements VaultTab {
         int y = ROW_START_Y;
         for (InventoryScanner.ScannedStack stack : visibleStacks()) {
             int slotIndex = stack.slotIndex();
-            Checkbox box = Checkbox.builder(Component.literal(rowLabel(stack.item())), screen.font())
+            Checkbox box = Checkbox.builder(Component.literal(rowLabel(stack)), screen.font())
                 .pos(ROW_X, y)
                 .selected(selectedSlots.contains(slotIndex))
                 // Checkbox.onPress flips its own state first and hands the new
                 // value here, so this only has to record it.
                 .onValueChange((checkbox, selected) -> setSelected(slotIndex, selected))
                 .build();
+            box.active = stack.dataNotKept() == null;
             rowCheckboxes.add(box);
             screen.addRenderableWidget(box);
             y += ROW_HEIGHT;
@@ -579,6 +582,13 @@ public class ImportTab implements VaultTab {
      */
     static String rowLabel(VaultApiClient.ImportItem item) {
         return item.nativeItemId() + " x" + item.quantity();
+    }
+
+    /** A row for a stack that cannot be imported says why. */
+    static String rowLabel(InventoryScanner.ScannedStack stack) {
+        return stack.dataNotKept() == null
+            ? rowLabel(stack.item())
+            : rowLabel(stack.item()) + " (kept: " + stack.dataNotKept() + " would be lost)";
     }
 
     /** Records a checkbox's new state. The only path from a widget back into {@link #selectedSlots}. */
@@ -600,7 +610,9 @@ public class ImportTab implements VaultTab {
         selectedSlots.clear();
         if (selected) {
             for (InventoryScanner.ScannedStack stack : scanned) {
-                selectedSlots.add(stack.slotIndex());
+                if (stack.dataNotKept() == null) {
+                    selectedSlots.add(stack.slotIndex());
+                }
             }
         }
         refreshSendButton();
