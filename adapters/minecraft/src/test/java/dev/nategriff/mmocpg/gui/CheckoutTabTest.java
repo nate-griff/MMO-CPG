@@ -415,6 +415,9 @@ class CheckoutTabTest {
 
     @BeforeEach
     void startFakeVault() throws IOException {
+        CheckoutTab.resetSharedStateForTests();
+        ImportTab.resetSharedStateForTests();
+        ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();
@@ -1378,7 +1381,7 @@ class CheckoutTabTest {
     private void claimServer(int status, List<String> requests) {
         server.createContext(CLAIM_PATH, exchange -> {
             requests.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            respond(exchange, status, status == 200 ? "" : "boom");
+            respond(exchange, status, status == 200 ? "{\"claimed\":true}" : "boom");
         });
     }
 
@@ -1485,6 +1488,22 @@ class CheckoutTabTest {
         assertFalse(reconcileRequests.getFirst().contains("row-1"), "nothing was given, so nothing is Consumed");
         assertTrue(reconcileRequests.getFirst().contains("\"claimId\":"), "the session was claimed, so its release needs the id");
         assertFalse(PendingReconcileTracker.INSTANCE.isClaimInFlight(SESSION_ID));
+    }
+
+    /** Import and Sell ask {@link InventoryBusy} before they move anything. */
+    @Test
+    void aRunningClaimKeepsImportAndSellWaiting() {
+        primeActiveSessionDetail();
+        claimServer(200, new CopyOnWriteArrayList<>());
+        List<VaultApiClient.SessionItem> items = List.of(sessionItem("row-1", "minecraft:coal", null, 1, List.of()));
+        HoldingClaimDispatcher holding = new HoldingClaimDispatcher();
+        Button button = claimButtonForTests();
+        assertNull(InventoryBusy.running());
+
+        tab.dispatchClaim(items, enchantments, false, client,
+            tab.claimFirst(client, SESSION_ID, button, () -> true, holding), button);
+
+        assertEquals("a claim", InventoryBusy.running());
     }
 
     /** Two game windows on one session: only the first claim is accepted. */

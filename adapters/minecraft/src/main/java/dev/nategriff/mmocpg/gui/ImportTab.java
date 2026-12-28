@@ -894,6 +894,11 @@ public class ImportTab implements VaultTab {
             // ShopTab.sellFromInventory's identical guard.
             return;
         }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            statusMessage = InventoryBusy.waitMessage(busy);
+            return;
+        }
         importRunInFlight = true;
         refreshSendButton();
         statusMessage = "Checking with the vault...";
@@ -1341,6 +1346,10 @@ public class ImportTab implements VaultTab {
      * in-flight run, button, or lock leak into the next, since these fields
      * now belong to the class, not the instance.
      */
+    static boolean importRunning() {
+        return importRunInFlight;
+    }
+
     static void resetSharedStateForTests() {
         importRunInFlight = false;
         currentSendButton = null;

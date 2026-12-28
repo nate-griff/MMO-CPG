@@ -116,7 +116,9 @@ class ImportTabTest {
         // ImportTab lineage in production, but a test suite constructing a
         // fresh instance per method would otherwise see one test's in-flight
         // run or button leak into the next.
+        CheckoutTab.resetSharedStateForTests();
         ImportTab.resetSharedStateForTests();
+        ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);
         server.start();

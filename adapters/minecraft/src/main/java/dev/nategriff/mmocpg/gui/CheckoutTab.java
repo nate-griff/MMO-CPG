@@ -586,6 +586,17 @@ public class CheckoutTab implements VaultTab {
      */
     private boolean claimRunInFlight;
 
+    /** The same fact for every instance, for {@link InventoryBusy}. */
+    private static boolean claimRunningInAnyTab;
+
+    static boolean anyClaimRunning() {
+        return claimRunningInAnyTab;
+    }
+
+    static void resetSharedStateForTests() {
+        claimRunningInAnyTab = false;
+    }
+
     /**
      * How long to wait before the first read-back check {@link
      * #confirmClaim} makes, and the base of the doubling backoff it applies
@@ -2090,6 +2101,11 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            statusMessage = InventoryBusy.waitMessage(busy);
+            return;
+        }
         List<GiveDispatch> resolved = new ArrayList<>();
         int skipped = 0;
         for (VaultApiClient.SessionItem sessionItem : items) {
@@ -2111,6 +2127,7 @@ public class CheckoutTab implements VaultTab {
 
         // Marked before the dispatcher runs, so before any give can be sent.
         claimRunInFlight = true;
+        claimRunningInAnyTab = true;
         PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
         button.active = false;
         button.setMessage(Component.literal("Claiming..."));
@@ -2246,6 +2263,7 @@ public class CheckoutTab implements VaultTab {
     /** Releases the in-flight guards of a claim that sent no {@code give}. */
     private void abortClaim(String sessionId, Button button, boolean sessionClosed, String message) {
         claimRunInFlight = false;
+        claimRunningInAnyTab = false;
         PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
         button.active = !sessionClosed;
         button.setMessage(Component.literal(sessionClosed ? "Session closed" : "Claim"));
@@ -2480,6 +2498,7 @@ public class CheckoutTab implements VaultTab {
         // sent, the confirmation settled, closeSession attempted — has
         // genuinely finished. See claimRunInFlight's own javadoc.
         claimRunInFlight = false;
+        claimRunningInAnyTab = false;
         // Issue #83 close/reopen follow-up: the cross-instance counterpart,
         // cleared unconditionally at the same point and for the same reason.
         // Runs after the recordFailure/clear pair above, not before, so a

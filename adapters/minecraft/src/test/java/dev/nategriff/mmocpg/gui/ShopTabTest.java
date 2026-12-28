@@ -81,6 +81,8 @@ class ShopTabTest {
         // by design — would leave "sell:Coal" permanently in-flight for every
         // later test in this class, since JUnit gives each test method its own
         // ShopTabTest instance but not its own JVM-wide statics.
+        CheckoutTab.resetSharedStateForTests();
+        ImportTab.resetSharedStateForTests();
         ShopTab.resetSharedStateForTests();
         server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setExecutor(null);

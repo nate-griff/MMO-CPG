@@ -1735,6 +1735,12 @@ public class ShopTab implements VaultTab {
             // enforcement rather than a hope.
             return;
         }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            inFlight.remove(key);
+            setStatus(InventoryBusy.waitMessage(busy), true);
+            return;
+        }
         inventorySellInFlight = true;
         button.active = false;
         setStatus("Selling up to " + targetQuantity + " " + subcategory + " from inventory...", false);
@@ -2216,6 +2222,11 @@ public class ShopTab implements VaultTab {
             onComplete.accept(new InventorySellResult(0, 0, 0, null));
             return;
         }
+        String busy = InventoryBusy.running();
+        if (busy != null) {
+            setInventorySellStatus(InventoryBusy.waitMessage(busy), true);
+            return;
+        }
         inventorySellInFlight = true;
         button.active = false;
         dispatchInventorySellStack(client, scanned, 0, remover, button, 0, 0, 0, new ArrayList<>(), onComplete);
@@ -2529,6 +2540,10 @@ public class ShopTab implements VaultTab {
      * see state leak across tests, since the fields it would naturally expect
      * to be reinitialised now belong to the class, not the instance.
      */
+    static boolean inventorySellRunning() {
+        return inventorySellInFlight;
+    }
+
     static void resetSharedStateForTests() {
         inFlight.clear();
         tradeButtons.clear();
