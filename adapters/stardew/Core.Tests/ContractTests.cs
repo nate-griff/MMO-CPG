@@ -24,6 +24,10 @@ internal sealed class VaultFactAttribute : FactAttribute
 public sealed class ContractTests : IAsyncLifetime
 {
     private const string Parsnip = "(O)24";
+
+    // The shipped Stardew parsnip prices (migration 00014).
+    private const long SellPrice = 18;
+    private const long BuyPrice = 36;
     private const string Token = "contract-test-token";
 
     private readonly string folder = Directory.CreateTempSubdirectory("mmocpg-contract").FullName;
@@ -105,11 +109,11 @@ public sealed class ContractTests : IAsyncLifetime
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
         this.game.Adapter!.SellHeld();
         await this.game.Sleep();
-        Assert.Equal(10, await this.Balance());
+        Assert.Equal(5 * SellPrice, await this.Balance());
         Assert.Empty(this.game.Adapter!.SellBox);
 
         await this.game.Adapter.Buy("Parsnip", 1);
-        Assert.Equal(4, await this.Balance());
+        Assert.Equal((5 * SellPrice) - BuyPrice, await this.Balance());
 
         await this.game.Order();
         await this.game.Sleep();
@@ -128,14 +132,14 @@ public sealed class ContractTests : IAsyncLifetime
         var again = await this.client.SellDirect(Parsnip, 3, key);
 
         Assert.Equal((VaultOutcome.Ok, VaultOutcome.Ok), (first.Outcome, again.Outcome));
-        Assert.Equal(6, await this.Balance());
+        Assert.Equal(3 * SellPrice, await this.Balance());
         Assert.True(this.client.SupportsRequestKeys);
     }
 
     [VaultFact]
     public async Task QuittingBeforeSleepReturnsTheOrder()
     {
-        this.Sql("UPDATE wallets SET balance = 6");
+        this.Sql($"UPDATE wallets SET balance = {BuyPrice}");
         await this.game.CreateFarm("Farm_1");
         await this.game.Adapter!.Buy("Parsnip", 1);
         await this.game.Order();
@@ -149,7 +153,7 @@ public sealed class ContractTests : IAsyncLifetime
     [VaultFact]
     public async Task AnAbandonedSessionReadsBackAndItsGoodsReturn()
     {
-        this.Sql("UPDATE wallets SET balance = 6");
+        this.Sql($"UPDATE wallets SET balance = {BuyPrice}");
         await this.game.CreateFarm("Farm_1");
         await this.game.Adapter!.Buy("Parsnip", 1);
         await this.game.Order();
