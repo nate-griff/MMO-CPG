@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 
@@ -12,6 +14,7 @@ import (
 
 type AdminHandler struct {
 	Queries *db.Queries
+	DB      *sql.DB
 }
 
 type economyConfigResponse struct {
@@ -32,15 +35,35 @@ func toEconomyConfigResponse(cfg db.EconomyConfig) economyConfigResponse {
 	}
 }
 
+// loadEconomyConfig reads the economy config as the API represents it, along
+// with its ETag. Put passes its transaction's Queries, Get the plain ones.
+func loadEconomyConfig(ctx context.Context, queries *db.Queries) (economyConfigResponse, string, error) {
+	cfg, err := queries.GetEconomyConfig(ctx)
+	if err != nil {
+		return economyConfigResponse{}, "", err
+	}
+	resp := toEconomyConfigResponse(cfg)
+	etag, err := contentETag(resp)
+	if err != nil {
+		return economyConfigResponse{}, "", err
+	}
+	return resp, etag, nil
+}
+
 func (h *AdminHandler) GetEconomyConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := h.Queries.GetEconomyConfig(r.Context())
+	resp, etag, err := loadEconomyConfig(r.Context(), h.Queries)
 	if err != nil {
 		http.Error(w, "failed to load economy config", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, toEconomyConfigResponse(cfg))
+	w.Header().Set("ETag", etag)
+	writeJSON(w, resp)
 }
 
+// PutEconomyConfig overwrites the whole economy config, so it takes If-Match
+// exactly as admincatalog.go's Replace does: a stale ETag gets a 409 and
+// changes nothing, a missing one overwrites. The comparison runs inside the
+// write transaction, and a successful response carries the new ETag.
 func (h *AdminHandler) PutEconomyConfig(w http.ResponseWriter, r *http.Request) {
 	var req economyConfigResponse
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -52,18 +75,48 @@ func (h *AdminHandler) PutEconomyConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	cfg, err := h.Queries.UpdateEconomyConfig(r.Context(), db.UpdateEconomyConfigParams{
+	ctx := r.Context()
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		http.Error(w, "failed to start transaction", http.StatusInternalServerError)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+
+	_, currentETag, err := loadEconomyConfig(ctx, txQueries)
+	if err != nil {
+		http.Error(w, "failed to load economy config", http.StatusInternalServerError)
+		return
+	}
+	if !ifMatchAllows(r, currentETag) {
+		http.Error(w, "The economy config was changed after you loaded it, so nothing was saved. Reload it and make your changes again.", http.StatusConflict)
+		return
+	}
+
+	if _, err := txQueries.UpdateEconomyConfig(ctx, db.UpdateEconomyConfigParams{
 		StartingSlots:     req.StartingSlots,
 		SlotsPerBand:      req.SlotsPerBand,
 		BandBaseCost:      req.BandBaseCost,
 		BandGrowthPercent: req.BandGrowthPercent,
 		MaxSlots:          req.MaxSlots,
-	})
-	if err != nil {
+	}); err != nil {
 		http.Error(w, "failed to update economy config", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, toEconomyConfigResponse(cfg))
+	resp, newETag, err := loadEconomyConfig(ctx, txQueries)
+	if err != nil {
+		http.Error(w, "failed to load new economy config", http.StatusInternalServerError)
+		return
+	}
+
+	if err := tx.Commit(); err != nil {
+		http.Error(w, "failed to commit economy config", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("ETag", newETag)
+	writeJSON(w, resp)
 }
 
 // NewAdminRouter builds the admin-only HTTP surface, meant to be served on
@@ -93,7 +146,7 @@ func NewAdminRouter(deps Dependencies) http.Handler {
 	// itemsimport.go's Import does.
 	r.Use(limitRequestBody(maxRequestBodyBytes))
 	r.Use(sameOriginWrites(deps.AdminAuth))
-	adminHandler := &AdminHandler{Queries: deps.Queries}
+	adminHandler := &AdminHandler{Queries: deps.Queries, DB: deps.DB}
 	adminCatalogHandler := &AdminCatalogHandler{Queries: deps.Queries, DB: deps.DB}
 	adminShopHandler := &AdminShopHandler{Queries: deps.Queries, DB: deps.DB}
 	adminLockedItemsHandler := &AdminLockedItemsHandler{Queries: deps.Queries}

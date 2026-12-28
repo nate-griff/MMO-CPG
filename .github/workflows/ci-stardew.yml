@@ -1,0 +1,39 @@
+name: Stardew CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "adapters/stardew/**"
+      - ".github/workflows/ci-stardew.yml"
+  push:
+    branches: [main]
+    paths:
+      - "adapters/stardew/**"
+      - ".github/workflows/ci-stardew.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  stardew:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test adapters/stardew
+      # Stripped reference assemblies, enough to compile against and nothing
+      # that runs. Nothing from this folder is cached or uploaded.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          repository: StardewModders/mod-reference-assemblies
+          ref: 0141355fecb8536715ecff22f99374b5e632cbed
+          path: .game-refs
+          persist-credentials: false
+      - run: >
+          dotnet build adapters/stardew/Mod
+          -p:GamePath="$GITHUB_WORKSPACE/.game-refs"
+          -p:EnableModDeploy=false
+          -p:EnableModZip=false

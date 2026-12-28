@@ -3,7 +3,7 @@ import {
   AdminAccessDeniedError,
   AdminUnauthenticatedError,
   getEconomyConfig,
-  type EconomyConfig,
+  type VersionedEconomyConfig,
 } from "../adminApi";
 import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
@@ -28,14 +28,14 @@ type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 export default function AdminView() {
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
-  const [economyConfig, setEconomyConfig] = useState<EconomyConfig | null>(null);
+  const [economyConfig, setEconomyConfig] = useState<VersionedEconomyConfig | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     getEconomyConfig()
-      .then((cfg) => {
+      .then((loaded) => {
         if (cancelled) return;
-        setEconomyConfig(cfg);
+        setEconomyConfig(loaded);
         setStatus("ready");
       })
       .catch((err) => {
@@ -67,7 +67,9 @@ export default function AdminView() {
   return (
     <div>
       <h2>Admin</h2>
-      {economyConfig && <EconomyConfigPanel initialConfig={economyConfig} />}
+      {economyConfig && (
+        <EconomyConfigPanel initialConfig={economyConfig.config} initialEtag={economyConfig.etag} />
+      )}
       <ShopListingsPanel gameId={GAME_ID} />
       <ItemCatalogPanel gameId={GAME_ID} />
       <LockedItemsPanel />
