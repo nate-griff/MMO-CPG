@@ -1,0 +1,173 @@
+using Xunit;
+
+namespace MmoCpg.Stardew.Core.Tests;
+
+public class AdapterSellTests
+{
+    private const string Parsnip = "(O)24";
+
+    private readonly StatefulVault vault = new();
+    private readonly FakeGame game;
+
+    public AdapterSellTests() => this.game = new FakeGame(this.vault);
+
+    private async Task Box()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Adapter!.SellHeld();
+    }
+
+    [Fact]
+    public async Task SellingPaysAfterSleep()
+    {
+        await this.Box();
+        Assert.Empty(this.game.Inventory);
+        await this.game.Tick();
+        Assert.Equal(0, this.vault.Coins);
+
+        await this.game.Sleep();
+
+        Assert.Equal(10, this.vault.Coins);
+        Assert.Empty(this.game.Adapter!.SellBox);
+        Assert.Empty(this.game.Data!.SellBox);
+    }
+
+    [Fact]
+    public async Task ANewFarmsFirstSaveHasNothingToLose()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+
+        Assert.Null(this.game.OnDisk("Farm_1").Data);
+        Assert.Null(this.game.Data);
+    }
+
+    [Fact]
+    public async Task QuittingWithoutSleepingGivesTheStackBack()
+    {
+        await this.Box();
+
+        this.game.QuitToTitle();
+        await this.game.Load("Farm_1");
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Empty(this.game.Adapter!.SellBox);
+        Assert.Equal(0, this.vault.Coins);
+    }
+
+    [Theory]
+    [InlineData(false, 5, 0)]
+    [InlineData(true, 0, 10)]
+    public async Task ACrashDuringTheSaveNeverCopies(bool written, int parsnips, long coins)
+    {
+        await this.Box();
+
+        this.game.CrashWhileSaving(written);
+        await this.game.Load("Farm_1");
+
+        Assert.Equal(parsnips, this.game.CountOf(Parsnip));
+        Assert.Equal(coins, this.vault.Coins);
+    }
+
+    [Fact]
+    public async Task ASaveDuringTheDayKeepsTheBoxAndTheInventoryInStep()
+    {
+        await this.Box();
+        this.game.SaveMidDay();
+
+        this.game.QuitToTitle();
+        await this.game.Load("Farm_1");
+
+        Assert.Equal(0, this.game.CountOf(Parsnip));
+        Assert.Equal(10, this.vault.Coins);
+    }
+
+    [Fact]
+    public async Task ASaleWithALostAnswerIsPaidOnceAfterQuitting()
+    {
+        await this.Box();
+        this.vault.Faults = name => name == "SellDirect" ? Fault.LoseAnswer : Fault.None;
+        await this.game.Sleep();
+        this.vault.Faults = _ => Fault.None;
+
+        this.game.QuitToTitle();
+        await this.game.Load("Farm_1");
+
+        Assert.Equal(10, this.vault.Coins);
+        Assert.Equal(0, this.game.CountOf(Parsnip));
+    }
+
+    [Fact]
+    public async Task ARefusedSaleComesBackToTheInventory()
+    {
+        await this.Box();
+        this.vault.Shop.Clear();
+
+        await this.game.Sleep();
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Empty(this.game.Data!.SellBox);
+    }
+
+    [Fact]
+    public async Task AStackCanBeTakenBackBeforeSleep()
+    {
+        await this.Box();
+
+        this.game.Adapter!.TakeBack(this.game.Adapter.SellBox.Single().Key);
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Empty(this.game.Data!.SellBox);
+    }
+
+    [Fact]
+    public async Task NothingIsBoxedWhenTheStackCannotBeRemoved()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.RemovalFails = true;
+
+        this.game.Adapter!.SellHeld();
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Empty(this.game.Adapter.SellBox);
+    }
+
+    [Fact]
+    public async Task MultiplayerIsRefusedAndTheSaveLeftAlone()
+    {
+        this.game.IsMultiplayer = true;
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+
+        this.game.Adapter!.SellHeld();
+        await this.game.Sleep();
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Null(this.game.Data);
+        Assert.Contains(this.game.Messages, m => m.Contains("singleplayer"));
+    }
+
+    [Fact]
+    public async Task AListedMidDaySaveModTurnsTheModOff()
+    {
+        this.game.RefuseBesideMods.Add("example.SaveAnywhere");
+        this.game.Mods.Add("Example.saveanywhere");
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+
+        this.game.Adapter!.SellHeld();
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.NotNull(this.game.Adapter.Unavailable);
+    }
+
+    [Fact]
+    public async Task LinkingShowsTheCodeAndKeepsTheTokenOutOfTheSave()
+    {
+        await this.game.CreateFarm("Farm_1");
+
+        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+        this.game.Adapter.Tick();
+
+        Assert.Contains(this.game.Messages, m => m.Contains("CODE"));
+        Assert.Equal("token", this.game.Settings.Token);
+        Assert.Null(this.game.Data);
+    }
+}

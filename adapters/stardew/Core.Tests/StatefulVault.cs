@@ -48,7 +48,7 @@ internal sealed partial class StatefulVault : IVaultClient
     public bool SupportsRequestKeys { get; private set; }
 
     public Task<VaultResult<LinkCode>> LinkStart(CancellationToken cancel = default) =>
-        this.Run("LinkStart", () => Ok(new LinkCode("CODE", "2026-12-28T00:00:00Z")));
+        this.Run("LinkStart", () => Ok(new LinkCode("CODE", DateTimeOffset.UtcNow.AddMinutes(10).ToString("O"))));
 
     public Task<VaultResult<LinkGrant>> LinkPoll(string code, CancellationToken cancel = default) =>
         this.Run("LinkPoll", () => Ok(new LinkGrant("token", "player-1", "https://vault.example")));
