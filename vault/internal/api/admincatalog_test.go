@@ -311,3 +311,37 @@ func TestAdminReplaceIfMatchForms(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminReplaceRejectsUnusableRows(t *testing.T) {
+	catalogPath, shopPath := adminReplaceEndpoints[0].path, adminReplaceEndpoints[1].path
+	mapping := func(nativeID, subcategory string) map[string]any {
+		return map[string]any{"nativeItemId": nativeID, "category": "Material", "subcategory": subcategory, "baseTier": 1}
+	}
+	listing := adminReplaceEndpoints[1].row
+	cases := []struct {
+		name, path string
+		body       any
+	}{
+		{"catalog null body", catalogPath, nil},
+		{"catalog blank native id", catalogPath, []map[string]any{mapping(" ", "Custom")}},
+		{"catalog blank subcategory", catalogPath, []map[string]any{mapping("minecraft:a", "")}},
+		{"catalog repeated native id", catalogPath, []map[string]any{mapping("minecraft:a", "One"), mapping("minecraft:a", "Two")}},
+		{"catalog repeated names", catalogPath, []map[string]any{mapping("minecraft:a", "One"), mapping("minecraft:b", "One")}},
+		{"shop null body", shopPath, nil},
+		{"shop blank subcategory", shopPath, []map[string]any{listing("")}},
+		{"shop repeated subcategory", shopPath, []map[string]any{listing("One"), listing("One")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			send := newAdminRequester(t)
+			before := send(http.MethodGet, tc.path, "", nil).Header().Get("ETag")
+			rec := send(http.MethodPut, tc.path, "", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+			if after := send(http.MethodGet, tc.path, "", nil).Header().Get("ETag"); after != before {
+				t.Fatal("expected a rejected replace to change nothing")
+			}
+		})
+	}
+}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -67,6 +69,12 @@ func (h *AdminShopHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	// JSON null decodes without error into a nil slice, which would clear every
+	// row. An explicit empty list is still accepted.
+	if req == nil {
+		http.Error(w, "request body must be a list", http.StatusBadRequest)
+		return
+	}
 
 	// Validate all listings before any write. The non-negativity checks mirror
 	// the migration's CHECK (sell_price >= 0) / CHECK (buy_price >= 0) so a bad
@@ -75,7 +83,20 @@ func (h *AdminShopHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	// -1000000, buy_price -999999) would otherwise pass the relative
 	// buyPrice > sellPrice check while making Sell debit the wallet and Buy
 	// credit it.
+	//
+	// The duplicate check mirrors shop_listings' UNIQUE(game_id, subcategory),
+	// which would otherwise fail the insert with an unexplained 500.
+	seenSubcategories := make(map[string]struct{}, len(req))
 	for _, listing := range req {
+		if strings.TrimSpace(listing.Category) == "" || strings.TrimSpace(listing.Subcategory) == "" {
+			http.Error(w, "category and subcategory are required for every listing", http.StatusBadRequest)
+			return
+		}
+		if _, dup := seenSubcategories[listing.Subcategory]; dup {
+			http.Error(w, fmt.Sprintf("subcategory %q appears more than once", listing.Subcategory), http.StatusBadRequest)
+			return
+		}
+		seenSubcategories[listing.Subcategory] = struct{}{}
 		if listing.SellPrice < 0 || listing.BuyPrice < 0 {
 			http.Error(w, "sellPrice and buyPrice must be non-negative for every listing", http.StatusBadRequest)
 			return

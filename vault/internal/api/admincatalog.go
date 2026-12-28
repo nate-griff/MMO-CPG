@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -128,6 +129,12 @@ func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	// JSON null decodes without error into a nil slice, which would clear every
+	// row. An explicit empty list is still accepted.
+	if req == nil {
+		http.Error(w, "request body must be a list", http.StatusBadRequest)
+		return
+	}
 
 	// Validate all mappings before any write, mirroring adminshop.go's
 	// Replace: a validation failure must not corrupt the database partway
@@ -141,7 +148,28 @@ func (h *AdminCatalogHandler) Replace(w http.ResponseWriter, r *http.Request) {
 	// to begin with. This is admin-only input (an operator-authored catalog
 	// upload), not hostile-player-reachable, but still worth rejecting at the
 	// API boundary rather than trusting it silently.
+	//
+	// The duplicate checks mirror game_item_mappings' two unique indexes, which
+	// would otherwise fail the insert with an unexplained 500.
+	type reverseKey struct{ category, subcategory, material string }
+	seenNativeIDs := make(map[string]struct{}, len(req))
+	seenReverseKeys := make(map[reverseKey]struct{}, len(req))
 	for _, m := range req {
+		if strings.TrimSpace(m.NativeItemID) == "" || strings.TrimSpace(m.Category) == "" || strings.TrimSpace(m.Subcategory) == "" {
+			http.Error(w, "nativeItemId, category and subcategory are required for every mapping", http.StatusBadRequest)
+			return
+		}
+		if _, dup := seenNativeIDs[m.NativeItemID]; dup {
+			http.Error(w, fmt.Sprintf("nativeItemId %q appears more than once", m.NativeItemID), http.StatusBadRequest)
+			return
+		}
+		seenNativeIDs[m.NativeItemID] = struct{}{}
+		key := reverseKey{m.Category, m.Subcategory, m.Material}
+		if _, dup := seenReverseKeys[key]; dup {
+			http.Error(w, fmt.Sprintf("%q has the same category, subcategory and material as another mapping", m.NativeItemID), http.StatusBadRequest)
+			return
+		}
+		seenReverseKeys[key] = struct{}{}
 		if m.BaseTier < 1 || m.BaseTier > 10 {
 			http.Error(w, "baseTier must be between 1 and 10 for every mapping", http.StatusBadRequest)
 			return
