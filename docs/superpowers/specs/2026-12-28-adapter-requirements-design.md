@@ -10,7 +10,7 @@ This is the blueprint for a new game adapter: what it must do, what the vault ne
 
 - **Must** is required. **Should** can be skipped with a written reason.
 - **Tier** is the [citizenship tier](https://github.com/nate-griff/MMO-CPG/wiki/Games#citizenship-tiers) a rule applies to: **All** (third class and up) or **2+** (second and first).
-- **†** means the vault cannot do this yet. See [Vault work these rules assume](#vault-work-these-rules-assume).
+- **†** means the vault cannot do this yet. Until it can, the † part of a rule is not counted against an adapter; the rest of the rule is. See [Vault work these rules assume](#vault-work-these-rules-assume).
 
 To start an adapter: read [the vault contract](#1-the-vault-contract), then every section for your tier, then [adding the game to the vault](#adding-the-game-to-the-vault).
 
@@ -36,11 +36,15 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 
 An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurability?, enchantments?: [{id, level}]}`. Enchantment levels also raise the computed tier.
 
+A session read returns `{id, gameId, status, items: [{item, nativeItemId, durabilityFraction?}]}`. `item` is the vault record, including `id`, `quantity` and `tags`. Each enchantment is a tag, `enchant:<id>:<level>`, and `durabilityFraction` is the wear left, from 0 to 1.
+
+Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfirmed?}]}`. `quantity` is what stays in the vault, `durability` is a fraction from 0 to 1, and only reconcile reads `unconfirmed`.
+
 ### Rules
 
 | ID | Requirement | Tier | Check |
 |---|---|---|---|
-| CON-1 | **Import in this order:** preview, remove from the game, confirm it left, save, then import. A refused or unconfirmed item stays in the game. | 2+ | Vault offline, vault full and unknown item each leave the inventory unchanged or refuse before removal |
+| CON-1 | **Import in this order:** preview, remove from the game, confirm it left, save, then import. An item refused at preview, or not confirmed as removed, stays in the game. Preview reserves nothing, so import can still refuse, or fail, after removal. That item is lost, and the adapter must tell the player which one and why. | 2+ | Vault offline, vault full and unknown item refuse before removal. Fill the vault between preview and import; the player is told |
 | CON-2 | **Claim before giving.** Give nothing unless the answer says `claimed: true`. An older vault can answer 200 with a web page. | 2+ | Point the adapter at a stub returning 200 HTML; nothing is given |
 | CON-3 | **Report every item you sent into the game**, with the `quantity` that stays in the vault (`0` when all of it was given). An item left out of reconcile, or listed without a `quantity`, returns to `Stored` in full. Either mistake duplicates it. | 2+ | Claim, then read the vault: given items are gone |
 | CON-4 | **Sent but not seen arriving** is reported as `unconfirmed: true`. The vault locks it. | 2+ | Drop the give; the item shows `Locked` |
@@ -51,6 +55,7 @@ An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurab
 | CON-9 | **Items move, never copy**, as in the custody rules. Stacks are one-way. | 2+ | Custody rules 1 and 2 |
 | CON-10 | **Do not take what cannot be kept.** A stack carrying data the vault does not store stays in the game. † to store it | 2+ | A renamed item is refused and unchanged |
 | CON-11 | **Never create or choose an item yourself.** Give exactly the native id the vault returns. | All | Code review |
+| CON-12 | **Give the item back as it was.** Set wear from `durabilityFraction` and apply every `enchant:` tag your game has. Never repair an item or drop its enchantments. Keeping details that another game cannot use needs the saved copy. † | 2+ | Check out a worn, enchanted tool; it arrives with the same wear and enchantments |
 
 ## 2. Networking and hosting
 
@@ -70,7 +75,7 @@ An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurab
 | SAFE-2 | Write the claim to disk before the first give, with its claim id, and write it atomically. After a restart, never give that session again. | 2+ | #60, #88 | Kill mid-claim, restart, try to claim |
 | SAFE-3 | Keep a failed reconcile and offer a retry until the vault gives a final answer. | 2+ | #60, #106, #116 | Vault offline at close, then back |
 | SAFE-4 | Save the game after removing or giving items, before telling the vault, where the adapter controls saving. | All | #20 | Kill without saving; nothing is in both places |
-| SAFE-5 | Do not rely on the local record alone, since a player can edit it. The vault's claim lock is the backstop: a restarted client has a new claim id and is refused. | 2+ | #89 | Delete the local record and claim again |
+| SAFE-5 | Do not rely on the local record alone, since a player can edit it. The vault's claim lock is the backstop: a restarted client has a new claim id and is refused. A saved claim id is for reconciling only, never for claiming again, because the vault accepts a repeat claim with the same id. | 2+ | #89 | Delete the local record and claim again |
 
 ## 4. Threading and feedback
 
@@ -91,6 +96,7 @@ An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurab
 | AUTH-4 | Bind the token to the vault address it came from, and drop it when the address changes, however it changes. | All | #47 | Edit the config file and restart |
 | AUTH-5 | Should warn before sending a token over `http://` to a machine other than this one. | All | NET-2 | Set a remote `http://` address |
 | AUTH-6 | A token works for one game and only the calls above, can expire, and can be revoked by the player. † | All | #32 | A revoked token gets 401 |
+| AUTH-7 | A link code is random (at least 64 bits), works once, expires within 10 minutes, and starting a link is rate limited. The vault does this today; anything else that issues codes, such as a server for unmodded clients, must too. Stop polling once the code is used or expired. | All | #32 | A used code and an expired code are both refused |
 
 ## 6. Platform robustness
 
@@ -129,7 +135,7 @@ A new game needs more than a mod. Today:
 | Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
 | A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
 | Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
-| An operator setting that limits client-only import and sell to solo or friends' vaults | [Decisions](#decisions) | Phase 1.5 |
+| An operator setting that limits client-only import and `sell-direct` to solo or friends' vaults | [Decisions](#decisions) | Phase 1.5 |
 | Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
 | Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
 | One price check across all games | custody rule 7 | Phase 2 |
@@ -142,9 +148,9 @@ Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player
 
 **What it needs:** a server entrypoint in `adapters/minecraft-server/mod`; a client-to-server protocol for claim, import, buy and sell (#90, not designed yet); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
 
-**What it takes from 1.1:** sections 1, 3 and 4 apply unchanged, with "the game" read as the server. Its protocol builds on three [decisions](#decisions): the server has its own credential (today a token belongs to one player), the request key comes first, and client-only adapters import and sell only on solo or friends' vaults.
+**What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and client-only imports limited to solo or friends' vaults.
 
-**Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed, and server mod code follows the request key. The order in `AGENTS.md` is older and still puts 1.5 after Phase 2.
+**Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed, and server mod code follows the request key.
 
 ## Decisions
 
@@ -153,8 +159,10 @@ Made by the maintainer on 2026-12-28. None is built yet.
 | Question | Decision |
 |---|---|
 | How does a game server prove who it is? | It has its own credential, and each player approves the link once |
-| On a shared vault, may a client-only adapter still import and sell? | No. Client-only import and sell is allowed only on a solo or friends' vault, by operator setting |
+| On a shared vault, may a client-only adapter still import? | No. Client-only imports are allowed only on a solo or friends' vault |
 | Is the request key required before 1.5 ships? | Yes, it is built first |
+
+This draft goes further than those, and the maintainer has not approved it: the same limit applies to `sell-direct`, which trusts the client just as import does, and an operator setting controls both.
 
 ## Open decisions
 
