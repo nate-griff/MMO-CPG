@@ -773,3 +773,114 @@ func TestImportPreviewLeavesAnExistingStackUntouched(t *testing.T) {
 		t.Errorf("preview must not stack onto the existing row, got %+v", items)
 	}
 }
+
+func TestImportClampsOutOfRangeDurability(t *testing.T) {
+	router, sessions, queries, _ := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+
+	for _, tc := range []struct {
+		name    string
+		current int64
+		want    float64
+	}{
+		{"above the maximum", 5000, 1},
+		{"negative", -5, 0},
+		{"in range", 500, 0.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{
+				"gameId": "minecraft",
+				"items": []map[string]any{{
+					"nativeItemId": "minecraft:diamond_sword", "quantity": 1,
+					"currentDurability": tc.current, "maxDurability": 1000,
+				}},
+			})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var got struct {
+				Imported []struct {
+					Stats struct {
+						Durability *float64 `json:"durability"`
+					} `json:"stats"`
+				} `json:"imported"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+			}
+			if len(got.Imported) != 1 || got.Imported[0].Stats.Durability == nil {
+				t.Fatalf("expected 1 imported item with a durability, got %s", rec.Body.String())
+			}
+			if d := *got.Imported[0].Stats.Durability; d != tc.want {
+				t.Errorf("durability = %v, want %v", d, tc.want)
+			}
+		})
+	}
+}
+
+// A failed catalog lookup is a server error, not a verdict on the item.
+func TestImportReturns500ForGenuineDriverFailureOnCatalogLookup(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+	if _, err := sqlDB.Exec(`DROP TABLE game_item_mappings`); err != nil {
+		t.Fatalf("dropping game_item_mappings to simulate a driver failure: %v", err)
+	}
+
+	for _, path := range []string{"/api/players/me/items/import", "/api/players/me/items/import/preview"} {
+		rec := postSessionJSON(t, router, cookie, path, map[string]any{
+			"gameId": "minecraft",
+			"items":  []map[string]any{{"nativeItemId": "minecraft:coal", "quantity": 1}},
+		})
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s: expected 500, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// Merging into a stack takes no slot, so it must work in a full vault, and the
+// preview must agree with the import.
+func TestImportStacksIntoAFullVault(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 1})
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-1", player.ID, 10); err != nil {
+		t.Fatalf("seeding stored coal: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	items := []map[string]any{
+		{"nativeItemId": "minecraft:coal", "quantity": 5},
+		{"nativeItemId": "minecraft:cobblestone", "quantity": 5},
+	}
+	want := []importVerdict{
+		{Index: 0, NativeItemID: "minecraft:coal", Accepted: true},
+		{Index: 1, NativeItemID: "minecraft:cobblestone", Reason: "vault full"},
+	}
+	if got := postPreview(t, router, cookie, items); !slices.Equal(got.Results, want) {
+		t.Errorf("verdicts:\n got %+v\nwant %+v", got.Results, want)
+	}
+
+	rec := postSessionJSON(t, router, cookie, "/api/players/me/items/import", map[string]any{"gameId": "minecraft", "items": items})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Rejected []importRejection `json:"rejected"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding response %q: %v", rec.Body.String(), err)
+	}
+	if len(got.Rejected) != 1 || got.Rejected[0].NativeItemID != "minecraft:cobblestone" || got.Rejected[0].Reason != "vault full" {
+		t.Errorf("expected only the cobblestone refused as vault full, got %+v", got.Rejected)
+	}
+	if quantity := getItem(t, queries, "item-1").Quantity; quantity != 15 {
+		t.Errorf("stack quantity = %d, want 15", quantity)
+	}
+	if n := countOwnedItems(t, sqlDB, player.ID); n != 1 {
+		t.Errorf("expected no new row, found %d rows", n)
+	}
+}
