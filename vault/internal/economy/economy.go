@@ -23,7 +23,9 @@ func mulOverflows64(a, b int64) bool {
 func BandCost(cfg db.EconomyConfig, band int64) int64 {
 	growth := 1 + float64(cfg.BandGrowthPercent)/100
 	cost := float64(cfg.BandBaseCost) * math.Pow(growth, float64(band-1))
-	if cost > float64(math.MaxInt64) {
+	// >=, not >: float64(math.MaxInt64) rounds up to exactly 2^63, which is
+	// itself one past the largest int64.
+	if cost >= float64(math.MaxInt64) {
 		return math.MaxInt64
 	}
 	return int64(math.Round(cost))

@@ -49,8 +49,8 @@ func (h *AdminLockedItemsHandler) List(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-// Resolve settles one Locked item: "return" puts it back in its owner's vault,
-// "discard" marks it Consumed.
+// Resolve settles one Locked item: "return" puts it back in its owner's vault
+// (or marks it Consumed if none of it is left), "discard" marks it Consumed.
 func (h *AdminLockedItemsHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	itemID := chi.URLParam(r, "id")
@@ -70,6 +70,22 @@ func (h *AdminLockedItemsHandler) Resolve(w http.ResponseWriter, r *http.Request
 	default:
 		http.Error(w, `action must be "return" or "discard"`, http.StatusBadRequest)
 		return
+	}
+
+	if vaultState == "Stored" {
+		// Nothing is left of an item whose last report was quantity 0, so
+		// returning it would only fill a vault slot with an empty row. The
+		// quantity of a Locked item cannot change (live reports only reach
+		// CheckedOut rows), so reading it before the write is safe. A missing
+		// item is left for the write below to report.
+		item, err := h.Queries.GetCanonicalItemByID(ctx, itemID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			http.Error(w, "failed to load item", http.StatusInternalServerError)
+			return
+		}
+		if err == nil && item.Quantity <= 0 {
+			vaultState = "Consumed"
+		}
 	}
 
 	_, err := h.Queries.ResolveLockedItem(ctx, db.ResolveLockedItemParams{ID: itemID, VaultState: vaultState})

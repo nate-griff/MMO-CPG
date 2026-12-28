@@ -28,8 +28,8 @@ var discordEndpoint = oauth2.Endpoint{
 	TokenURL: "https://discord.com/api/oauth2/token",
 }
 
-// discordHTTPClient is used for outbound calls to Discord's user-info
-// endpoint. A hung Discord call on http.DefaultClient's unbounded timeout
+// discordHTTPClient is used for outbound calls to Discord's token and
+// user-info endpoints. A hung Discord call on http.DefaultClient's unbounded timeout
 // would otherwise park a goroutine indefinitely on a single-connection-pool
 // service, so this gives it an explicit ceiling.
 var discordHTTPClient = &http.Client{Timeout: 10 * time.Second}
@@ -98,7 +98,9 @@ func (h *Handlers) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	code := r.URL.Query().Get("code")
-	token, err := h.OAuthConfig.Exchange(ctx, code)
+	// Without this value oauth2 uses http.DefaultClient, which never times out.
+	exchangeCtx := context.WithValue(ctx, oauth2.HTTPClient, discordHTTPClient)
+	token, err := h.OAuthConfig.Exchange(exchangeCtx, code)
 	if err != nil {
 		http.Error(w, "oauth exchange failed", http.StatusBadGateway)
 		return
@@ -222,6 +224,11 @@ func (h *Handlers) fetchDiscordUser(ctx context.Context, token *oauth2.Token) (*
 
 	var du discordUser
 	if err := json.NewDecoder(resp.Body).Decode(&du); err != nil {
+		return nil, errors.New("invalid discord response")
+	}
+	// The ID is the player's identity here, so a reply without one must fail
+	// the login rather than be stored as an empty identity.
+	if du.ID == "" {
 		return nil, errors.New("invalid discord response")
 	}
 	return &du, nil

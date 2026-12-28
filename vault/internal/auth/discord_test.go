@@ -3,12 +3,14 @@ package auth
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/alexedwards/scs/v2"
 	"golang.org/x/oauth2"
@@ -599,5 +601,99 @@ func TestLogout(t *testing.T) {
 
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("expected 204 (no player ID in session), got %d", resp.StatusCode)
+	}
+}
+
+// loginAgainst drives a login whose Discord side is served by discord, and
+// returns the callback's status code.
+func loginAgainst(t *testing.T, discord http.Handler) (status int, queries *db.Queries) {
+	t.Helper()
+	discordSrv := httptest.NewServer(discord)
+	t.Cleanup(discordSrv.Close)
+
+	queries, sqlDB := newTestQueries(t)
+	sessions := scs.New()
+	h := NewHandlers(&oauth2.Config{
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		RedirectURL:  "http://localhost:8080/auth/discord/callback",
+		Endpoint: oauth2.Endpoint{
+			AuthURL:  discordSrv.URL + "/oauth2/authorize",
+			TokenURL: discordSrv.URL + "/oauth2/token",
+		},
+	}, sessions, queries, sqlDB)
+	h.UserInfoURL = discordSrv.URL + "/users/@me"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/auth/discord/login", h.Login)
+	mux.HandleFunc("/auth/discord/callback", h.Callback)
+	srv := httptest.NewServer(sessions.LoadAndSave(mux))
+	t.Cleanup(srv.Close)
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Get(srv.URL + "/auth/discord/login")
+	if err != nil {
+		t.Fatalf("GET login: %v", err)
+	}
+	resp.Body.Close()
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		t.Fatalf("parsing login redirect: %v", err)
+	}
+	resp, err = client.Get(srv.URL + "/auth/discord/callback?code=fake-code&state=" + loc.Query().Get("state"))
+	if err != nil {
+		t.Fatalf("GET callback: %v", err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode, queries
+}
+
+func TestCallbackRejectsADiscordReplyWithoutAnID(t *testing.T) {
+	discord := http.NewServeMux()
+	discord.HandleFunc("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"fake-access-token","token_type":"Bearer"}`))
+	})
+	discord.HandleFunc("/users/@me", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{}`))
+	})
+
+	status, queries := loginAgainst(t, discord)
+	if status != http.StatusBadGateway {
+		t.Errorf("expected 502, got %d", status)
+	}
+	if _, err := queries.GetPlayerByDiscordID(t.Context(), ""); !errors.Is(err, sql.ErrNoRows) {
+		t.Errorf("expected no player with an empty Discord ID, got err=%v", err)
+	}
+}
+
+func TestCallbackGivesUpOnAHungTokenExchange(t *testing.T) {
+	original := discordHTTPClient
+	discordHTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
+	t.Cleanup(func() { discordHTTPClient = original })
+
+	// Released before the test ends, because closing the test server waits
+	// for its handlers to return.
+	release := make(chan struct{})
+	discord := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	start := time.Now()
+	status, _ := loginAgainst(t, discord)
+	elapsed := time.Since(start)
+	close(release)
+	if status != http.StatusBadGateway {
+		t.Errorf("expected 502, got %d", status)
+	}
+	if elapsed > 4*time.Second {
+		t.Errorf("callback took %v, expected it to give up quickly", elapsed)
 	}
 }

@@ -394,3 +394,14 @@ func TestStaticFallbackServesIndexHTML(t *testing.T) {
 		t.Fatalf("expected index.html content, got %q", rec.Body.String())
 	}
 }
+
+func TestStaticFallbackHandlesAnEmptyPath(t *testing.T) {
+	router, _, _, _ := newTestRouter(t)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.URL.Path = ""
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "MMO CPG") {
+		t.Fatalf("expected index.html, got %d: %q", rec.Code, rec.Body.String())
+	}
+}
