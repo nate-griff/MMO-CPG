@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -33,26 +34,65 @@ type eligibilityResult struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// evaluateEligibility applies Architecture's ImportRule default: a category
-// with no seeded rule row is denied, not allowed (see the spec's "ImportRule
-// default clarified" note). rules must be one game's rules — the caller scopes
-// them with ListImportRulesByGameID, and import_rules is UNIQUE(game_id,
-// category), so at most one row here can match a given item.
-func evaluateEligibility(item models.CanonicalItem, rules []db.ImportRule) eligibilityResult {
+// evaluateEligibility decides whether item may be checked out into gameID.
+//
+// An item only goes back into the game it came from: coins are the only value
+// that crosses between games.
+//
+// Otherwise it applies Architecture's ImportRule default: a category with no
+// seeded rule row is denied, not allowed (see the spec's "ImportRule default
+// clarified" note). rules must be gameID's rules — the caller scopes them with
+// ListImportRulesByGameID, and import_rules is UNIQUE(game_id, category), so at
+// most one row here can match a given item.
+func evaluateEligibility(item models.CanonicalItem, gameID string, rules []db.ImportRule) eligibilityResult {
+	refused := func(reason string) eligibilityResult {
+		return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: reason}
+	}
+	if item.OriginGame != gameID {
+		return refused("from another game")
+	}
 	for _, rule := range rules {
 		if rule.Category != item.Category {
 			continue
 		}
 		if rule.Allowed == 0 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+			return refused("category not accepted")
+		}
+		if !subcategoryAccepted(rule, item.Subcategory) {
+			return refused("subcategory not accepted")
 		}
 		if rule.MaxTier.Valid && item.Tier > rule.MaxTier.Int64 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "tier too high"}
+			return refused("tier too high")
 		}
 		return eligibilityResult{ItemID: item.ID, Eligible: true}
 	}
 	// Fell through every rule without a category match: denied by default.
-	return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+	return refused("category not accepted")
+}
+
+// subcategoryAccepted applies a rule's subcategory allow and deny lists. A
+// list that is not set restricts nothing. A list that is set but cannot be
+// read denies, so that a bad row never widens what a game accepts.
+func subcategoryAccepted(rule db.ImportRule, subcategory string) bool {
+	listed := func(list sql.NullString) (found, ok bool) {
+		var names []string
+		if err := json.Unmarshal([]byte(list.String), &names); err != nil {
+			log.Printf("import rule %s: unreadable subcategory list: %v", rule.ID, err)
+			return false, false
+		}
+		return slices.Contains(names, subcategory), true
+	}
+	if rule.SubcategoryAllowlistJson.Valid {
+		if found, ok := listed(rule.SubcategoryAllowlistJson); !ok || !found {
+			return false
+		}
+	}
+	if rule.SubcategoryDenylistJson.Valid {
+		if found, ok := listed(rule.SubcategoryDenylistJson); !ok || found {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +118,7 @@ func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]eligibilityResult, 0, len(items))
 	for _, item := range items {
-		results = append(results, evaluateEligibility(item, rules))
+		results = append(results, evaluateEligibility(item, gameID, rules))
 	}
 	writeJSON(w, results)
 }
@@ -176,7 +216,7 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to convert item", http.StatusInternalServerError)
 			return
 		}
-		if !evaluateEligibility(item, rules).Eligible {
+		if !evaluateEligibility(item, req.GameID, rules).Eligible {
 			http.Error(w, "one or more items are not eligible", http.StatusBadRequest)
 			return
 		}
