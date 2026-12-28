@@ -141,7 +141,7 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | PLAT-3, 6 | Read the inventory back after each move; never take equipped items |
 | PLAT-5 | If the vault lacks request keys, say so and change nothing |
 
-Client trust: a player can edit a save or restore an old one and sell the same crops again. That cannot be prevented from the client, so [Decisions](https://github.com/nate-griff/MMO-CPG/wiki/Decisions) #24 applies: solo or friends' vaults only.
+Client trust: a player can edit a save or restore an old one and sell the same crops again. That cannot be prevented from the client. A vault trusts imports and sales from any client linked to it, so give accounts only to people you would trust with that; nothing from another vault is trusted until federation ([Phase 1.5 design](2026-12-28-phase1.5-server-design.md#trust)). This replaces [Decisions](https://github.com/nate-griff/MMO-CPG/wiki/Decisions) #24, the limit to solo or friends' vaults.
 
 ## Vault and dashboard work
 
