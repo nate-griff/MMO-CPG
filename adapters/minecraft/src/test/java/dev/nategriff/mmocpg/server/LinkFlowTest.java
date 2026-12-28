@@ -34,7 +34,7 @@ class LinkFlowTest {
     @Test
     void theCodeIsForThisAccountAndNamesNoPlayer() throws Exception {
         vault.on(START, 200, "{\"code\":\"abc\",\"expiresAt\":\"2099-01-02T03:04:05.678901Z\"}");
-        assertEquals(new Payloads.LinkCode("abc", "https://vault.example", 4070991845678L), flow.start(subject, "alex"));
+        assertEquals(new Payloads.LinkCode("abc", "https://vault.example", 4071006245678L), flow.start(subject, "alex"));
         FakeVault.Call call = vault.to(START).get(0);
         assertTrue(call.body().contains("\"subjectId\":\"" + subject + "\""));
         assertTrue(call.body().contains("\"subjectName\":\"alex\""));
