@@ -82,6 +82,9 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
   function removeRow(index: number) {
     if (!window.confirm("Remove this item mapping? This won't take effect until you save.")) return;
     setRows((prev) => prev.filter((_, i) => i !== index));
+    // Errors are keyed by position, so they'd now point at the wrong rows. The
+    // next save checks every row again.
+    setRowErrors({});
   }
 
   function addRow() {

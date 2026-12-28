@@ -269,4 +269,26 @@ describe("ShopListingsPanel", () => {
     expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
     expect(fetchMock.mock.calls[3][1].headers["If-Match"]).toBe('"v2"');
   });
+
+  it("doesn't leave a removed row's error on the row that takes its place", async () => {
+    const user = userEvent.setup();
+    globalThis.fetch = vi.fn().mockImplementationOnce(() =>
+      jsonResponse([
+        { category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 },
+        { category: "Material", subcategory: "Iron", sellPrice: 3, buyPrice: 7 },
+      ]),
+    );
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+
+    await user.clear(await screen.findByLabelText("shop-category-0"));
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+    expect(await screen.findByText("Category is required.")).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: /remove/i })[0]);
+
+    expect(screen.getByLabelText("shop-subcategory-0")).toHaveValue("Iron");
+    expect(screen.queryByText("Category is required.")).not.toBeInTheDocument();
+  });
 });
