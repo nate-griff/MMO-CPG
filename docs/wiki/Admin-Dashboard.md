@@ -12,7 +12,7 @@ It lives on its own origin with its own Discord login, deliberately separate fro
 
 ## What's on the page
 
-Three panels, all edited the same way: change values in place, add or remove rows, press **Save**.
+Three settings panels, all edited the same way: change values in place, add or remove rows, press **Save**.
 
 ### Economy config
 
@@ -42,6 +42,10 @@ A listing needs a matching entry in the item catalog below (the same category an
 The list of Minecraft items the vault accepts, and how each is categorized and tiered. Columns: **Native item ID** (like `minecraft:diamond`), **Category** (the box suggests categories already in use, but you can type a new one), **Subcategory**, **Base tier** (1 to 10), **Material**, **Element** (optional — unused by the Minecraft adapter), and **Max durability** (optional; a positive number).
 
 This list is what makes import "governed": **an item that isn't in the catalog is refused by the vault**, so removing a row means players can no longer import that item. (Items already stored in a vault are untouched, and keep the tier they were given when they were imported.) Changing a base tier only affects items imported or bought afterwards. Each `(category, subcategory, material)` combination can appear only once.
+
+## Locked items
+
+Items the vault could not account for: the game stopped checking in, or an item was sent and never seen to arrive. Check whether the player still has the item in game, then **Return to vault** or **Discard**. Returning an item the player still has creates a duplicate.
 
 ## Editing safely
 
