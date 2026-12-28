@@ -41,7 +41,7 @@ var rc2FixtureMigrations embed.FS
 
 // latestVersion is the newest migration's number: what Run() must leave any
 // database at.
-const latestVersion = 7
+const latestVersion = 8
 
 func openTestDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -716,7 +716,10 @@ func TestMigrationsUpgradeRepricesOriginalSeedItems(t *testing.T) {
 					changed = append(changed, strings.SplitN(d, ": ", 2)[0])
 				}
 				sort.Strings(changed)
-				if want := expectedRepricedKeys(); strings.Join(changed, "\n") != strings.Join(want, "\n") {
+				// 00008 also reprices the firework rocket.
+				want := append(expectedRepricedKeys(), "listing FireworkRocket", "mapping minecraft:firework_rocket")
+				sort.Strings(want)
+				if strings.Join(changed, "\n") != strings.Join(want, "\n") {
 					t.Errorf("00006 changed rows:\n%s\nwant exactly:\n%s", strings.Join(changed, "\n"), strings.Join(want, "\n"))
 				}
 			}
