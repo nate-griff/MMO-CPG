@@ -414,6 +414,17 @@ class VaultApiClientTest {
         assertTrue(ex.getMessage().contains("invalid or expired code"));
     }
 
+    @Test
+    void errorMessagesStayShortEnoughToDraw() {
+        String page = "<html>" + "x".repeat(5000) + "</html>";
+        VaultApiClient.VaultApiException web = new VaultApiClient.VaultApiException(502, page);
+        assertEquals("vault API error 502: (web page)", web.getMessage());
+        assertEquals(page, web.body);
+
+        VaultApiClient.VaultApiException text = new VaultApiClient.VaultApiException(500, "y".repeat(5000));
+        assertTrue(text.getMessage().length() < 250, text.getMessage());
+    }
+
     // ------------------------------------------------------------------
     // HTTP/1.1 vs HTTP/2 client selection (issue #57). No real TLS server
     // here — ALPN negotiation is JDK/OS-level and out of scope for a unit

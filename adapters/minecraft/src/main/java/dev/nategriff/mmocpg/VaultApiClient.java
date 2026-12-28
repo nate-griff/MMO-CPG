@@ -295,6 +295,8 @@ public class VaultApiClient {
     }
 
     public static class VaultApiException extends IOException {
+        private static final int MAX_DISPLAY_LENGTH = 200;
+
         public final int statusCode;
         /**
          * The raw response body the vault sent alongside {@link #statusCode},
@@ -303,15 +305,22 @@ public class VaultApiClient {
          * two same-status-code failures apart — e.g. {@code
          * CheckoutTab.closeSession} distinguishing the vault's two distinct
          * 409 causes on {@code Reconcile} — can inspect the body directly.
-         * {@link #getMessage()}'s format is unchanged by this addition; this
-         * is purely an additional, more structured way to reach the same
-         * value already folded into that string.
+         * {@link #getMessage()} carries a shortened copy of it.
          */
         public final String body;
         public VaultApiException(int statusCode, String body) {
-            super("vault API error " + statusCode + ": " + body);
+            super("vault API error " + statusCode + ": " + forDisplay(body));
             this.statusCode = statusCode;
             this.body = body;
+        }
+
+        /** The message is drawn on screen, and a proxy in front of the vault can answer with a whole page. */
+        private static String forDisplay(String body) {
+            String text = String.valueOf(body).strip();
+            if (text.startsWith("<")) {
+                return "(web page)";
+            }
+            return text.length() <= MAX_DISPLAY_LENGTH ? text : text.substring(0, MAX_DISPLAY_LENGTH) + "...";
         }
     }
 
