@@ -15,6 +15,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: vault/go.mod
+          cache-dependency-path: vault/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Vault
+        id: vault
+        working-directory: vault
+        run: |
+          go build ./... && go vet ./... || exit 1
+          go test ./... 2>&1 | tee /tmp/go.log; status=${PIPESTATUS[0]}
+          [ $status -eq 0 ] || echo "::error title=Vault tests::$(grep -E -- '--- FAIL|^FAIL|_test.go:[0-9]+|undefined' /tmp/go.log | head -40 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
+          exit $status
+      - name: Dashboard
+        if: ${{ !cancelled() }}
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test 2>&1 | tee /tmp/npm.log; status=${PIPESTATUS[0]}
+          [ $status -eq 0 ] || { echo "::error title=Dashboard tests::$(grep -E 'FAIL|✗|×|Error' /tmp/npm.log | head -30 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"; exit $status; }
+          npm run build
+      - name: Mod
+        if: ${{ !cancelled() }}
+        working-directory: adapters/minecraft
+        run: |
+          ./gradlew build --no-daemon 2>&1 | tee /tmp/gradle.log; status=${PIPESTATUS[0]}
+          [ $status -eq 0 ] || echo "::error title=Mod tests::$(grep -E 'FAILED|error:|tests completed|Assertion|Error:|Exception' /tmp/gradle.log | head -60 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
+          exit $status
+
   playtest:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

@@ -488,4 +488,92 @@ class LinkManagerTest {
         assertEquals(LinkManager.State.LINKED, manager.getState());
         assertEquals("still-good-token", manager.loadSavedToken().orElseThrow());
     }
+
+    // ==================================================================
+    // A link token belongs to the vault that issued it.
+    // ==================================================================
+
+    @Test
+    void aSavedTokenIsNotUsedOnceTheConfiguredAddressChanges(@TempDir Path configDir) throws Exception {
+        new LinkManager(configDir, "http://localhost:8080").saveToken("issued-by-8080");
+
+        LinkManager moved = new LinkManager(configDir, "https://elsewhere.example.com");
+        assertTrue(moved.loadSavedToken().isEmpty());
+        assertEquals(LinkManager.State.NOT_LINKED, moved.getState());
+
+        LinkManager back = new LinkManager(configDir, "http://localhost:8080");
+        assertEquals("issued-by-8080", back.loadSavedToken().orElseThrow());
+    }
+
+    @Test
+    void aTokenFileFromAnEarlierVersionIsBoundToTheCurrentAddress(@TempDir Path configDir) throws Exception {
+        Files.createDirectories(configDir.resolve("mmocpg"));
+        Files.writeString(configDir.resolve("mmocpg").resolve("adapter-token.json"), "{\"token\":\"old-format\"}");
+
+        assertEquals("old-format",
+            new LinkManager(configDir, "http://localhost:8080").loadSavedToken().orElseThrow());
+
+        assertTrue(new LinkManager(configDir, "https://elsewhere.example.com").loadSavedToken().isEmpty());
+    }
+
+    @Test
+    void aTrailingSlashOrADefaultPortIsStillTheSameVault(@TempDir Path configDir) throws Exception {
+        new LinkManager(configDir, "https://Vault.example.com").saveToken("same-vault");
+
+        assertEquals("same-vault",
+            new LinkManager(configDir, "https://vault.example.com:443/").loadSavedToken().orElseThrow());
+    }
+
+    @Test
+    void startLinkingReturnsBeforeTheVaultAnswers(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        CountDownLatch answer = new CountDownLatch(1);
+        server.createContext("/api/adapter/link/start", exchange -> {
+            try {
+                answer.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            }
+            byte[] body = "{\"code\":\"SLOW0001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch codeLatch = new CountDownLatch(1);
+
+        long started = System.nanoTime();
+        manager.startLinking(code -> codeLatch.countDown(), () -> { }, e -> { });
+        long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertTrue(waited < 2000, "startLinking waited " + waited + "ms for the vault");
+        assertEquals(LinkManager.State.LINKING, manager.getState());
+        answer.countDown();
+        assertTrue(codeLatch.await(5, TimeUnit.SECONDS));
+        manager.unlink();
+    }
+
+    @Test
+    void aRejectedTokenDropsTheLinkSoThePlayerCanLinkAgain(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        respond(server, "/api/players/me/wallet", 401, "unauthorized");
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        manager.saveToken("revoked-token");
+
+        assertThrows(VaultApiClient.VaultApiException.class, () -> manager.buildClient().getWallet());
+
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+    }
+
+    @Test
+    void aServerErrorKeepsTheLink(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        respond(server, "/api/players/me/wallet", 500, "boom");
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        manager.saveToken("good-token");
+
+        assertThrows(VaultApiClient.VaultApiException.class, () -> manager.buildClient().getWallet());
+
+        assertEquals(LinkManager.State.LINKED, manager.getState());
+    }
 }

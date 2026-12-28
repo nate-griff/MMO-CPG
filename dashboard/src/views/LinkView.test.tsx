@@ -29,4 +29,28 @@ describe("LinkView", () => {
 
     expect(await screen.findByText(/invalid or expired code/i)).toBeInTheDocument();
   });
+
+  it("unlinks every game after the player confirms", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ revoked: 2 }) });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    render(<LinkView />);
+
+    await userEvent.click(screen.getByRole("button", { name: /unlink all games/i }));
+
+    expect(await screen.findByText(/unlinked 2/i)).toBeInTheDocument();
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/players/me/adapter-tokens/revoke",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("does nothing when the player cancels the unlink", async () => {
+    globalThis.fetch = vi.fn();
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<LinkView />);
+
+    await userEvent.click(screen.getByRole("button", { name: /unlink all games/i }));
+
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
 });
