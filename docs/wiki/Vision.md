@@ -24,7 +24,7 @@ This deliberately breaks each game's internal balance. That's the point — the 
 2. **Canonical item representation** — items are stored as a normalized form (category, tier, material, element, stats on a 0–1 scale) rather than as "Minecraft items" or "Skyrim items." Each destination game's adapter reinterprets that canonical form into its own native equivalent.
 3. **Category-based import rules** — each destination game's adapter decides what it accepts (a fantasy sword can enter Minecraft; an assault rifle can't), rather than a hand-maintained 1:1 translation table per item per game pair. This is what makes adding a new game roughly O(1) instead of O(n) in the number of existing games.
 4. **The vault** — custody system holding a player's full cross-game collection. Only what's explicitly checked out into a live session is "hot" in any given game, so an item can never exist in two places at once (no duplication exploits).
-5. **Vault currency** — a shared unit of account (vault coins) that lets value cross games without requiring a native item-to-item translation for everything. Sell an allowlisted resource in one game for coins, then spend or convert those coins in another — see [Economy](Economy). This is **not** a later add-on: direct item transfer (layers 2-3 above) and currency abstraction are the two initial cross-game value paths, shipping close together early in the [Roadmap](Roadmap) (Phase 0.5), because abstracting value into a shared currency is a meaningfully smaller lift per game than making every item natively portable.
+5. **Vault currency** — a shared unit of account (vault coins) that lets value cross games without requiring a native item-to-item translation for everything. Sell an allowlisted resource in one game for coins, then spend or convert those coins in another — see [Economy](Economy). This is **not** a later add-on: coins come first. The vault currency ships early in the [Roadmap](Roadmap) (Phase 0.5), and item-to-item transfer (layers 2-3 above) comes later, with its own design, because abstracting value into a shared currency is a meaningfully smaller lift per game than making every item natively portable.
 
 Adapters are mods maintained by (eventually) their own per-game communities, not rewrites of the games themselves.
 
@@ -34,7 +34,7 @@ Portable identity (Ready Player Me, VRM) and generic cross-server inventory move
 
 ## Non-goals (for now)
 
-- No blockchain/NFT backend. A self-hosted relational database is enough custody guarantee for an MVP; revisit only if the platform gets real scale and a specific reason to want portability/censorship-resistance that a normal DB can't give.
+- No blockchain and no NFTs. The vault database is the only record of ownership.
 - No requirement to support closed, non-moddable, or non-inventory-based games. Broad modding support and an explicit item/inventory system are hard requirements for a game to be a candidate at all.
 - No requirement for real-time, sub-second item transfer. Items move at "checkout" time, not mid-session.
 - Avatar portability is explicitly deferred past MVP — see [Roadmap](Roadmap). The vault currency itself is **not** deferred (see layer 5 above and [Economy](Economy)); only the exact per-game exchange rates and prices are, since those need real category/tier data from early adapters before they can be balanced sensibly.
