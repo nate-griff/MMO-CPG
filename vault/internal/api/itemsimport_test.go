@@ -819,3 +819,24 @@ func TestImportClampsOutOfRangeDurability(t *testing.T) {
 		})
 	}
 }
+
+// A failed catalog lookup is a server error, not a verdict on the item.
+func TestImportReturns500ForGenuineDriverFailureOnCatalogLookup(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateVaultCapacity(t.Context(), db.CreateVaultCapacityParams{PlayerID: player.ID, Slots: 25})
+	cookie := seedSession(t, sessions, player.ID)
+	if _, err := sqlDB.Exec(`DROP TABLE game_item_mappings`); err != nil {
+		t.Fatalf("dropping game_item_mappings to simulate a driver failure: %v", err)
+	}
+
+	for _, path := range []string{"/api/players/me/items/import", "/api/players/me/items/import/preview"} {
+		rec := postSessionJSON(t, router, cookie, path, map[string]any{
+			"gameId": "minecraft",
+			"items":  []map[string]any{{"nativeItemId": "minecraft:coal", "quantity": 1}},
+		})
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s: expected 500, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}

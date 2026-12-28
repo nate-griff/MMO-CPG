@@ -112,8 +112,12 @@ func (h *ItemsImportHandler) Preview(w http.ResponseWriter, r *http.Request) {
 		verdict := importVerdict{Index: i, NativeItemID: item.NativeItemID}
 		mapping, err := catalog.ForwardLookup(ctx, txQueries, req.GameID, item.NativeItemID)
 		switch {
-		case err != nil:
+		case errors.Is(err, catalog.ErrNotFound):
 			verdict.Reason = "unsupported item"
+		case err != nil:
+			log.Printf("preview import for player %s: looking up %q: %v", playerID, item.NativeItemID, err)
+			http.Error(w, "failed to preview import", http.StatusInternalServerError)
+			return
 		case item.Quantity > economy.MaxTradeQuantity:
 			verdict.Reason = "quantity too large"
 		default:
@@ -156,9 +160,16 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 
 	for _, item := range req.Items {
 		mapping, err := catalog.ForwardLookup(ctx, h.Queries, req.GameID, item.NativeItemID)
-		if err != nil {
+		if errors.Is(err, catalog.ErrNotFound) {
 			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "unsupported item"})
 			continue
+		}
+		// A database fault says nothing about the item, so it must not be
+		// reported as a refusal the adapter would treat as final.
+		if err != nil {
+			log.Printf("import item for player %s: looking up %q: %v", playerID, item.NativeItemID, err)
+			http.Error(w, "failed to import item", http.StatusInternalServerError)
+			return
 		}
 		// Issue #64: a per-item quantity above economy.MaxTradeQuantity
 		// degrades the same way an over-capacity vault does -- this item is
