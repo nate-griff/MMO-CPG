@@ -1411,6 +1411,41 @@ class ShopTabTest {
         assertTrue(tab.inventorySellStatus().contains("not loaded"), tab.inventorySellStatus());
     }
 
+    /** The listings on screen may be older than the shop, so the sale goes by a fresh read. */
+    @Test
+    void sellInventoryGoesByWhatTheShopBuysNow() {
+        listingServer("{\"category\":\"Material\",\"subcategory\":\"Sword\",\"sellPrice\":3,\"buyPrice\":7,"
+            + "\"nativeItemId\":\"" + SWORD_ITEM + "\"}");
+        tab.layoutForTests(List.of(mappedListing(COAL, COAL_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        Button button = inventorySellButton();
+
+        tab.withCurrentListings(client, button, current -> tab.sellListedFromInventory(
+            client, current, List.of(stack(0, COAL_ITEM, 5)), removed, button, r -> { }));
+        assertFalse(button.active, "a second press must be blocked while the shop is read");
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(List.of(), removed.attemptedSlots);
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) the shop does not buy"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellInventoryStopsWhenTheShopCannotBeRead() {
+        failListingWith(500, "boom");
+        Button button = inventorySellButton();
+        AtomicInteger started = new AtomicInteger();
+
+        tab.withCurrentListings(client, button, current -> started.incrementAndGet());
+        background.runNext();
+        renderThread.runNext();
+
+        assertEquals(0, started.get());
+        assertTrue(button.active);
+        assertTrue(tab.inventorySellStatus().contains("nothing was sold"), tab.inventorySellStatus());
+    }
+
     private static VaultApiClient.ShopListing mappedListing(String subcategory, String nativeItemId) {
         return new VaultApiClient.ShopListing("Material", subcategory, 3, 7, nativeItemId);
     }
