@@ -19,6 +19,7 @@ func TestATokenWorksForItsOwnGameOnly(t *testing.T) {
 	for _, c := range []struct{ method, path, body string }{
 		{"POST", "/api/players/me/items/import", `{"gameId":"stardew","items":[]}`},
 		{"POST", "/api/players/me/items/import/preview", `{"gameId":"stardew","items":[]}`},
+		{"POST", "/api/players/me/items/import/hold", `{"gameId":"stardew","items":[]}`},
 		{"POST", "/api/games/stardew/eligibility", ""},
 		{"POST", "/api/sessions", `{"gameId":"stardew","itemIds":["x"]}`},
 		{"GET", "/api/players/me/sessions/active?gameId=stardew", ""},
