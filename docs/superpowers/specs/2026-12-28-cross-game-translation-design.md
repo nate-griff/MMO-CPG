@@ -37,7 +37,7 @@ The vault owns one list of item types (category, subcategory, material, base tie
 - **Identity survives a trip.** Instead of `Consumed`, a claimed item becomes "out in game X". The adapter stamps the native item with the vault id and a one-time code (custom item data in Minecraft, `modData` in Stardew Valley). Importing it again uses up the code and returns the same record. A reused code never returns the saved copy.
 - **Stacked goods cannot carry a stamp.** They are one-way: used up on claim, and created again on import.
 - **Losses carry home.** Wear, use and destruction abroad apply to the record. On return from the originating game, the item's current state replaces the saved copy.
-- **Trust.** A client-side adapter can forge whatever it sends. Record what vouched for each item and coin, and enforce it before there is a shared server.
+- **Trust.** A client-side adapter can forge whatever it sends. Record what vouched for each item and coin. Decided since: a vault trusts its own linked clients and servers, so nothing acts on the record; nothing from another vault is trusted until federation ([Phase 1.5 design](2026-12-28-phase1.5-server-design.md#trust)).
 
 ### Coins
 
@@ -52,5 +52,5 @@ An item arriving back in its originating game uses the saved copy. In any other 
 ## Open questions
 
 1. Should upgrades gained in another game be carried home later? For now they are not kept.
-2. Can coins earned in a client-side game be spent on a shared server?
+2. ~~Can coins earned in a client-side game be spent on a shared server?~~ Decided: yes, on a server using the same vault.
 3. Mojang's Usage Guidelines limit moving server currency between servers. See [issue #120](https://github.com/nate-griff/MMO-CPG/issues/120); settle it before hosting a public server.
