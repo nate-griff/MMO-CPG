@@ -87,6 +87,11 @@ public class InventoryScanner {
         return slotIndex >= Inventory.INVENTORY_SIZE && slotIndex != Inventory.SLOT_OFFHAND;
     }
 
+    /** Whether a scanned stack is enchanted. The shop's price takes no account of that. */
+    public static boolean isEnchanted(ScannedStack stack) {
+        return !stack.item().enchantments().isEmpty();
+    }
+
     /**
      * Whether the slot still holds the stack that was scanned. Removal confirms
      * by reading the slot back as empty, so a stack the player moved while the
