@@ -135,7 +135,7 @@ public sealed class ModEntry : Mod
         else if (text.Contains(token))
             this.Record(AfterFile, true, "the save file already held today's mark when Saved fired");
         else if (!text.TrimStart().StartsWith('<'))
-            this.Monitor.Log("Check 2 cannot run: the save file is not plain XML. Turn save compression off and sleep again.", LogLevel.Warn);
+            this.Monitor.Log("Check 2 cannot run: the save file is not plain XML, so it cannot be searched.", LogLevel.Warn);
         else
             this.Record(AfterFile, false, "the save file did not hold today's mark when Saved fired");
     }
