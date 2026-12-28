@@ -300,6 +300,13 @@ class ImportTabTest {
         private final Set<Integer> slotsToFailConfirmation;
         private final List<Integer> attemptedSlots = new ArrayList<>();
         private final List<Integer> confirmedSlots = new ArrayList<>();
+        /** The player leaves the world once this many removals have been attempted. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        @Override
+        public boolean playerStillHere() {
+            return attemptedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingRemover() {
             this(Set.of());
@@ -674,6 +681,22 @@ class ImportTabTest {
         assertEquals(1, result.importedCount());
         assertNotEquals(null, result.abortReason());
         assertTrue(tab.statusMessage().contains("Stopped early"), tab.statusMessage());
+    }
+
+    /** The stack already removed is still imported, and nothing after it is touched. */
+    @Test
+    void leavingTheWorldStopsTheRun() {
+        importServer(body -> 200);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.leavesAfter = 1;
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, removed);
+
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, result.importedCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(result.abortReason().contains("left the world"), result.abortReason());
     }
 
     /** An unreachable vault is found by the preview, before anything is removed. */

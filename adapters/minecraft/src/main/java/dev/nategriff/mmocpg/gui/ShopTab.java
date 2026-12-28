@@ -675,7 +675,7 @@ public class ShopTab implements VaultTab {
      * for why confirmation, not just a reorder, is the actual fix.
      */
     @FunctionalInterface
-    interface ConfirmingRemover {
+    interface ConfirmingRemover extends RemovalContext {
         void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed);
     }
 
@@ -708,7 +708,7 @@ public class ShopTab implements VaultTab {
      * skip it (nothing to undo — it was never touched) and move on.
      */
     @FunctionalInterface
-    interface ConfirmingStackAdjuster {
+    interface ConfirmingStackAdjuster extends RemovalContext {
         void adjustAndConfirm(InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed);
     }
 
@@ -1544,15 +1544,27 @@ public class ShopTab implements VaultTab {
             .filter(stack -> nativeItemId.equals(stack.item().nativeItemId()))
             .toList();
         sellRowFromInventory(currentScreen.client(), subcategory, selectedQuantity, matching,
-            (stack, remainingQuantity, onConfirmed) -> {
-                if (remainingQuantity <= 0) {
-                    InventoryScanner.removeImportedStackAndConfirm(
-                        player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
-                        onConfirmed);
-                } else {
-                    InventoryScanner.reduceImportedStackAndConfirm(
-                        player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
-                        confirmScheduler, renderThreadExecutor, onConfirmed);
+            new ConfirmingStackAdjuster() {
+                @Override
+                public boolean playerStillHere() {
+                    return Minecraft.getInstance().player == player;
+                }
+
+                @Override
+                public void adjustAndConfirm(
+                    InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
+                ) {
+                    if (!InventoryScanner.slotStillHolds(player, stack.slotIndex(), stack.item())) {
+                        onConfirmed.accept(false);
+                    } else if (remainingQuantity <= 0) {
+                        InventoryScanner.removeImportedStackAndConfirm(
+                            player, stack.slotIndex(), useNamespacedCommands, confirmScheduler, renderThreadExecutor,
+                            onConfirmed);
+                    } else {
+                        InventoryScanner.reduceImportedStackAndConfirm(
+                            player, stack.slotIndex(), stack.item(), remainingQuantity, useNamespacedCommands,
+                            confirmScheduler, renderThreadExecutor, onConfirmed);
+                    }
                 }
             },
             button);
@@ -1775,6 +1787,11 @@ public class ShopTab implements VaultTab {
             finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes, null, onComplete);
             return;
         }
+        if (!adjustStack.playerStillHere()) {
+            finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                RemovalContext.PLAYER_LEFT, onComplete);
+            return;
+        }
         InventoryScanner.ScannedStack stack = matchingStacks.get(index);
         long amountToSell = Math.min(stack.item().quantity(), targetQuantity - soldQuantity);
         long remainingQuantity = stack.item().quantity() - amountToSell;
@@ -1869,9 +1886,8 @@ public class ShopTab implements VaultTab {
      *                   (non-empty {@code lossNotes} with a {@code null}
      *                   {@code abortReason} means "reached the target, but
      *                   lost part of one stack along the way")
-     * @param abortReason non-null only for a genuine vault failure (not an
-     *                     ordinary 400), which is the one condition that
-     *                     still stops the run early
+     * @param abortReason non-null when the run stopped early: a genuine vault
+     *                     failure (not an ordinary 400), or the player left
      */
     private void finishRowSell(
         String key,
@@ -1899,7 +1915,7 @@ public class ShopTab implements VaultTab {
             message = "Sold " + soldQuantity + " " + subcategory + " from your inventory.";
         } else {
             message = "Sold " + soldQuantity + " of " + targetQuantity + " " + subcategory
-                + " from your inventory (that's all you had).";
+                + " from your inventory" + (abortReason == null ? " (that's all you had)." : ".");
         }
         if (!lossNotes.isEmpty()) {
             message += " " + String.join(" ", lossNotes);
@@ -1957,14 +1973,29 @@ public class ShopTab implements VaultTab {
             return;
         }
         boolean useNamespacedCommands = currentScreen.linkManager().useNamespacedCommands();
-        sellListedFromInventory(
-            currentScreen.client(),
-            InventoryScanner.scanForImport(player),
-            (slotIndex, onConfirmed) -> InventoryScanner.removeImportedStackAndConfirm(
-                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed),
-            button,
-            result -> { }
-        );
+        List<InventoryScanner.ScannedStack> scanned = InventoryScanner.scanForImport(player);
+        Map<Integer, VaultApiClient.ImportItem> expected = new HashMap<>();
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            expected.put(stack.slotIndex(), stack.item());
+        }
+        sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
+            @Override
+            public boolean playerStillHere() {
+                return Minecraft.getInstance().player == player;
+            }
+
+            @Override
+            public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                // The run takes a while, and an emptied slot reads as a
+                // confirmed removal even if the player moved the stack.
+                if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
+                    onConfirmed.accept(false);
+                    return;
+                }
+                InventoryScanner.removeImportedStackAndConfirm(
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+            }
+        }, button, result -> { });
     }
 
     /**
@@ -2204,6 +2235,11 @@ public class ShopTab implements VaultTab {
     ) {
         if (index >= scanned.size()) {
             finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes, null, onComplete);
+            return;
+        }
+        if (!remover.playerStillHere()) {
+            finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes, RemovalContext.PLAYER_LEFT,
+                onComplete);
             return;
         }
         InventoryScanner.ScannedStack stack = scanned.get(index);

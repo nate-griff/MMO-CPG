@@ -717,7 +717,7 @@ public class ImportTab implements VaultTab {
      * plain functional seam" split {@code ShopTab.StackAdjuster} already uses.
      */
     @FunctionalInterface
-    interface ConfirmingRemover {
+    interface ConfirmingRemover extends RemovalContext {
         void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed);
     }
 
@@ -777,14 +777,21 @@ public class ImportTab implements VaultTab {
         for (InventoryScanner.ScannedStack stack : selectedStacks()) {
             expected.put(stack.slotIndex(), stack.item());
         }
-        importSelected(currentScreen.client(), (slotIndex, onConfirmed) -> {
-            if (Minecraft.getInstance().player != player
-                || !InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
-                onConfirmed.accept(false);
-                return;
+        importSelected(currentScreen.client(), new ConfirmingRemover() {
+            @Override
+            public boolean playerStillHere() {
+                return Minecraft.getInstance().player == player;
             }
-            InventoryScanner.removeImportedStackAndConfirm(
-                player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+
+            @Override
+            public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                if (!InventoryScanner.slotStillHolds(player, slotIndex, expected.get(slotIndex))) {
+                    onConfirmed.accept(false);
+                    return;
+                }
+                InventoryScanner.removeImportedStackAndConfirm(
+                    player, slotIndex, useNamespacedCommands, confirmScheduler, renderThreadExecutor, onConfirmed);
+            }
         });
     }
 
@@ -1020,6 +1027,11 @@ public class ImportTab implements VaultTab {
     ) {
         if (index >= selected.size()) {
             finishImportRun(importedCount, rejectedCount, rejectionReasons, null, myGeneration, onComplete);
+            return;
+        }
+        if (!remover.playerStillHere()) {
+            finishImportRun(importedCount, rejectedCount, rejectionReasons, RemovalContext.PLAYER_LEFT,
+                myGeneration, onComplete);
             return;
         }
         InventoryScanner.ScannedStack stack = selected.get(index);

@@ -669,6 +669,13 @@ class ShopTabTest {
         private final Set<Integer> slotsToFailConfirmation;
         private final List<Integer> attemptedSlots = new ArrayList<>();
         private final List<Integer> confirmedSlots = new ArrayList<>();
+        /** The player leaves the world once this many removals have been attempted. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        @Override
+        public boolean playerStillHere() {
+            return attemptedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingRemover() {
             this(Set.of());
@@ -707,6 +714,13 @@ class ShopTabTest {
         private final List<Long> remainingQuantities = new ArrayList<>();
         /** The exact {@link InventoryScanner.ScannedStack} handed to each confirmed call, so a test can inspect its item data. */
         private final List<InventoryScanner.ScannedStack> stacks = new ArrayList<>();
+        /** The player leaves the world once this many adjustments have been confirmed. */
+        private int leavesAfter = Integer.MAX_VALUE;
+
+        @Override
+        public boolean playerStillHere() {
+            return confirmedSlots.size() < leavesAfter;
+        }
 
         FakeConfirmingStackAdjuster() {
             this(Set.of());
@@ -1216,6 +1230,40 @@ class ShopTabTest {
     // vault-side via catalog.ReverseLookup -- see shop_test.go's own new
     // coverage for that half) and capped at the selected quantity.
     // ---------------------------------------------------------------------
+
+    /** The stack already removed is still sold, and nothing after it is touched. */
+    @Test
+    void leavingTheWorldStopsABulkSellRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        removed.leavesAfter = 1;
+
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)), removed, inventorySellButton());
+
+        assertEquals(List.of(0), removed.attemptedSlots);
+        assertEquals(1, result.soldCount());
+        assertNotEquals(null, result.abortReason());
+        assertTrue(tab.inventorySellStatus().contains("left the world"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void leavingTheWorldStopsARowSellRun() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        adjusted.leavesAfter = 1;
+        AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
+
+        tab.sellRowFromInventory(client, COAL, 64, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            adjusted, tradeButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(0), adjusted.confirmedSlots);
+        assertEquals(5, result.get().soldQuantity());
+        assertNotEquals(null, result.get().abortReason());
+        assertTrue(tab.statusMessage().contains("left the world"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("all you had"), tab.statusMessage());
+    }
 
     /** A stack the shop does not buy must never be removed: the vault would refuse it after it is gone. */
     @Test
