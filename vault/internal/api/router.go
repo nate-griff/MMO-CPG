@@ -159,6 +159,7 @@ func NewRouter(deps Dependencies) http.Handler {
 		r.Get("/players/me/items", playersHandler.MyItems)
 		r.Post("/players/me/items/import", itemsImportHandler.Import)
 		r.Post("/players/me/items/import/preview", itemsImportHandler.Preview)
+		r.Post("/players/me/items/import/hold", itemsImportHandler.Hold)
 		r.Get("/players/me/wallet", walletHandler.Wallet)
 		r.Get("/players/me/vault-capacity", walletHandler.VaultCapacity)
 		r.Get("/players/me/sessions/active", sessionsHandler.Active)

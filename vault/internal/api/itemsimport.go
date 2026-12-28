@@ -245,6 +245,69 @@ func importOneTx(
 		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
+	params, err := importedItemParams(playerID, gameID, item, mapping)
+	if err != nil {
+		return models.CanonicalItem{}, nil, err
+	}
+
+	// Only resources Minecraft itself treats as stackable can merge: any
+	// native item with durability (mapping.MaxDurability set) is a tool,
+	// weapon, or armor piece, and vanilla gives those a max stack size of 1
+	// regardless of shape equality -- two "identical" swords are still two
+	// distinct physical items.
+	if !mapping.MaxDurability.Valid {
+		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
+			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
+			Tier: params.Tier, Material: mapping.Material, StatsJson: params.StatsJson, TagsJson: params.TagsJson,
+		})
+		switch {
+		case err == nil:
+			// Defensive backstop for issue #64: the per-item MaxTradeQuantity
+			// ceiling above should make this unreachable in practice (it
+			// would take on the order of 2^63 imports of a maxed-out
+			// quantity each to overflow from here), so a checked-add
+			// overflow is treated as a genuine invariant violation -- logged
+			// and 500'd via the returned error -- rather than a normal
+			// rejection, and rather than the silent wrap to a negative
+			// stored quantity that #64 originally reported.
+			newQuantity, ok := economy.SafeAdd(existing.Quantity, params.Quantity)
+			if !ok {
+				return models.CanonicalItem{}, nil, fmt.Errorf("stacking import onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, params.Quantity)
+			}
+			updated, err := txQueries.UpdateCanonicalItemQuantity(ctx, db.UpdateCanonicalItemQuantityParams{
+				ID: existing.ID, Quantity: newQuantity,
+			})
+			if err != nil {
+				return models.CanonicalItem{}, nil, fmt.Errorf("failed to stack imported item: %w", err)
+			}
+			canonicalItem, err := models.CanonicalItemFromDB(updated)
+			if err != nil {
+				return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert stacked item: %w", err)
+			}
+			return canonicalItem, nil, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return models.CanonicalItem{}, nil, fmt.Errorf("failed to check for an existing stack: %w", err)
+		}
+		// sql.ErrNoRows: no matching Stored row yet, fall through to mint below.
+	}
+
+	row, err := txQueries.CreateCanonicalItem(ctx, params)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
+	}
+
+	canonicalItem, err := models.CanonicalItemFromDB(row)
+	if err != nil {
+		return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert minted item: %w", err)
+	}
+	return canonicalItem, nil, nil
+}
+
+// importedItemParams works out the vault row for one item reported by a game,
+// with a new id.
+func importedItemParams(
+	playerID, gameID string, item importItemRequest, mapping db.GameItemMapping,
+) (db.CreateCanonicalItemParams, error) {
 	enchantLevels := make([]int64, len(item.Enchantments))
 	for i, e := range item.Enchantments {
 		enchantLevels[i] = e.Level
@@ -266,11 +329,11 @@ func importOneTx(
 	}
 	statsJSON, err := json.Marshal(stats)
 	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item stats: %w", err)
+		return db.CreateCanonicalItemParams{}, fmt.Errorf("failed to encode item stats: %w", err)
 	}
 	tagsJSON, err := json.Marshal(tags)
 	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item tags: %w", err)
+		return db.CreateCanonicalItemParams{}, fmt.Errorf("failed to encode item tags: %w", err)
 	}
 
 	quantity := item.Quantity
@@ -278,59 +341,9 @@ func importOneTx(
 		quantity = 1
 	}
 
-	// Only resources Minecraft itself treats as stackable can merge: any
-	// native item with durability (mapping.MaxDurability set) is a tool,
-	// weapon, or armor piece, and vanilla gives those a max stack size of 1
-	// regardless of shape equality -- two "identical" swords are still two
-	// distinct physical items.
-	if !mapping.MaxDurability.Valid {
-		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
-			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
-			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
-		})
-		switch {
-		case err == nil:
-			// Defensive backstop for issue #64: the per-item MaxTradeQuantity
-			// ceiling above should make this unreachable in practice (it
-			// would take on the order of 2^63 imports of a maxed-out
-			// quantity each to overflow from here), so a checked-add
-			// overflow is treated as a genuine invariant violation -- logged
-			// and 500'd via the returned error -- rather than a normal
-			// rejection, and rather than the silent wrap to a negative
-			// stored quantity that #64 originally reported.
-			newQuantity, ok := economy.SafeAdd(existing.Quantity, quantity)
-			if !ok {
-				return models.CanonicalItem{}, nil, fmt.Errorf("stacking import onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, quantity)
-			}
-			updated, err := txQueries.UpdateCanonicalItemQuantity(ctx, db.UpdateCanonicalItemQuantityParams{
-				ID: existing.ID, Quantity: newQuantity,
-			})
-			if err != nil {
-				return models.CanonicalItem{}, nil, fmt.Errorf("failed to stack imported item: %w", err)
-			}
-			canonicalItem, err := models.CanonicalItemFromDB(updated)
-			if err != nil {
-				return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert stacked item: %w", err)
-			}
-			return canonicalItem, nil, nil
-		case !errors.Is(err, sql.ErrNoRows):
-			return models.CanonicalItem{}, nil, fmt.Errorf("failed to check for an existing stack: %w", err)
-		}
-		// sql.ErrNoRows: no matching Stored row yet, fall through to mint below.
-	}
-
-	row, err := txQueries.CreateCanonicalItem(ctx, db.CreateCanonicalItemParams{
+	return db.CreateCanonicalItemParams{
 		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
 		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
 		OriginGame: gameID, OriginItemID: item.NativeItemID, TagsJson: string(tagsJSON),
-	})
-	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
-	}
-
-	canonicalItem, err := models.CanonicalItemFromDB(row)
-	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert minted item: %w", err)
-	}
-	return canonicalItem, nil, nil
+	}, nil
 }
