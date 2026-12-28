@@ -41,6 +41,14 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+
+	// Print the totals, so a CI log shows that no test went missing.
+	afterSuite { descriptor, result ->
+		if (descriptor.parent == null) {
+			logger.lifecycle("Tests: ${result.testCount} run, ${result.successfulTestCount} passed, " +
+				"${result.failedTestCount} failed, ${result.skippedTestCount} skipped")
+		}
+	}
 }
 
 processResources {
