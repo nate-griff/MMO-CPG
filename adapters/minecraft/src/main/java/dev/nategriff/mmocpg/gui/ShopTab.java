@@ -440,9 +440,8 @@ import java.util.function.Consumer;
  * threading an optional target-quantity parameter through every frame of the
  * existing method's recursion for a single caller. What it does <em>not</em>
  * reinvent is the reasoning that makes the shape safe at all — one {@link
- * #sellDirectItem} call per stack on {@link #tradeExecutor}, adjust the
- * stack only after a confirmed 200, a 400 skips the stack and moves on,
- * anything else aborts the run, and the next stack is dispatched only from
+ * #sellDirectItem} call per stack on {@link #tradeExecutor}, any failure
+ * after a removal aborts the run, and the next stack is dispatched only from
  * inside the render-thread continuation that just reconciled the previous
  * one. See {@link #dispatchInventorySellStack}'s own javadoc for why each of
  * those rules exists; {@link #dispatchRowSellStack} follows all of them
@@ -1487,6 +1486,16 @@ public class ShopTab implements VaultTab {
         return null;
     }
 
+    /** Whether the loaded listing pays anything, the rule {@link #sellListedFromInventory} applies too. */
+    boolean shopPaysFor(String subcategory) {
+        for (VaultApiClient.ShopListing listing : listings) {
+            if (listing.subcategory().equals(subcategory)) {
+                return listing.sellPrice() > 0;
+            }
+        }
+        return false;
+    }
+
     /**
      * Production entry point for a row Sell click while {@link #sellSource}
      * is {@link SellSource#INVENTORY}. Everything that needs a live game —
@@ -1497,13 +1506,14 @@ public class ShopTab implements VaultTab {
      * test, the same production/testable split {@link #runInventorySell} and
      * {@link #sellFromInventory} already use for the bulk button.
      *
-     * <p>Three ways this can fail before ever reaching the vault, all reported
+     * <p>Four ways this can fail before ever reaching the vault, all reported
      * on the row-trade status line rather than the "Sell inventory" line
      * beside it, since this <em>is</em> a row trade as far as the player is
      * concerned: no player in the world (mirrors {@link #runInventorySell}'s
      * own guard), no gamemaster permission (issue #76 — mirrors {@link
      * #runInventorySell}'s own gate, and {@code ImportTab.runImport}'s and
-     * {@code CheckoutTab.claim}'s before it), and a listing whose native item
+     * {@code CheckoutTab.claim}'s before it), a listing that pays nothing, and
+     * a listing whose native item
      * id the vault could not resolve (mirrors {@link #dispatchTrade}'s
      * status-line convention for a rejected trade, just decided locally
      * instead of by the vault).
@@ -1535,6 +1545,10 @@ public class ShopTab implements VaultTab {
                 + "(singleplayer) or operator status (server).", true);
             return;
         }
+        if (!shopPaysFor(subcategory)) {
+            setStatus("The shop does not buy " + subcategory + ", so nothing was sold.", true);
+            return;
+        }
         String nativeItemId = nativeItemIdFor(subcategory);
         if (nativeItemId == null || nativeItemId.isEmpty()) {
             setStatus("Sell failed: " + subcategory + " has no matching in-game item.", true);
@@ -1551,7 +1565,7 @@ public class ShopTab implements VaultTab {
             new ConfirmingStackAdjuster() {
                 @Override
                 public boolean playerStillHere() {
-                    return Minecraft.getInstance().player == player;
+                    return InventoryScanner.isLivingPlayer(player);
                 }
 
                 @Override
@@ -1642,17 +1656,11 @@ public class ShopTab implements VaultTab {
      * loss case this reordering cannot fully close.
      *
      * <p>One consequence of the reorder: a stack whose removal cannot be
-     * confirmed is skipped exactly as an old-world 400 rejection was (nothing
-     * was touched, so it is safe to move on to the next matching stack). An
-     * ordinary 400 <em>after</em> a confirmed removal/reduce is now reported
-     * as a loss for that portion but still lets the run continue toward the
-     * rest of {@code targetQuantity} from the remaining matching stacks — the
-     * same "one stack's refusal must not end a multi-stack sell" property a
-     * 400 always provided, just with an honest "that portion is gone" note
-     * attached now that it happens after the physical removal rather than
-     * before. Only a non-400 vault failure still ends the run early, since
-     * that is a sign the vault itself may be unhealthy rather than an
-     * ordinary per-item verdict.
+     * confirmed is skipped (nothing was credited, so it is safe to move on to
+     * the next matching stack). Any failure of the sale <em>after</em> a
+     * confirmed removal/reduce, a 400 included, is reported as a loss for that
+     * portion and ends the run: every matching stack is the same item, so the
+     * vault would refuse the next one too and that one would be lost as well.
      *
      * <p>Shares {@link #inFlight}/{@link #tradeButtons} with {@link
      * #dispatchTrade} under the row's ordinary {@code sell:<subcategory>}
@@ -1823,19 +1831,11 @@ public class ShopTab implements VaultTab {
             }
             tradeExecutor.execute(() -> {
                 boolean sold = false;
-                boolean ordinaryRefusal = false;
                 boolean saved = adjustStack.saveWorld();
                 String failureReason = null;
                 try {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell);
                     sold = true;
-                } catch (VaultApiClient.VaultApiException e) {
-                    failureReason = String.valueOf(e.getMessage());
-                    // 400 is the vault's ordinary "not sellable" verdict — see
-                    // dispatchInventorySellStack's identical branch for why that
-                    // must not abort the rest of the run even though the item
-                    // (already confirmed removed/reduced) is now genuinely lost.
-                    ordinaryRefusal = e.statusCode == 400;
                 } catch (InterruptedException e) {
                     // Re-assert rather than swallow, matching the rest of this
                     // package: this thread is the shared trade executor's, so
@@ -1847,7 +1847,6 @@ public class ShopTab implements VaultTab {
                 }
 
                 boolean finalSold = sold;
-                boolean finalOrdinaryRefusal = ordinaryRefusal;
                 String finalFailureReason = failureReason;
                 renderThreadExecutor.execute(() -> {
                     if (finalSold && !saved) {
@@ -1867,22 +1866,11 @@ public class ShopTab implements VaultTab {
                     String lossNote = "removed " + amountToSell + " " + subcategory
                         + " from your inventory, but the vault did not accept the sale ("
                         + finalFailureReason + ") — that portion may be lost, please report this";
-                    if (finalOrdinaryRefusal) {
-                        // An ordinary per-item refusal — a stale listing, a
-                        // capacity/price edge case — is exactly the kind of thing
-                        // a multi-stack sell should expect to hit for one stack
-                        // without abandoning the rest of the target quantity.
-                        lossNotes.add(lossNote);
-                        dispatchRowSellStack(client, key, subcategory, matchingStacks, index + 1, targetQuantity,
-                            soldQuantity, adjustStack, button, lossNotes, onComplete);
-                    } else {
-                        // Anything else means the vault itself may be unhealthy,
-                        // so the run stops here rather than risking the same
-                        // loss again on the next stack.
-                        lossNotes.add(lossNote);
-                        finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
-                            finalFailureReason, onComplete);
-                    }
+                    // Every matching stack is the same item, so the next one
+                    // would be refused, and lost, the same way.
+                    lossNotes.add(lossNote);
+                    finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
+                        finalFailureReason, onComplete);
                 });
             });
         });
@@ -1900,16 +1888,11 @@ public class ShopTab implements VaultTab {
      * second click on <em>this</em> row from landing while one is still
      * outstanding, exactly as it already does for a Vault-mode sell.
      *
-     * @param lossNotes issues #76/#78: one entry per stack whose removal/
-     *                   reduction was confirmed but the vault then refused
-     *                   with an ordinary 400 — reported alongside the result
-     *                   even when the run otherwise finished normally
-     *                   (non-empty {@code lossNotes} with a {@code null}
-     *                   {@code abortReason} means "reached the target, but
-     *                   lost part of one stack along the way")
-     * @param abortReason non-null when the run stopped early: a genuine vault
-     *                     failure (not an ordinary 400), a failed world
-     *                     save, or the player left
+     * @param lossNotes issues #76/#78: what was removed or reduced without the
+     *                   vault then accepting the sale
+     * @param abortReason non-null when the run stopped early: the vault refused
+     *                     or failed, the world could not be saved, or the
+     *                     player left
      */
     private void finishRowSell(
         String key,
@@ -2004,7 +1987,7 @@ public class ShopTab implements VaultTab {
         sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
-                return Minecraft.getInstance().player == player;
+                return InventoryScanner.isLivingPlayer(player);
             }
 
             @Override
@@ -2143,7 +2126,8 @@ public class ShopTab implements VaultTab {
      *   <li><b>An ordinary 400</b> ("not sellable") should be rare, because
      *       {@link #sellListedFromInventory} only passes on stacks the loaded
      *       listings buy, but a listing can change after it was loaded. That
-     *       stack is lost, and the run continues.</li>
+     *       stack is lost, and the run continues without the other stacks of
+     *       the same item.</li>
      *   <li><b>Anything else</b> (a network blip, a non-400 error) is a sign
      *       the vault itself may be unhealthy, so the run stops there rather
      *       than risking the same loss again on every remaining stack.</li>
@@ -2349,8 +2333,14 @@ public class ShopTab implements VaultTab {
                     lossNotes.add(stack.item().nativeItemId() + " (" + finalFailureReason + ")");
                     if (finalOrdinaryRefusal) {
                         // An ordinary per-item refusal: this stack is lost, but
-                        // the run continues — see the comment above.
-                        dispatchInventorySellStack(client, scanned, index + 1, remover, button,
+                        // the run continues — see the comment above. Other
+                        // stacks of the same item would be refused as well, so
+                        // they stay where they are.
+                        String refused = stack.item().nativeItemId();
+                        List<InventoryScanner.ScannedStack> rest = scanned.subList(index + 1, scanned.size()).stream()
+                            .filter(other -> !refused.equals(other.item().nativeItemId()))
+                            .toList();
+                        dispatchInventorySellStack(client, rest, 0, remover, button,
                             soldCount, skippedCount, lostCount + 1, lossNotes, onComplete);
                     } else {
                         // Anything else means the vault itself may be unhealthy,
