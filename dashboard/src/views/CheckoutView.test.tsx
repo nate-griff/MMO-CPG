@@ -83,7 +83,7 @@ describe("CheckoutView", () => {
     expect(screen.getByRole("checkbox")).toBeEnabled();
   });
 
-  it("disables Start Checkout while a checkout is in flight, and re-enables it once the request settles", async () => {
+  it("disables Start Checkout while a checkout is in flight, and drops the checked-out row once it succeeds", async () => {
     let resolveSession: (value: unknown) => void = () => {};
     const sessionResponse = new Promise((resolve) => {
       resolveSession = resolve;
@@ -120,7 +120,9 @@ describe("CheckoutView", () => {
     resolveSession({ ok: true, status: 200, json: async () => ({ id: "session-1" }) });
 
     expect(await screen.findByText(/checkout started/i)).toBeInTheDocument();
-    expect(checkoutButton).toBeEnabled();
+    // The item has left the vault: nothing to select, so nothing to submit.
+    expect(screen.queryByLabelText("Sword")).not.toBeInTheDocument();
+    expect(checkoutButton).toBeDisabled();
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -181,6 +183,9 @@ describe("CheckoutView", () => {
     await userEvent.click(screen.getByRole("button", { name: /start checkout/i }));
 
     expect(await screen.findByText("item no longer stored")).toBeInTheDocument();
+    // The selection survives a failure, so the player can try again.
+    expect(screen.getByLabelText("Sword")).toBeChecked();
+    expect(screen.getByRole("button", { name: /start checkout/i })).toBeEnabled();
     expect(onItemsChanged).not.toHaveBeenCalled();
   });
 

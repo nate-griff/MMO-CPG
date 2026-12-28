@@ -8,7 +8,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, and is being prepared for its first full release. Pre-releases up to `v0.1.2-rc.2` are tagged; they are older than `main`. See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
 ## Learn more — start with the wiki
 

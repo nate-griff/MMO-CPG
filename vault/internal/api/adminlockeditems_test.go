@@ -116,6 +116,20 @@ func TestAdminResolveLockedItem(t *testing.T) {
 	}
 }
 
+func TestAdminReturningAnEmptyLockedItemConsumesIt(t *testing.T) {
+	router, queries, admin, _ := newLockedItemsFixture(t)
+	if _, err := queries.UpdateCanonicalItemQuantity(t.Context(), db.UpdateCanonicalItemQuantityParams{ID: "item-1", Quantity: 0}); err != nil {
+		t.Fatalf("UpdateCanonicalItemQuantity: %v", err)
+	}
+	rec := postSessionJSON(t, router, admin, "/admin/locked-items/item-1/resolve", map[string]any{"action": "return"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if item := getItem(t, queries, "item-1"); item.VaultState != "Consumed" {
+		t.Errorf("state = %s, want Consumed", item.VaultState)
+	}
+}
+
 func TestAdminResolveLockedItemRejectsBadRequests(t *testing.T) {
 	router, queries, admin, _ := newLockedItemsFixture(t)
 	cases := []struct {

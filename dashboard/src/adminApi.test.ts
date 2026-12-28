@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   AdminAccessDeniedError,
+  AdminEditConflictError,
   AdminUnauthenticatedError,
   getEconomyConfig,
   putEconomyConfig,
@@ -12,10 +13,11 @@ import {
   resolveLockedItem,
 } from "./adminApi";
 
-function jsonResponse(body: unknown, status = 200) {
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(headers),
     json: async () => body,
     text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
   });
@@ -25,6 +27,7 @@ function textResponse(text: string, status: number) {
   return Promise.resolve({
     ok: status >= 200 && status < 300,
     status,
+    headers: new Headers(),
     text: async () => text,
     json: async () => {
       throw new Error("not json");
@@ -111,7 +114,7 @@ describe("adminApi", () => {
       .mockImplementationOnce(() => textResponse("buyPrice must exceed sellPrice for every listing", 400));
 
     await expect(
-      putAdminShopListings("minecraft", [{ category: "Material", subcategory: "Coal", sellPrice: 10, buyPrice: 5 }]),
+      putAdminShopListings("minecraft", [{ category: "Material", subcategory: "Coal", sellPrice: 10, buyPrice: 5 }], null),
     ).rejects.toThrow("buyPrice must exceed sellPrice for every listing");
   });
 
@@ -119,13 +122,14 @@ describe("adminApi", () => {
     const fetchMock = vi
       .fn()
       .mockImplementationOnce(() =>
-        jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }]),
+        jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }], 200, { ETag: '"v1"' }),
       );
     globalThis.fetch = fetchMock;
 
     const listings = await getAdminShopListings("minecraft");
 
-    expect(listings).toHaveLength(1);
+    expect(listings.rows).toHaveLength(1);
+    expect(listings.etag).toBe('"v1"');
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/shop/minecraft");
   });
@@ -136,11 +140,13 @@ describe("adminApi", () => {
 
     await putGameItemMappings("minecraft", [
       { nativeItemId: "minecraft:coal", category: "Material", subcategory: "Coal", baseTier: 1 },
-    ]);
+    ], null);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/game-item-mappings/minecraft");
     expect(init).toMatchObject({ method: "PUT", credentials: "include" });
+    // No known version: the header is left out rather than sent empty.
+    expect(init.headers).not.toHaveProperty("If-Match");
   });
 
   it("fetches game item mappings from the game-scoped relative path", async () => {
@@ -153,9 +159,28 @@ describe("adminApi", () => {
 
     const mappings = await getGameItemMappings("minecraft");
 
-    expect(mappings).toHaveLength(1);
+    expect(mappings.rows).toHaveLength(1);
+    expect(mappings.etag).toBeNull();
     const [url] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/game-item-mappings/minecraft");
+  });
+
+  it("sends the loaded version as If-Match and resolves to the saved one", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(() => jsonResponse({}, 200, { ETag: '"v2"' }));
+    globalThis.fetch = fetchMock;
+
+    await expect(putAdminShopListings("minecraft", [], '"v1"')).resolves.toBe('"v2"');
+
+    expect(fetchMock.mock.calls[0][1].headers).toEqual({ "Content-Type": "application/json", "If-Match": '"v1"' });
+  });
+
+  it("throws AdminEditConflictError with the vault's message on a 409 from a replace", async () => {
+    globalThis.fetch = vi.fn().mockImplementation(() => textResponse("changed after you loaded it", 409));
+
+    const save = putGameItemMappings("minecraft", [], '"v1"');
+
+    await expect(save).rejects.toBeInstanceOf(AdminEditConflictError);
+    await expect(save).rejects.toThrow("changed after you loaded it");
   });
 
   it("fetches locked items", async () => {

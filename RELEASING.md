@@ -19,7 +19,8 @@ Release candidates are numbered (`-rc.1`, `-rc.2`, ...) since a version can go t
 
 1. **Bump `mod_version` in [`adapters/minecraft/gradle.properties`](adapters/minecraft/gradle.properties)** to the version you're releasing, *without* the `v` prefix and *without* the pre-release suffix — `gradle.properties` only ever holds the bare `MAJOR.MINOR.PATCH`. For example, if you're tagging `v0.2.0-beta`, set `mod_version=0.2.0` (the same value you'd use for `v0.2.0-alpha`, `v0.2.0-rc.1`, or the eventual `v0.2.0`).
 2. **Commit that bump.** The release workflow (`.github/workflows/release.yml`) triggers purely on a `v*` tag push (`on: push: tags:`) — it has no branch restriction and checks out whatever commit the tag itself points to, so this commit does **not** need to be on `main` first. In practice: alpha/beta/rc tags are commonly cut directly from a long-running phase branch (see [AGENTS.md's workflow rules](AGENTS.md#workflow-rules) on phases living on one long-running draft PR, e.g. Phase 1's PR #19) while that phase is still being stabilized through live testing — only the eventual plain, no-suffix release should be cut from `main`, after that phase's PR has actually merged. `main` is treated as the release branch: don't merge a phase's PR into it until it's genuinely ready for that final tag.
-3. **Tag the commit and push the tag**, e.g.:
+3. **Write release notes (optional)** in `docs/releases/<tag>.md` and commit them before tagging. The workflow uses that file as the release description; without it, GitHub generates one.
+4. **Tag the commit and push the tag** with git (not the Releases page, which would create the release before the workflow can), e.g.:
    ```
    git tag v0.2.0-beta
    git push origin v0.2.0-beta
@@ -72,7 +73,8 @@ By default the player port is published on every interface and the vault reads n
 | `PLAYER_PUBLISH` (Docker Compose only) | `8080` | `127.0.0.1:8080` |
 | `CLIENT_IP_HEADER` | unset | `CF-Connecting-IP` (Cloudflare), or the header your proxy sets, such as `X-Real-IP` |
 
-- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, or with the proxy on another machine, use a firewall to get the same effect.
+- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, use a firewall to get the same effect.
+- **Docker's published ports bypass `ufw`.** A `ufw` rule on the Docker host does not block the player port ([Docker's notes](https://docs.docker.com/engine/network/packet-filtering-firewalls/)). If the proxy is on another machine, publish the port only on a private or VPN address the proxy reaches (for example `PLAYER_PUBLISH=10.0.0.5:8080`), and filter it with a firewall outside this host or with rules in Docker's `DOCKER-USER` chain.
 - **The header must be one your proxy sets itself.** A proxy that only passes on what the client sent gives no protection. For a list such as `X-Forwarded-For`, the vault reads the last entry, so it expects one proxy in front of it. With more than one, pick a header that holds the player's own address.
 - **A proxy in another container** reaches the vault over the Compose network, not through the published port.
 - **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.

@@ -40,7 +40,7 @@ The wiki (Vision, Architecture, Roadmap, Decisions, Games, Economy) is a **separ
 
 ## Current priorities
 
-- Order agreed on 2026-12-28, which replaces the order on the wiki Roadmap until that page is updated: finish and release Phase 1; automated in-game testing; clean up for going public; cross-game design ([notes](docs/superpowers/specs/2026-12-28-cross-game-translation-design.md), taking in the Phase 1.1 documents); Phase 2 (Stardew Valley); then Phases 1.5, 1.6, 3 and 4.
+- Order agreed on 2026-12-28: finish and release Phase 1; Phase 1.1 (adapter requirements), with Phase 1.5 possibly alongside; cross-game design ([notes](docs/superpowers/specs/2026-12-28-cross-game-translation-design.md)); Phase 2 (Stardew Valley); then Phases 1.6, 3 and 4. Automated in-game testing and going public are done.
 - Phase 1 (Minecraft: Vault Round-Trip) is built and merged to `main` ([PR #19](https://github.com/nate-griff/MMO-CPG/pull/19)). What remains is the release work under its milestone. Check the latest tagged pre-release (`gh release list`) rather than assuming a specific version (see [RELEASING.md](RELEASING.md#iterating-on-a-pre-release-during-active-testing)).
 - Open **Milestones** (Phase 0 through Phase 6, one per [Roadmap](../../wiki/Roadmap) phase) show what's active vs. future.
 - The [Project board](https://github.com/users/nate-griff/projects/1) shows per-issue status.

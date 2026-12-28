@@ -135,6 +135,10 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 	var total int64
 	for _, item := range items {
+		// Stop once there is enough, so that the sum cannot overflow.
+		if total >= req.Quantity {
+			break
+		}
 		total += item.Quantity
 	}
 	if total < req.Quantity {
@@ -413,20 +417,6 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "insufficient balance", http.StatusBadRequest)
 		return
 	}
-	used, err := txQueries.CountStoredItemsByOwner(r.Context(), playerID)
-	if err != nil {
-		http.Error(w, "failed to check capacity", http.StatusInternalServerError)
-		return
-	}
-	cap, err := txQueries.GetVaultCapacityByPlayerID(r.Context(), playerID)
-	if err != nil {
-		http.Error(w, "failed to load capacity", http.StatusInternalServerError)
-		return
-	}
-	if !economy.HasCapacity(used, cap.Slots) {
-		http.Error(w, "vault full", http.StatusBadRequest)
-		return
-	}
 
 	newWallet, err := txQueries.DebitWallet(r.Context(), db.DebitWalletParams{Amount: cost, PlayerID: playerID})
 	if err != nil {
@@ -451,13 +441,38 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err == nil:
+		// Same backstop as import's stacking add: unreachable in practice, and
+		// a server error rather than a wrapped quantity if it ever is reached.
+		newQuantity, ok := economy.SafeAdd(existing.Quantity, req.Quantity)
+		if !ok {
+			log.Printf("stacking purchase onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, req.Quantity)
+			http.Error(w, "failed to stack purchased item", http.StatusInternalServerError)
+			return
+		}
 		if _, err := txQueries.UpdateCanonicalItemQuantity(r.Context(), db.UpdateCanonicalItemQuantityParams{
-			ID: existing.ID, Quantity: existing.Quantity + req.Quantity,
+			ID: existing.ID, Quantity: newQuantity,
 		}); err != nil {
 			http.Error(w, "failed to stack purchased item", http.StatusInternalServerError)
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
+		// Only a new row takes a slot, so a full vault can still buy more of
+		// a stack it already holds (handled above). Refusing here is safe
+		// after the debit: the deferred rollback undoes it.
+		used, err := txQueries.CountStoredItemsByOwner(r.Context(), playerID)
+		if err != nil {
+			http.Error(w, "failed to check capacity", http.StatusInternalServerError)
+			return
+		}
+		cap, err := txQueries.GetVaultCapacityByPlayerID(r.Context(), playerID)
+		if err != nil {
+			http.Error(w, "failed to load capacity", http.StatusInternalServerError)
+			return
+		}
+		if !economy.HasCapacity(used, cap.Slots) {
+			http.Error(w, "vault full", http.StatusBadRequest)
+			return
+		}
 		// The listing's base tier comes from the catalog, the same
 		// ReverseLookup call List makes above, resolved inside this
 		// transaction (txQueries, not h.Queries). A missing mapping degrades
