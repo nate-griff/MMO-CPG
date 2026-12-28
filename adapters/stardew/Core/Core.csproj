@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- No game or SMAPI references here, so this builds and tests anywhere. -->
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Stardew Valley runs on .NET 6, which is out of support. -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <AssemblyName>MmoCpg.Stardew.Core</AssemblyName>
+    <RootNamespace>MmoCpg.Stardew.Core</RootNamespace>
+  </PropertyGroup>
+</Project>
