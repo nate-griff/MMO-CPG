@@ -405,6 +405,15 @@ public class VaultApiClient {
             this.body = body;
         }
 
+        /**
+         * Whether this is the vault's final refusal of a close report: it gave
+         * the session up, and nothing the report could settle is left. The
+         * vault's other 409s are plain text, so the JSON tells them apart.
+         */
+        public boolean isAbandonedSession() {
+            return statusCode == 409 && body != null && body.contains("\"error\":\"session was abandoned");
+        }
+
         /** The message is drawn on screen, and a proxy in front of the vault can answer with a whole page. */
         private static String forDisplay(String body) {
             String text = String.valueOf(body).strip();

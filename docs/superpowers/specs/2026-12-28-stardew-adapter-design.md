@@ -62,16 +62,18 @@ The box is checked against `GET /api/shop/stardew` when a stack goes in, since `
 1. The player buys in game or on the dashboard. A purchase creates a vault item; checkout creates a session.
 2. In game the player orders the delivery. The mod writes the session id, claim id and farm (the save folder name) to its own file outside the save, then claims. While that farm is loaded it heartbeats from a timer that touches no game state.
 3. At `Saving`, the mod puts the goods into a **sealed parcel** in the save data, naming the session. If the vault has already said the session is no longer active, it cancels the delivery and makes no parcel.
-4. After `Saved`, it reconciles with quantity 0 for what is in the parcel. A 200 unseals the parcel. A final refusal (404, abandoned, or claimed by another client) discards it. No answer leaves it sealed, to retry.
+4. After `Saved`, it reads the session (`GET /api/sessions/{id}`). If it is `Active`, the mod heartbeats and, only on a 200, reconciles with quantity 0 for what is in the parcel; a 200 to that report unseals it. If the session is `Reconciled`, an earlier report landed without its answer, so the parcel unseals, unless the mod has recorded a full return. If it is abandoned, the mod discards the parcel and reports the full quantities. A final refusal (404, or claimed by another client) discards it. No answer leaves it sealed, to retry from the read.
+
+   The mod never reports quantity 0 to an abandoned session. The vault applies such a late report only to the items still `Locked`, and its 200 does not say which those were, so an item an admin had already returned would be in the parcel too.
 5. The next morning, or once the vault has answered, the player opens the parcel. That move happens wholly inside the save, so the vault is not involved.
 
 | What goes wrong | What the mod does |
 |---|---|
 | Quit to title before the parcel is saved | Reconcile the full quantities: everything stays in the vault |
 | Crash before the save | When **the same farm** next loads there is no parcel, so reconcile the full quantities |
-| Crash after the save, before reconcile | When the same farm loads it has a sealed parcel, so reconcile quantity 0 |
+| Crash after the save, before reconcile | When the same farm loads it has a sealed parcel, so settle it as in step 4 |
 | Another farm is loaded in between | Leave the delivery alone: no heartbeat, no reconcile |
-| The vault hears nothing for over 5 minutes (crash, sleeping computer, outage) | The items are `Locked`. Drop the delivery: no new parcel, and discard a sealed one. An admin returns them |
+| The vault hears nothing for over 5 minutes (crash, sleeping computer, outage) | The items are `Locked`. Drop the delivery: no new parcel, discard a sealed one, and report the full quantities, which returns what is still `Locked` |
 
 Returning `Locked` items is safe, because a sealed parcel never opens once the session is abandoned. The mod tells the player that the delivery was cancelled.
 
@@ -127,7 +129,7 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | Rules | Stardew |
 |---|---|
 | CON-1 | Sales remove, confirm, save, then call. No gear import in v1 |
-| CON-2, 3, 6, 7 | Claim before the parcel; report every item; heartbeat only an open claim; unseal only on 200, and drop the delivery on a final refusal |
+| CON-2, 3, 6, 7 | Claim before the parcel; report every item; heartbeat only an open claim; report quantity 0 only to an `Active` session; unseal only once that report is in, and drop the delivery on a final refusal |
 | CON-4, 5 | The parcel is mod data with no size limit, so there is nothing sent but unseen |
 | CON-8 | Request keys on sell and buy (needs #104) |
 | CON-9 to 12 | Vault ids only; no equipment, so no wear or enchantments to restore yet |
