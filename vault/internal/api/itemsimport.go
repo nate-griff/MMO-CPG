@@ -337,39 +337,9 @@ func importOneTx(
 	mapping db.GameItemMapping,
 	opts ...importOption,
 ) (models.CanonicalItem, *importRejection, error) {
-	enchantLevels := make([]int64, len(item.Enchantments))
-	for i, e := range item.Enchantments {
-		enchantLevels[i] = e.Level
-	}
-	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
-
-	// Store the levels the item really has. The tier above is capped, but these
-	// tags are what a claim rebuilds the item from, so capping them too would
-	// strip enchantments on every round trip. The bound only rejects nonsense.
-	tags := make([]string, len(item.Enchantments))
-	for i, e := range item.Enchantments {
-		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, min(max(e.Level, 0), maxStoredEnchantLevel))
-	}
-
-	stats := models.Stats{}
-	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {
-		// Clamped to [0,1] like a heartbeat's report (applyLiveState): the
-		// fraction goes back to the adapter as is when the item is claimed.
-		durability := min(max(float64(*item.CurrentDurability)/float64(*item.MaxDurability), 0), 1)
-		stats.Durability = &durability
-	}
-	statsJSON, err := json.Marshal(stats)
+	params, err := importedItemParams(playerID, gameID, item, mapping)
 	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item stats: %w", err)
-	}
-	tagsJSON, err := json.Marshal(tags)
-	if err != nil {
-		return models.CanonicalItem{}, nil, fmt.Errorf("failed to encode item tags: %w", err)
-	}
-
-	quantity := item.Quantity
-	if quantity < 1 {
-		quantity = 1
+		return models.CanonicalItem{}, nil, err
 	}
 
 	// Only resources Minecraft itself treats as stackable can merge: any
@@ -380,7 +350,7 @@ func importOneTx(
 	if !mapping.MaxDurability.Valid {
 		existing, err := txQueries.GetStoredItemByOwnerAndShape(ctx, db.GetStoredItemByOwnerAndShapeParams{
 			OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
-			Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), TagsJson: string(tagsJSON),
+			Tier: params.Tier, Material: mapping.Material, StatsJson: params.StatsJson, TagsJson: params.TagsJson,
 			OriginGame: gameID,
 		})
 		switch {
@@ -393,9 +363,9 @@ func importOneTx(
 			// and 500'd via the returned error -- rather than a normal
 			// rejection, and rather than the silent wrap to a negative
 			// stored quantity that #64 originally reported.
-			newQuantity, ok := economy.SafeAdd(existing.Quantity, quantity)
+			newQuantity, ok := economy.SafeAdd(existing.Quantity, params.Quantity)
 			if !ok {
-				return models.CanonicalItem{}, nil, fmt.Errorf("stacking import onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, quantity)
+				return models.CanonicalItem{}, nil, fmt.Errorf("stacking import onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, params.Quantity)
 			}
 			updated, err := txQueries.UpdateCanonicalItemQuantity(ctx, db.UpdateCanonicalItemQuantityParams{
 				ID: existing.ID, Quantity: newQuantity,
@@ -439,8 +409,8 @@ func importOneTx(
 		// The same fields GetStoredItemByOwnerAndShape matches on.
 		full = !slices.ContainsFunc(checkedOut, func(row db.CanonicalItem) bool {
 			return row.Category == mapping.Category && row.Subcategory == mapping.Subcategory &&
-				row.Tier == tier && row.Material.String == mapping.Material.String &&
-				row.StatsJson == string(statsJSON) && row.TagsJson == string(tagsJSON) &&
+				row.Tier == params.Tier && row.Material.String == mapping.Material.String &&
+				row.StatsJson == params.StatsJson && row.TagsJson == params.TagsJson &&
 				row.OriginGame == gameID
 		})
 	}
@@ -448,11 +418,7 @@ func importOneTx(
 		return models.CanonicalItem{}, &importRejection{NativeItemID: item.NativeItemID, Reason: "vault full"}, nil
 	}
 
-	row, err := txQueries.CreateCanonicalItem(ctx, db.CreateCanonicalItemParams{
-		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
-		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
-		OriginGame: gameID, OriginItemID: item.NativeItemID, TagsJson: string(tagsJSON),
-	})
+	row, err := txQueries.CreateCanonicalItem(ctx, params)
 	if err != nil {
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to mint item: %w", err)
 	}
@@ -462,4 +428,51 @@ func importOneTx(
 		return models.CanonicalItem{}, nil, fmt.Errorf("failed to convert minted item: %w", err)
 	}
 	return canonicalItem, nil, nil
+}
+
+// importedItemParams works out the vault row for one item reported by a game,
+// with a new id.
+func importedItemParams(
+	playerID, gameID string, item importItemRequest, mapping db.GameItemMapping,
+) (db.CreateCanonicalItemParams, error) {
+	enchantLevels := make([]int64, len(item.Enchantments))
+	for i, e := range item.Enchantments {
+		enchantLevels[i] = e.Level
+	}
+	tier := economy.ComputeTier(mapping.BaseTier, enchantLevels)
+
+	// Store the levels the item really has. The tier above is capped, but these
+	// tags are what a claim rebuilds the item from, so capping them too would
+	// strip enchantments on every round trip. The bound only rejects nonsense.
+	tags := make([]string, len(item.Enchantments))
+	for i, e := range item.Enchantments {
+		tags[i] = fmt.Sprintf("enchant:%s:%d", e.ID, min(max(e.Level, 0), maxStoredEnchantLevel))
+	}
+
+	stats := models.Stats{}
+	if item.CurrentDurability != nil && item.MaxDurability != nil && *item.MaxDurability > 0 {
+		// Clamped to [0,1] like a heartbeat's report (applyLiveState): the
+		// fraction goes back to the adapter as is when the item is claimed.
+		durability := min(max(float64(*item.CurrentDurability)/float64(*item.MaxDurability), 0), 1)
+		stats.Durability = &durability
+	}
+	statsJSON, err := json.Marshal(stats)
+	if err != nil {
+		return db.CreateCanonicalItemParams{}, fmt.Errorf("failed to encode item stats: %w", err)
+	}
+	tagsJSON, err := json.Marshal(tags)
+	if err != nil {
+		return db.CreateCanonicalItemParams{}, fmt.Errorf("failed to encode item tags: %w", err)
+	}
+
+	quantity := item.Quantity
+	if quantity < 1 {
+		quantity = 1
+	}
+
+	return db.CreateCanonicalItemParams{
+		ID: uuid.NewString(), OwnerID: playerID, Category: mapping.Category, Subcategory: mapping.Subcategory,
+		Tier: tier, Material: mapping.Material, StatsJson: string(statsJSON), Quantity: quantity,
+		OriginGame: gameID, OriginItemID: item.NativeItemID, TagsJson: string(tagsJSON),
+	}, nil
 }
