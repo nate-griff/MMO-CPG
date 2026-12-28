@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -263,10 +264,25 @@ public class VaultApiClient {
         if (resp.statusCode() >= 400) {
             throw new VaultApiException(resp.statusCode(), resp.body());
         }
+        // Checked for every call, because one whose answer is not parsed would
+        // otherwise take a redirect or a proxy's web page for success.
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new VaultApiException(resp.statusCode(),
+                "the vault address redirects elsewhere; set it to the final address");
+        }
+        if (isWebPage(resp)) {
+            throw new VaultApiException(resp.statusCode(), "the answer was a web page, not the vault");
+        }
         if (responseType == Void.class) {
             return null;
         }
         return gson.fromJson(resp.body(), responseType);
+    }
+
+    private static boolean isWebPage(HttpResponse<String> resp) {
+        return resp.headers().firstValue("Content-Type")
+            .map(type -> type.trim().toLowerCase(Locale.ROOT).startsWith("text/html"))
+            .orElse(false);
     }
 
     private static long elapsedMillis(long startNanos) {
@@ -373,6 +389,11 @@ public class VaultApiClient {
             response = request("POST", "/api/sessions/" + sessionId + "/claim", Map.of("claimId", claimId),
                 ClaimResponse.class);
         } catch (JsonParseException e) {
+            response = null;
+        } catch (VaultApiException e) {
+            if (e.statusCode < 200 || e.statusCode >= 300) {
+                throw e;
+            }
             response = null;
         }
         // A vault without this route can answer 200 with its web page, so only

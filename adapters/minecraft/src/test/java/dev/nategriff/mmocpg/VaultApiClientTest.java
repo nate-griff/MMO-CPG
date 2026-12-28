@@ -343,6 +343,41 @@ class VaultApiClientTest {
         assertEquals(404, ex.statusCode);
     }
 
+    /** Calls that return nothing must not read an answer from something other than the vault as success. */
+    @Test
+    void aRedirectIsAFailureEvenWhenNoBodyIsExpected() {
+        server.createContext("/api/shop/minecraft/sell-direct", exchange -> {
+            exchange.getResponseHeaders().set("Location", "https://vault.example.com/");
+            exchange.sendResponseHeaders(301, -1);
+            exchange.close();
+        });
+
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.sellDirectItem("minecraft", "minecraft:coal", 1));
+        assertEquals(301, ex.statusCode);
+        assertTrue(ex.getMessage().contains("redirects"), ex.getMessage());
+    }
+
+    @Test
+    void aWebPageIsAFailureEvenWhenNoBodyIsExpected() {
+        server.createContext("/api/sessions/session-1/", exchange -> {
+            byte[] body = "<!doctype html><html></html>".getBytes();
+            exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.reconcile("session-1", List.of(), "claim-1"));
+        assertTrue(ex.getMessage().contains("web page"), ex.getMessage());
+
+        VaultApiClient.VaultApiException claim = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.claimSession("session-1", "claim-1"));
+        assertEquals(404, claim.statusCode, "a vault without the claim route still reads as one that refused it");
+    }
+
     @Test
     void linkStartThrowsVaultApiExceptionOnHttpError() {
         server.createContext("/api/adapter/link/start", exchange -> {
