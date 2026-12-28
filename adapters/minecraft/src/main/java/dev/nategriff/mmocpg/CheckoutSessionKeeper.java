@@ -450,9 +450,13 @@ public class CheckoutSessionKeeper {
                     "skipping disconnect reconcile for session {} -- a claim is still in flight for it", sessionId);
                 return;
             }
-            // The claim id makes the vault refuse this if another game window
-            // has claimed the session and is giving its items out.
-            client.reconcile(sessionId, List.of(), PendingReconcileTracker.INSTANCE.claimIdFor(sessionId));
+            // Without a claim id the vault refuses this if anyone has claimed
+            // the session by the time it arrives: another game window, or this
+            // one after rejoining. Only a claim whose answer was lost needs the
+            // id, because the vault may have recorded it.
+            String claimId = PendingReconcileTracker.INSTANCE.isClaimUnresolved(sessionId)
+                ? PendingReconcileTracker.INSTANCE.claimIdFor(sessionId) : null;
+            client.reconcile(sessionId, List.of(), claimId);
         } catch (VaultApiClient.VaultApiException e) {
             if (e.statusCode != HTTP_NOT_FOUND) {
                 MmoCpgMod.LOGGER.debug("disconnect reconcile failed", e);

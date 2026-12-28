@@ -1127,7 +1127,7 @@ public class ShopTab implements VaultTab {
             // Button.OnPress hands back the button that was pressed, which is
             // how runInventorySell disables it after a run that sold something,
             // the same way ImportTab's does.
-            this::runInventorySell
+            this::startInventorySell
         ).bounds(
             inventorySellButtonLeft(),
             QUANTITY_SELECTOR_Y,
@@ -1947,6 +1947,65 @@ public class ShopTab implements VaultTab {
      */
     record InventorySellResult(int soldCount, int skippedCount, int lostCount, String abortReason) {}
 
+    /** What "Sell inventory" does: re-reads the shop, then sells for the same player. */
+    private void startInventorySell(Button button) {
+        VaultScreen currentScreen = this.screen;
+        if (currentScreen == null) {
+            return;
+        }
+        LocalPlayer player = Minecraft.getInstance().player;
+        withCurrentListings(currentScreen.client(), button, current -> {
+            if (Minecraft.getInstance().player != player) {
+                setInventorySellStatus("You left the world or died, so nothing was sold.", true);
+                return;
+            }
+            runInventorySell(button, current);
+        });
+    }
+
+    /**
+     * Fetches what the shop buys now and passes it to {@code next} on the render
+     * thread. The listings on screen date from when the tab was opened, and a
+     * stack is removed before the vault can refuse it. If the fetch fails or the
+     * tab has been rebuilt since, {@code next} is not called.
+     */
+    void withCurrentListings(
+        VaultApiClient client, Button button, Consumer<List<VaultApiClient.ShopListing>> next
+    ) {
+        int myGeneration = buildGeneration;
+        button.active = false;
+        setInventorySellStatus("Checking what the shop buys...", false);
+        fetchExecutor.execute(() -> {
+            List<VaultApiClient.ShopListing> fetched = null;
+            String failure = null;
+            try {
+                fetched = client.getShopListing(GAME_ID);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                failure = "interrupted";
+            } catch (Exception e) {
+                failure = String.valueOf(e.getMessage());
+            }
+            List<VaultApiClient.ShopListing> current = fetched;
+            String finalFailure = failure;
+            renderThreadExecutor.execute(() -> {
+                if (myGeneration != buildGeneration) {
+                    return;
+                }
+                button.active = !inventorySellInFlight;
+                String busy = InventoryBusy.running();
+                if (busy != null) {
+                    setInventorySellStatus(InventoryBusy.waitMessage(busy), true);
+                } else if (finalFailure != null) {
+                    setInventorySellStatus(
+                        "Could not check what the shop buys, so nothing was sold: " + finalFailure, true);
+                } else {
+                    next.accept(current);
+                }
+            });
+        });
+    }
+
     /**
      * Scans the player's inventory and hands the whole thing to
      * {@link #sellFromInventory}. The production half of the pair: everything
@@ -1957,7 +2016,7 @@ public class ShopTab implements VaultTab {
      * reason {@link ImportTab#runImport} spells out: a snapshot taken when the
      * tab was opened may already be stale by the time the player clicks.
      */
-    private void runInventorySell(Button button) {
+    private void runInventorySell(Button button, List<VaultApiClient.ShopListing> current) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
             return;
@@ -1984,7 +2043,7 @@ public class ShopTab implements VaultTab {
             expected.put(stack.slotIndex(), stack.item());
         }
         IntegratedServer server = WorldSave.hostedServer();
-        sellListedFromInventory(currentScreen.client(), scanned, new ConfirmingRemover() {
+        sellListedFromInventory(currentScreen.client(), current, scanned, new ConfirmingRemover() {
             @Override
             public boolean playerStillHere() {
                 return InventoryScanner.isLivingPlayer(player);
@@ -2009,11 +2068,7 @@ public class ShopTab implements VaultTab {
         }, button, result -> { });
     }
 
-    /**
-     * Sells only what the loaded listings buy. A stack is removed before the
-     * vault is asked, so anything the shop would refuse has to be left out here.
-     * Worn equipment is never sold. With no listings loaded, nothing is.
-     */
+    /** The run below, against the listings this tab has loaded. */
     void sellListedFromInventory(
         VaultApiClient client,
         List<InventoryScanner.ScannedStack> scanned,
@@ -2021,12 +2076,29 @@ public class ShopTab implements VaultTab {
         Button button,
         Consumer<InventorySellResult> onComplete
     ) {
-        if (listingsLoading || listings.isEmpty()) {
+        sellListedFromInventory(
+            client, listingsLoading ? List.of() : listings, scanned, remover, button, onComplete);
+    }
+
+    /**
+     * Sells only what {@code current} buys. A stack is removed before the
+     * vault is asked, so anything the shop would refuse has to be left out here.
+     * Worn equipment is never sold. With no listings, nothing is.
+     */
+    void sellListedFromInventory(
+        VaultApiClient client,
+        List<VaultApiClient.ShopListing> current,
+        List<InventoryScanner.ScannedStack> scanned,
+        ConfirmingRemover remover,
+        Button button,
+        Consumer<InventorySellResult> onComplete
+    ) {
+        if (current.isEmpty()) {
             setInventorySellStatus("The shop's listings are not loaded, so nothing was sold.", true);
             return;
         }
         Set<String> bought = new HashSet<>();
-        for (VaultApiClient.ShopListing listing : listings) {
+        for (VaultApiClient.ShopListing listing : current) {
             if (listing.nativeItemId() != null && listing.sellPrice() > 0) {
                 bought.add(listing.nativeItemId());
             }

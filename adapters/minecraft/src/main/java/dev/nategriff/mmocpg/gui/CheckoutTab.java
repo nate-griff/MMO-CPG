@@ -2068,6 +2068,12 @@ public class CheckoutTab implements VaultTab {
             statusMessage = "A claim is already in progress for this session — please wait for it to finish.";
             return;
         }
+        if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(sessionId) != null) {
+            // A Claim button drawn before another tab's claim finished.
+            button.active = false;
+            statusMessage = "These items were already given to you. Reopen this tab to finish closing the session.";
+            return;
+        }
         String busy = InventoryBusy.running();
         if (busy != null) {
             statusMessage = InventoryBusy.waitMessage(busy);
@@ -3012,7 +3018,10 @@ public class CheckoutTab implements VaultTab {
             return CloseSessionResult.failure(null);
         } catch (VaultApiClient.VaultApiException e) {
             status.append(" (warning: failed to close vault session — ").append(e.getMessage()).append(')');
-            return new CloseSessionResult(false, e.statusCode,
+            // Only the vault's own 404 says the session is gone. One from
+            // something in front of it must not drop what was given out.
+            Integer vaultStatusCode = e.statusCode == 404 && !isUnknownSessionBody(e.body) ? null : e.statusCode;
+            return new CloseSessionResult(false, vaultStatusCode,
                 e.statusCode == 409 && isAbandonedConflictBody(e.body),
                 e.statusCode == 409 && isClaimedElsewhereBody(e.body));
         } catch (Exception e) {
@@ -3053,6 +3062,11 @@ public class CheckoutTab implements VaultTab {
      */
     private static boolean isAbandonedConflictBody(String body) {
         return body != null && body.contains("\"error\":\"session was abandoned");
+    }
+
+    /** The vault's 404 for a session it has no record of; see {@code Reconcile} in {@code sessions.go}. */
+    private static boolean isUnknownSessionBody(String body) {
+        return body != null && body.strip().equals("session not found");
     }
 
     /** The vault's third 409: the session was claimed with a different claim id. */
