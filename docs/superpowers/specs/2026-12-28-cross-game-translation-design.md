@@ -36,6 +36,7 @@ The vault owns one list of item types (category, subcategory, material, base tie
 - **One saved copy, from the item's originating game,** of its full native state. The vault treats it as opaque, limits its size, and returns it only to that game. Other games never change it. Their versions are built from the record and that game's table, and discarded when the item returns.
 - **Identity survives a trip.** Instead of `Consumed`, a claimed item becomes "out in game X". The adapter stamps the native item with the vault id and a one-time code (custom item data in Minecraft, `modData` in Stardew Valley). Importing it again uses up the code and returns the same record. A reused code never returns the saved copy.
 - **Stacked goods cannot carry a stamp.** They are one-way: used up on claim, and created again on import.
+- **Losses carry home.** Wear, use and destruction abroad apply to the record. On return from the originating game, the item's current state replaces the saved copy.
 - **Trust.** A client-side adapter can forge whatever it sends. Record what vouched for each item and coin, and enforce it before there is a shared server.
 
 ### Coins
