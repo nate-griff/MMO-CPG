@@ -366,7 +366,8 @@ type sessionItemResponse struct {
 // missing or its stored JSON is malformed, which is a real integrity problem
 // rather than an ordinary "this game's catalog doesn't cover this item"
 // mismatch, and papering over it here would hide a bug instead of a known
-// operational gap.
+// operational gap. The one exception is a missing row in a session that is no
+// longer Active, which is ordinary: see below.
 func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.CheckoutSession) ([]sessionItemResponse, error) {
 	itemIDs, err := parseSessionItemIDs(session)
 	if err != nil {
@@ -375,6 +376,11 @@ func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.Check
 	results := make([]sessionItemResponse, 0, len(itemIDs))
 	for _, itemID := range itemIDs {
 		row, err := h.Queries.GetCanonicalItemByID(ctx, itemID)
+		if errors.Is(err, sql.ErrNoRows) && session.Status != "Active" {
+			// The session is over, so the item was the player's to sell, and
+			// selling a whole stack deletes its row.
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

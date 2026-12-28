@@ -326,6 +326,45 @@ func TestGetSessionOmitsUnmappedItemButReturnsTheRest(t *testing.T) {
 	}
 }
 
+// A finished session stays readable after the player sells what came home from
+// it, which deletes the item's row.
+func TestGetFinishedSessionOmitsAnItemSoldSince(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, _ := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "d-1", Username: "tester"})
+	queries.CreateWallet(t.Context(), player.ID)
+	if _, err := sqlDB.Exec(insertStoredCoalStack, "item-sold", player.ID, 10); err != nil {
+		t.Fatalf("seeding coal: %v", err)
+	}
+	if _, err := sqlDB.Exec(insertStoredDiamondSword, "item-kept", player.ID); err != nil {
+		t.Fatalf("seeding sword: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+	sessionID := createSessionForItems(t, router, cookie, "item-sold", "item-kept")
+	if rec := postSessionJSON(t, router, cookie, "/api/sessions/"+sessionID+"/reconcile", map[string]any{}); rec.Code != http.StatusOK {
+		t.Fatalf("reconcile: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := postSell(t, router, cookie, "Coal", 10); rec.Code != http.StatusOK {
+		t.Fatalf("sell: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec := getPath(router, cookie, "/api/sessions/"+sessionID)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		Status string `json:"status"`
+		Items  []struct {
+			NativeItemID string `json:"nativeItemId"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding session %q: %v", rec.Body.String(), err)
+	}
+	if got.Status != "Reconciled" || len(got.Items) != 1 || got.Items[0].NativeItemID != "minecraft:diamond_sword" {
+		t.Errorf("expected a Reconciled session with only the sword, got %+v", got)
+	}
+}
+
 // TestCreateSessionRejectsItemsNotOwnedByCaller is the core anti-dupe guard:
 // itemIds arrive from the client, so ownership is re-checked server-side and a
 // foreign item must neither be checked out nor leak into a session.
