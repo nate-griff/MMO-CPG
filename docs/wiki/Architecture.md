@@ -223,7 +223,7 @@ Confirmed decision: **self-hostable from day one**, but scoped narrowly for MVP 
 Practical implications for "not a weekend project to set up":
 - The vault ships as a single self-contained Go binary in a Docker image, run with the repo's one-file `docker-compose.yml`. The player dashboard and the admin app are both embedded in that binary — no separate web server or Node process.
 - Storage is embedded SQLite, kept on a Docker volume — no separate database server. SQLite is the only supported store today; a Postgres option remains a possible future addition, not something that exists yet.
-- One `.env` is the only required configuration: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `BASE_URL`, and `ADMIN_BASE_URL` (required even for local-only use, since it's baked into the admin login's redirect URI). Everything else is optional: `PORT` (default 8080), `ADMIN_PORT` (8081), `DB_PATH`, and `ADMIN_DISCORD_IDS`.
+- One `.env` is the only required configuration: `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `BASE_URL`, and `ADMIN_BASE_URL` (required even for local-only use, since it's baked into the admin login's redirect URI). Everything else is optional: `PORT` (default 8080), `ADMIN_PORT` (8081), `DB_PATH`, `ADMIN_DISCORD_IDS`, and the two [proxy settings](Self-Hosting#putting-it-on-the-internet) `CLIENT_IP_HEADER` and `PLAYER_PUBLISH`.
 - Database schema and seed-data changes ship as numbered migrations that run automatically on startup. They're tracked by number, not content, so an edit to a migration that has already been applied would never reach an existing database — a change to an already-shipped one goes in a new migration instead. See [Self-Hosting](Self-Hosting#upgrading) for what that means when you upgrade.
 - The Minecraft mod is published on the repository's [Releases page](https://github.com/nate-griff/MMO-CPG/releases); mod platforms such as Modrinth or CurseForge are a possible later step. It just needs the vault's URL configured.
 - The [Admin Backend](#admin-backend) is unreachable by default and takes three deliberate steps to expose: set `ADMIN_BASE_URL` to its own public origin, register its callback as a second Discord redirect URI, and point a reverse proxy at `ADMIN_PORT`. Skip any one and it stays private to the host — there's no partial or degraded state. Details on [Self-Hosting](Self-Hosting).
@@ -233,7 +233,7 @@ Practical implications for "not a weekend project to set up":
 
 ## 6. API sketch (vault service, REST)
 
-As on `main` for `v0.1.2`; the import preview, claim and locked-item routes are newer than `v0.1.2-rc.2`. Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds).
+As on `main` for `v0.1.2`; the import preview, claim, unlink and locked-item routes are newer than `v0.1.2-rc.2`. Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds). Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused.
 
 ```
 GET    /healthz                                  # liveness
@@ -250,14 +250,15 @@ POST   /api/adapter/link/poll                    # mod polls until the code is c
 GET    /api/shop/{gameId}                        # public price list for a game
 
 # Guarded (session cookie or adapter token)
-POST   /api/players/me/link-device               # dashboard confirms a mod's code
+POST   /api/players/me/link-device               # dashboard confirms a mod's code (dashboard sign-in only)
+POST   /api/players/me/adapter-tokens/revoke     # unlink all games (dashboard sign-in only)
 GET    /api/players/me                           # current player profile
 GET    /api/players/me/items                     # owned CanonicalItems
 POST   /api/players/me/items/import              # adapter reports native items; vault mints CanonicalItems
 POST   /api/players/me/items/import/preview      # which stacks the vault would accept, before any are removed
 GET    /api/players/me/wallet                    # coin balance
 GET    /api/players/me/vault-capacity            # slots used / total
-POST   /api/players/me/vault-capacity/purchase   # buy more slots with coins
+POST   /api/players/me/vault-capacity/purchase   # buy more slots with coins (dashboard sign-in only)
 GET    /api/players/me/sessions/active           # the player's active checkout session, if any
 POST   /api/games/{gameId}/eligibility           # which items would a game accept, and why not
 POST   /api/sessions                             # create a CheckoutSession
@@ -287,7 +288,7 @@ GET  /admin/locked-items                         # items the vault could not acc
 POST /admin/locked-items/{id}/resolve            # return to the vault, or discard
 ```
 
-Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. There is no version check, so two admins editing the same list at once means the last save wins — see [Admin Dashboard](Admin-Dashboard#editing-safely).
+Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. A save built on an older copy of the list is refused with `409` (`ETag` and `If-Match`); a `PUT` without `If-Match` still overwrites. See [Admin Dashboard](Admin-Dashboard#editing-safely).
 
 ## 7. Trade-offs made explicit
 

@@ -63,6 +63,8 @@ Use an `https://` address for any vault that isn't on your own machine — the v
 
 Linking only needs to happen once per Minecraft installation/profile — the mod saves its link in its config folder, not in any one world, so it carries across all your worlds.
 
+A link works only with the vault address it was made for, and lapses after 90 days unused; link again if it does. **Unlink all games** on the dashboard revokes every link. Don't unlink in the middle of a checkout, or its items can end up Locked until an admin returns them. The mod warns you if a vault on another machine uses `http://`, because your link would be sent unencrypted.
+
 ## Using it in-game
 
 ### My Vault

@@ -27,7 +27,7 @@ Running your own vault: what you need, the one `.env` file that configures it, h
    | `BASE_URL` | The public address players use to reach the vault, exactly as they type it — e.g. `http://localhost:8080` locally, `https://vault.example.com` in production. It's baked into the Discord login's redirect address, so it has to match what you register in step 3. |
    | `ADMIN_BASE_URL` | The admin dashboard's own address, e.g. `http://localhost:8081`. **Required even if you never use the admin dashboard**, because it's baked into that login's redirect address at startup. |
 
-   Optional: `PORT` (default `8080`), `ADMIN_PORT` (default `8081`), `DB_PATH` (default `vault.db`, which is `/data/vault.db` inside the container), and `ADMIN_DISCORD_IDS` (see [below](#exposing-the-admin-surface)).
+   Optional: `PORT` (default `8080`), `ADMIN_PORT` (default `8081`), `DB_PATH` (default `vault.db`, which is `/data/vault.db` inside the container), `ADMIN_DISCORD_IDS` (see [below](#exposing-the-admin-surface)), and the two [proxy settings](#putting-it-on-the-internet).
 
 3. **Register the login address with Discord.** In your Discord application's OAuth2 settings, add this exact redirect: `<BASE_URL>/auth/discord/callback` (for example `http://localhost:8080/auth/discord/callback`). Discord rejects any redirect that isn't pre-registered, and a mismatch shows up as a "redirect_uri" error on login.
 
@@ -51,6 +51,13 @@ The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudfla
 
 - Set `BASE_URL` to the **public HTTPS address**, and register `<BASE_URL>/auth/discord/callback` with Discord.
 - The mod talks HTTP/2 to `https://` addresses and HTTP/1.1 to `http://` ones. HTTP/2 is negotiated between the mod and *your proxy*; the proxy can speak plain HTTP/1.1 to the vault. The vault doesn't need to see HTTP/2 at all.
+
+Behind a proxy or tunnel on the same machine, two optional settings help. Set them together:
+
+- `PLAYER_PUBLISH=127.0.0.1:8080` (Docker Compose only) keeps the player port off the network, so the proxy is the only way in.
+- `CLIENT_IP_HEADER` names the header your proxy puts the player's address in, such as `CF-Connecting-IP` for Cloudflare. It is only safe when nothing can reach the vault except through the proxy.
+
+With the proxy on another machine, use a firewall instead, and note that [ports published by Docker bypass ufw](https://docs.docker.com/engine/network/packet-filtering-firewalls/). The details are in [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#self-hosting-behind-a-reverse-proxy-or-tunnel). Neither setting has been tried with a real tunnel yet.
 
 By default only port `8080` is published to the network. The admin port is published on the host's loopback interface only (`127.0.0.1:8081`).
 
@@ -77,7 +84,7 @@ Each tagged release also builds a vault image (`ghcr.io/nate-griff/mmo-cpg-vault
 
 ### Upgrade notes
 
-**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default.
+**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default. Existing game links carry over; one unused for 90 days has to be made again (on an older mod, delete `config/mmocpg/adapter-token.json` first, or update).
 
 **Going to `v0.1.2-rc.2` or later: the vault fails to start with `CHECK constraint failed`.** Migration `00005` adds non-negativity constraints to the shop table by rebuilding it, and the rebuild aborts — rolling back cleanly and leaving the database untouched — if any existing row already violates them. If the vault won't start and its log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a shop listing has a negative price. That could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when it started rejecting negative prices, so it's a narrow window — but possible on an instance that ran `v0.1.2-beta` or `v0.1.2-rc.1`. Stop the vault and find the offending row(s) in the database file:
 

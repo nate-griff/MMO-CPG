@@ -53,7 +53,7 @@ Items the vault could not account for: the game stopped checking in, or an item 
 
 - **Save replaces the whole list, all or nothing.** The entire panel is validated first — one bad row rejects the save and changes nothing — then swapped in a single step, so you can never end up half-saved.
 - **Remove asks you to confirm, but Save can't be undone.** Once you save, the removed row is gone. There's no export or history yet, so before a big edit copy the current values somewhere.
-- **The last save wins.** There's no version check: if two admins edit the same panel at the same time, whoever saves second silently overwrites the other's changes. Reload the page before you start editing, and keep to one admin at a time on a shared instance. ([#112](https://github.com/nate-griff/MMO-CPG/issues/112))
+- **A stale save is refused.** If the item catalog or shop listings changed after you loaded them, nothing is saved; reload and make your changes again. Blank and duplicate rows are refused too. ([#112](https://github.com/nate-griff/MMO-CPG/issues/112))
 - **Changes apply immediately** to new operations — a price you save is what the next player pays.
 - **Upgrades respect your tuning.** When a new release changes the default catalog or prices, its migration only touches rows still at the old shipped defaults; see [Self-Hosting](Self-Hosting#upgrading).
 
