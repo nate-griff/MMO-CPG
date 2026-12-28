@@ -78,7 +78,7 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 - Full checkout flow end-to-end: web dashboard eligibility check → checkout → claim in-game → heartbeat → reconcile.
 - **Stardew resource shop:** a curated allowlist of base crops, same buy/sell rules as Minecraft's shop, same Admin Backend for retuning prices. With two games now sharing one coin ledger, this is the first point where "sell in one game, spend in another" is actually demonstrable end-to-end.
 
-**Done when:** you mine materials in Minecraft, check them into Stardew Valley, and plant/craft/use them there — and separately, sell an ore in Minecraft and spend the resulting coins in Stardew's shop. This is the "it actually works" milestone — the demo you'd show someone to explain the whole idea in 30 seconds.
+**Done when:** you sell an ore in Minecraft and spend the resulting coins in Stardew's shop. This is the "it actually works" milestone — the demo you'd show someone to explain the whole idea in 30 seconds. Moving items themselves between games comes after coins, with its own design.
 
 ## Phase 3 — Rust: first server-side adapter
 
@@ -87,7 +87,7 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 - Continue validating the heartbeat/reconcile flow against a live, persistent server process (first exercised in Phase 1.5) — crash/abandon-session handling (the `Locked` state in [Architecture](Architecture)) gets tested again here, this time under real PvP/combat conditions.
 - **Rust resource shop:** a curated allowlist of raw resources (wood, stone, scrap), same shop rules and Admin Backend as prior phases.
 
-**Done when:** you gather resources in Minecraft or Stardew Valley, check them into a self-hosted Rust server, and build/craft with them there.
+**Done when:** you sell resources for coins in Minecraft or Stardew Valley, spend them on a self-hosted Rust server, and build/craft with what you bought there.
 
 ## Phase 4 — Fallout 4: heavier RPG stress test
 
@@ -96,7 +96,7 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 - Chosen over Fallout: New Vegas for this slot specifically (see [Games](Games)): more modern, actively maintained tooling (F4SE + Creation Kit + Papyrus, shared with Skyrim's large documentation base) and a meaningfully more stable base engine — New Vegas's older engine is well known for needing substantial stability patching before it's reliably moddable at all.
 - **Fallout 4 resource shop and coins ↔ caps conversion:** a curated allowlist of ammo components/junk materials, plus the first real implementation of [Economy](Economy)'s ratio-conversion mechanic (vault coins ↔ Fallout caps at a set rate) — Fallout is the flagship example for this because caps are a meaningful native currency in a way Minecraft/Rust don't really have. Both the shop prices and the caps conversion rate are Admin Backend-configurable.
 
-**Done when:** an item that started as raw ore in Minecraft ends up as a crafted item or consumable in Fallout 4, with quest-locked or faction-specific items correctly excluded by the import rules, and coins can be converted to caps (and spent) in-game.
+**Done when:** coins from ore sold in Minecraft buy materials or consumables in Fallout 4, with quest-locked or faction-specific items correctly excluded by the import rules, and coins can be converted to caps (and spent) in-game.
 
 ## Phase 5 — Hardening + open-sourcing
 
@@ -137,4 +137,6 @@ Long-term goal is as many games as reasonably possible. Everything in [Games](Ga
 
 ## Explicit non-milestones
 
-Not planned for any phase above unless a concrete need shows up: blockchain/NFT backend, real-time (sub-heartbeat) sync, support for games with no legitimate standalone/self-hostable instance (see [Games](Games) — RuneScape, GTA V).
+Not planned for any phase above unless a concrete need shows up: real-time (sub-heartbeat) sync, support for games with no legitimate standalone/self-hostable instance (see [Games](Games) — RuneScape, GTA V).
+
+Ruled out: blockchain and NFTs. The vault database is the only record of ownership.

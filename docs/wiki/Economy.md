@@ -12,7 +12,7 @@ None of these numbers are hardcoded into adapter or vault-service code. They're 
 
 A shared currency sidesteps that for the common case: sell something in one game, get vault coins, spend or convert those coins in another. It's a smaller lift per game than full item translation, and it's what actually delivers the "grind here, benefit there" pitch when a good item translation doesn't exist (there's no sensible Fallout equivalent of a Minecraft diamond pickaxe, but there's an obvious answer for "what's a stack of diamonds worth").
 
-**Direct item transfer and currency abstraction are the two initial cross-game value paths — not a sequence where currency arrives after item transfer matures.** Vault currency ships as its own milestone ([Roadmap](Roadmap) Phase 0.5), before the first game's item round-trip is even done.
+**Coins come first.** Value moves between games by selling resources for coins and buying with coins elsewhere; item-to-item transfer comes later, with its own design (see the [item custody rules](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md)). Vault currency ships as its own milestone ([Roadmap](Roadmap) Phase 0.5), before the first game's item round-trip is even done.
 
 ## Vault currency (coins)
 

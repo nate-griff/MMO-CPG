@@ -21,7 +21,7 @@
 **Constraints**
 - Solo dev initially, private repo, no community contributions yet (see [Decisions](Decisions) / [Roadmap](Roadmap) for the open-sourcing trigger).
 - No cooperation from original game studios — everything must work as a mod/adapter against a self-hosted dedicated server.
-- No blockchain/NFT dependency for MVP (see [Vision](Vision) non-goals).
+- No blockchain and no NFTs: the vault database is the only record of ownership (see [Vision](Vision) non-goals).
 
 ## 2. High-level design
 
@@ -294,7 +294,7 @@ Served only on the admin listener, behind the admin origin's own Discord login a
 | Category rules vs. per-item translation table | Category-based | Hand-authored 1:1 table per item pair | Category rules scale O(1) per new game; a translation table scales O(n²) across all game pairs |
 | Storage | SQLite by default, Postgres optional | Postgres-only | Zero-dependency self-hosting beats marginal scale headroom nobody needs yet |
 | Federation | Single-instance only for MVP | Cross-instance (Hypergrid-style) federation | Federation adds a trust/provenance problem on top of an already-hard anti-dupe problem; sequence them |
-| Custody backend | Plain relational DB | Blockchain/NFT (e.g. ERC-6551) | A DB gives the same practical custody guarantee at MVP scale with far less complexity; revisit only if there's a concrete reason (real cross-instance/decentralized trust need) |
+| Custody backend | Plain relational DB | Blockchain/NFT (e.g. ERC-6551) | A DB gives the custody guarantee needed with far less complexity. Blockchain and NFTs are ruled out: the vault database is the only record of ownership |
 
 ## 8. What to revisit as this grows
 
