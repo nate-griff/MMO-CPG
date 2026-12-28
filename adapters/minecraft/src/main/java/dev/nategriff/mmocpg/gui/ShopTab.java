@@ -1860,12 +1860,11 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
-                boolean waiting = false;
                 if (sold) {
                     pending.settle(requestKey);
-                } else {
-                    waiting = pending.release(requestKey);
                 }
+                // False once settled, here or by the refusal above.
+                boolean waiting = pending.release(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
@@ -2371,12 +2370,11 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
-                boolean waiting = false;
                 if (sold) {
                     pending.settle(requestKey);
-                } else {
-                    waiting = pending.release(requestKey);
                 }
+                // False once settled, here or by the refusal above.
+                boolean waiting = pending.release(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;

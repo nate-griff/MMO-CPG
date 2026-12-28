@@ -1120,12 +1120,11 @@ public class ImportTab implements VaultTab {
                     failure = e;
                 }
                 // Any answer ends it, except a full vault, which can make room.
-                boolean waiting = false;
                 if (result != null && !isVaultFull(result)) {
                     pending.settle(key);
-                } else {
-                    waiting = pending.release(key);
                 }
+                // False once settled, here or by the refusal above.
+                boolean waiting = pending.release(key);
 
                 VaultApiClient.ImportResult finalResult = result;
                 boolean finalInterrupted = interrupted;
