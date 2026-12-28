@@ -65,6 +65,30 @@ class RequestGateTest {
     }
 
     @Test
+    void theFourthHelloWithinTenSecondsIsIgnored() {
+        for (int hello = 1; hello <= 3; hello++) {
+            assertTrue(gate.tryHello(player));
+        }
+        assertFalse(gate.tryHello(player));
+        assertTrue(gate.tryHello(other), "another player is not held up");
+        now.addAndGet(TimeUnit.SECONDS.toNanos(10) - 1);
+        assertFalse(gate.tryHello(player));
+        now.addAndGet(1);
+        assertTrue(gate.tryHello(player));
+    }
+
+    @Test
+    void helloAndRequestsAreCountedApartAndForgottenOnDisconnect() {
+        for (int hello = 1; hello <= 3; hello++) {
+            assertTrue(gate.tryHello(player));
+        }
+        assertTrue(gate.tryBegin(player, 1, false), "hellos do not use up reads");
+        assertTrue(gate.tryBegin(player, 2, true), "or hold up an action");
+        gate.disconnected(player);
+        assertTrue(gate.tryHello(player));
+    }
+
+    @Test
     void backgroundWorkWaitsForARunningActionEvenAfterADisconnect() {
         assertTrue(gate.tryBegin(player, 1, true));
         assertFalse(gate.tryBeginBackground(player));
