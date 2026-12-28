@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-**Status:** proposal for the maintainer's review. Nothing here is built. The [open decisions](#open-decisions) are not approved.
+**Status:** the maintainer made the [decisions](#decisions) on 2026-12-28. The rest is a proposal for review. Nothing here is built.
 
 Read with the [adapter requirements](2026-12-28-adapter-requirements-design.md), the [item custody rules](2026-12-28-item-custody-rules-design.md) and the [translation notes](2026-12-28-cross-game-translation-design.md). Rule ids such as CON-1 come from the requirements.
 
@@ -130,7 +130,7 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | SAFE-1 to 5 | As above |
 | THR-1 to 4 | Async calls; results applied on the game thread in `UpdateTicked`; one action at a time |
 | AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder |
-| AUTH-6 | Waits on the vault |
+| AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. Tying a token to one game waits on the vault |
 | PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption |
 | PLAT-2, 4 | No permission system; singleplayer only |
 | PLAT-3, 6 | Read the inventory back after each move; never take equipped items |
@@ -157,7 +157,9 @@ In build order:
 | 1 | `Core` unit tests: outbox, delivery states, every crash row above, vault client | Public CI, every PR |
 | 2 | Contract tests against a real vault | Public CI, every PR |
 | 3 | Compile the mod against [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies), with no secrets | Public CI, every PR (not yet proven to work) |
-| 4 | Real game: a test mod loads a throwaway save, sells, sleeps, reloads, takes delivery, and writes pass/fail | A private machine with an owned copy, on demand |
+| 4 | Real game: a test mod loads a throwaway save, sells, sleeps, reloads, takes delivery, and writes pass/fail | A private machine with the maintainer's own copy, on demand |
+
+Before layer 4 is automated, check the terms of the store the copy came from: Steam's agreement limits bots and scripts.
 
 Cloud runners cannot do layer 4: the game is paid and its files must not reach a public repository, its caches or its artifacts. Do not attach that private machine as a runner to this repository; it should pull reviewed commits itself and publish only results. [JunimoServer](https://docs.junimoserver.com/developers/testing/e2e-testing.html) shows the game can be driven this way, though its harness is built for its own project.
 
@@ -167,23 +169,25 @@ Cloud runners cannot do layer 4: the game is paid and its files must not reach a
 2. Spike in a real game: save data written at `Saving` persists with that save; `Saved` fires after the file is on disk; quit-to-title behaves as above.
 3. `Core` with layer 1 to 3 tests.
 4. Sell box, then delivery, then the shop screen.
-5. Layer 4 test, then a hand play-through.
+5. Check the store's terms on automated play, then run the layer 4 test, then a hand play-through.
 
 ## Before publishing the mod
 
 Check the current terms of the store the game was bought from and of any mod site, including its rules on mods that connect to a server, paid access and AI-written code.
 
-## Open decisions
+## Decisions
 
-| # | Question | Recommendation |
+Made by the maintainer on 2026-12-28. None is built yet.
+
+| # | Question | Decision |
 |---|---|---|
-| 1 | Is v1 sell and buy only, with no Stardew item storage? | Yes |
-| 2 | Do sales pay when you sleep and purchases arrive next morning? | Yes. It is the only safe point |
-| 3 | Singleplayer only at first? | Yes |
-| 4 | Build request keys (#104) before this adapter, not waiting for 1.5? | Yes |
-| 5 | Can items only be checked out to the game they came from, for now? | Yes |
-| 6 | No exchange between coins and Stardew gold? | Yes |
-| 7 | Normal-quality crops only at first? | Yes |
-| 8 | Run real-game tests on a private machine of yours with your own copy? | Yes |
+| 1 | What is in the first version? | Selling and buying. No Stardew items are stored yet |
+| 2 | When do sales and purchases take effect? | Sales pay when the player sleeps, and purchases arrive the next morning |
+| 3 | Multiplayer? | Singleplayer only at first |
+| 4 | Request keys (#104)? | Built before this adapter |
+| 5 | Where can items be checked out to? | Only the game they came from, for now |
+| 6 | Coins and Stardew gold? | No exchange |
+| 7 | Which crop quality sells? | Normal quality only at first |
+| 8 | Where do real-game tests run? | A private machine with the maintainer's own copy, after checking the store's terms before automating |
 
 Per `AGENTS.md`, a new adapter starts with a design issue. None has been filed for this one yet.
