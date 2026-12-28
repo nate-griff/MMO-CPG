@@ -214,6 +214,35 @@ describe("App", () => {
     ).toBeInTheDocument();
   });
 
+  it("still reports the purchase when only the refresh after it fails", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ id: "p1", username: "tester" }) }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => [] }))
+      .mockImplementationOnce(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ balance: 100 }) }))
+      .mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ slots: 25, used: 0, nextBandCost: 50, atMax: false, slotsPerBand: 5 }),
+        }),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve({ ok: true, status: 200, json: async () => ({ slots: 30, used: 0, balance: 50 }) }),
+      )
+      .mockImplementationOnce(() => Promise.resolve({ ok: false, status: 500, text: async () => "" }));
+
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /Buy \+5 slots \(50 coins\)/ }));
+
+    expect(await screen.findByText(/slots bought/i)).toBeInTheDocument();
+    expect(screen.getByText("Coins: 50")).toBeInTheDocument();
+    expect(screen.getByText("Vault: 0/30 slots")).toBeInTheDocument();
+  });
+
   it("shows the rejection message when a purchase fails", async () => {
     const user = userEvent.setup();
     globalThis.fetch = vi

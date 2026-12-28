@@ -103,8 +103,15 @@ export default function App() {
     try {
       const result = await purchaseSlots();
       setWallet({ balance: result.balance });
-      const refreshedCapacity = await getVaultCapacity();
-      setCapacity(refreshedCapacity);
+      setCapacity((prev) => prev && { ...prev, slots: result.slots, used: result.used });
+      // The coins are spent by now, so a failure from here on must not read as
+      // a failed purchase and invite a second one.
+      try {
+        setCapacity(await getVaultCapacity());
+      } catch (err) {
+        console.error("Failed to refresh vault capacity:", err);
+        setPurchaseError("Slots bought, but the next price couldn't be loaded. Reload the page before buying more.");
+      }
     } catch (err) {
       setPurchaseError(err instanceof Error ? err.message : "Purchase failed");
     } finally {
