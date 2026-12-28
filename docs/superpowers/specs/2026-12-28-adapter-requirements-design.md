@@ -31,7 +31,7 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 | Read a session | `GET /api/players/me/sessions/active?gameId=`, `GET /api/sessions/{id}` | Items the game has no catalog entry for are left out |
 | Claim | `POST /api/sessions/{id}/claim` `{claimId}` | 200 `{claimed: true}`; 409 if another client holds it; 404 if not active |
 | Heartbeat | `POST /api/sessions/{id}/heartbeat` `{items[]}` | Every 60 seconds |
-| Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session |
+| Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session. Also accepted late from the client that claimed it, while items are still locked |
 | Shop | `GET /api/shop/{gameId}`, `POST .../buy`, `.../sell`, `.../sell-direct` | Buy and sell act on the vault; sell-direct acts on goods taken out of the game |
 
 An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurability?, enchantments?: [{id, level}]}`. Enchantment levels also raise the computed tier.
@@ -50,7 +50,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | CON-4 | **Sent but not seen arriving** is reported as `unconfirmed: true`. The vault locks it. | 2+ | Drop the give; the item shows `Locked` |
 | CON-5 | **Give only what fits.** Report the rest as still in the vault. | 2+ | Claim with a nearly full inventory |
 | CON-6 | **Heartbeat only a session you have claimed and not yet closed.** After 5 minutes of silence its items are locked; a session never heartbeated returns to `Stored` after an hour. | 2+ | Kill the game after a claim; items end `Locked`, never `Stored` |
-| CON-7 | **Handle each reconcile answer.** 200 is done (repeats are safe). 404 and the "session was abandoned" 409 are final. "Claimed by another game client" means stop. 400 means the report itself is wrong. Anything else is retried. | 2+ | One test per answer |
+| CON-7 | **Handle each reconcile answer.** 200 is done (repeats are safe). 404 and the "session was abandoned" 409 are final. A report that arrives after the items were locked is still applied to the ones that are locked, if it carries the session's claim id. A 200 to such a late report does not mean every item in it was applied (one an administrator has settled is skipped), so never hand items out on it. "Claimed by another game client" means stop. 400 means the report itself is wrong. Anything else is retried. | 2+ | One test per answer |
 | CON-8 | **Retry only under a request key.** Import, buy, sell and sell-direct take an `Idempotency-Key` header (16 to 64 letters, digits or hyphens). Send every retry of one request with the same key and body: the vault acts once and repeats its answer, and a key reused for anything else gets 409. Retry only a vault that sends `X-Request-Keys`. For import and sell-direct, keep an unanswered request on disk and send it again, but only if the removal is saved in the game. | All | Drop the response of one call; the retry changes nothing more |
 | CON-9 | **Items move, never copy**, as in the custody rules. Stacks are one-way. | 2+ | Custody rules 1 and 2 |
 | CON-10 | **Do not take what cannot be kept.** A stack carrying data the vault does not store stays in the game. † to store it | 2+ | A renamed item is refused and unchanged |

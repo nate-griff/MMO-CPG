@@ -2,7 +2,10 @@ package dev.nategriff.mmocpg;
 
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -26,7 +29,10 @@ import java.util.concurrent.TimeoutException;
  * <ul>
  *   <li><b>Claimed, but the closing reconcile failed.</b> The player holds the
  *       items, so the periodic heartbeat keeps the session {@code Active} until
- *       they press "Retry closing session".</li>
+ *       they press "Retry closing session". If contact is lost for so long
+ *       that the vault gives the session up anyway, no tab shows it any more,
+ *       so {@link #heartbeatTick} delivers the recorded report itself. The
+ *       vault applies it to the items it still has {@code Locked}.</li>
  *   <li><b>Not claimed.</b> Never heartbeated: nothing is given without a claim
  *       the vault accepted, so returning the items after an hour is right, and
  *       a heartbeat would only turn a later crash into {@code Locked} items. A
@@ -174,6 +180,13 @@ public class CheckoutSessionKeeper {
 
     private final LinkManager linkManager;
 
+    /**
+     * Sessions the linked vault does not know. Their reports are kept, because
+     * they may belong to another vault or account, but not sent again until the
+     * game restarts.
+     */
+    private final Set<String> unknownToVault = ConcurrentHashMap.newKeySet();
+
     public CheckoutSessionKeeper(LinkManager linkManager) {
         this.linkManager = linkManager;
     }
@@ -221,6 +234,9 @@ public class CheckoutSessionKeeper {
      * this process never finishes it, the sweeper has to be able to reclaim the
      * session.
      *
+     * <p>Then it sends the report of every other session that has one (see
+     * {@link #deliverLateReports}).
+     *
      * <p><b>This method must not throw.</b> {@code scheduleAtFixedRate} cancels
      * all future executions of a task that throws, and does so silently: a single
      * transient failure would otherwise stop the heartbeat for the rest of the
@@ -246,29 +262,69 @@ public class CheckoutSessionKeeper {
         // client authenticating as nobody. Once a minute this costs nothing.
         VaultApiClient client = linkManager.buildClient();
         try {
-            VaultApiClient.SessionResponse session = client.getActiveSession(GAME_ID);
-            if (!hasId(session)) {
-                // A 2xx with an unusable body: Gson hands back null for an empty
-                // body and leaves an absent field null, so the id is not assumed
-                // present just because the call did not throw. Same guard
-                // CheckoutTab.build applies to the same response.
-                return;
+            String activeId = null;
+            try {
+                VaultApiClient.SessionResponse session = client.getActiveSession(GAME_ID);
+                if (!hasId(session)) {
+                    // A 2xx with an unusable body: Gson hands back null for an empty
+                    // body and leaves an absent field null, so the id is not assumed
+                    // present just because the call did not throw. Same guard
+                    // CheckoutTab.build applies to the same response.
+                    return;
+                }
+                activeId = session.id();
+                if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(activeId) != null
+                        || PendingReconcileTracker.INSTANCE.isClaimUnresolved(activeId)) {
+                    client.heartbeat(activeId, List.of());
+                }
+            } catch (VaultApiClient.VaultApiException e) {
+                if (e.statusCode != HTTP_NOT_FOUND) {
+                    throw e;
+                }
             }
-            if (PendingReconcileTracker.INSTANCE.pendingClaimedStates(session.id()) == null
-                    && !PendingReconcileTracker.INSTANCE.isClaimUnresolved(session.id())) {
-                return;
-            }
-            client.heartbeat(session.id(), List.of());
-        } catch (VaultApiClient.VaultApiException e) {
-            if (e.statusCode != HTTP_NOT_FOUND) {
-                MmoCpgMod.LOGGER.debug("checkout session heartbeat failed", e);
-            }
+            deliverLateReports(client, activeId);
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching the rest of this package —
             // whatever owns this thread's interruption policy still needs it.
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             MmoCpgMod.LOGGER.debug("checkout session heartbeat failed", e);
+        }
+    }
+
+    /**
+     * Sends the recorded report of every session but the active one, which the
+     * player retries from the Checkout tab. The vault either still has such a
+     * session's items {@code Locked} and settles them from the report, or
+     * answers that there is nothing left to settle. Only those two answers end
+     * the record; after anything else it stays for the next tick. Sending a
+     * report the vault already has is harmless.
+     */
+    private void deliverLateReports(VaultApiClient client, String activeId) throws InterruptedException {
+        PendingReconcileTracker tracker = PendingReconcileTracker.INSTANCE;
+        for (String sessionId : tracker.pendingSessionIds()) {
+            List<VaultApiClient.LiveItemState> states = tracker.pendingClaimedStates(sessionId);
+            if (sessionId.equals(activeId) || states == null || unknownToVault.contains(sessionId)) {
+                continue;
+            }
+            try {
+                client.reconcile(sessionId, states, tracker.claimIdFor(sessionId));
+                tracker.clear(sessionId);
+                MmoCpgMod.LOGGER.info("told the vault what arrived from checkout session {}", sessionId);
+            } catch (VaultApiClient.VaultApiException e) {
+                if (e.isAbandonedSession()) {
+                    tracker.clear(sessionId);
+                    MmoCpgMod.LOGGER.warn("the vault gave up checkout session {} and no longer accepts what arrived "
+                        + "from it; an administrator can settle anything still locked", sessionId);
+                } else {
+                    if (e.statusCode == HTTP_NOT_FOUND) {
+                        unknownToVault.add(sessionId);
+                    }
+                    MmoCpgMod.LOGGER.debug("late report for checkout session {} failed", sessionId, e);
+                }
+            } catch (IOException e) {
+                MmoCpgMod.LOGGER.debug("late report for checkout session {} failed", sessionId, e);
+            }
         }
     }
 

@@ -262,6 +262,23 @@ UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
 WHERE id = sqlc.arg(id) AND status = 'Active'
 RETURNING *;
 
+-- ReopenLockedSessionItem takes an item the abandon sweep Locked back to
+-- CheckedOut, so that Reconcile can apply a late final report to it in the same
+-- transaction. An item an administrator already settled is no longer Locked, or
+-- no longer points at this session, and yields sql.ErrNoRows.
+-- name: ReopenLockedSessionItem :one
+UPDATE canonical_items SET vault_state = 'CheckedOut'
+WHERE id = sqlc.arg(id) AND vault_state = 'Locked' AND checked_out_to_session_id = sqlc.arg(session_id)
+RETURNING *;
+
+-- UpdateCheckoutSessionLateReconciled closes an Abandoned session once its
+-- claiming client's late final report has been applied. Only that client's claim
+-- matches, and only once: a repeat finds the session Reconciled.
+-- name: UpdateCheckoutSessionLateReconciled :one
+UPDATE checkout_sessions SET status = 'Reconciled', ended_at = CURRENT_TIMESTAMP
+WHERE id = sqlc.arg(id) AND status = 'Abandoned' AND claim_id = sqlc.arg(claim_id)
+RETURNING *;
+
 -- ListStaleActiveSessions finds the candidates for Task 10's abandon sweep:
 -- sessions still Active whose adapter stopped heartbeating.
 --
@@ -351,9 +368,9 @@ JOIN players p ON p.id = ci.owner_id
 WHERE ci.vault_state = 'Locked'
 ORDER BY ci.created_at, ci.id;
 
--- ResolveLockedItem is the only way out of Locked, and only the admin listener
--- calls it: whether the player still holds the item in game is something no
--- query can tell. Compare-and-swap on Locked, so two admins (or two clicks)
+-- ResolveLockedItem settles a Locked item, and only the admin listener calls it:
+-- whether the player still holds the item in game is something no query can
+-- tell. The only other way out of Locked is ReopenLockedSessionItem. Compare-and-swap on Locked, so two admins (or two clicks)
 -- cannot both resolve one item. Clears the checked-out pointers either way,
 -- as UpdateCanonicalItemReconciled does.
 -- name: ResolveLockedItem :one

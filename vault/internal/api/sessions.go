@@ -93,7 +93,8 @@ func writeActiveSessionConflict(w http.ResponseWriter, existingSessionID string)
 }
 
 // writeSessionAbandonedConflict is Reconcile's 409 for a session Task 10's
-// abandon sweep already flipped to Abandoned (Should-fix #4). Distinct from
+// abandon sweep already flipped to Abandoned (Should-fix #4), when the report
+// cannot be applied late (see Reconcile). Distinct from
 // writeActiveSessionConflict's 409 above (a different endpoint, a different
 // cause) and from a plain 404: the caller needs an unambiguous "this is
 // unrecoverable, stop retrying" signal, not something indistinguishable from
@@ -598,6 +599,42 @@ func returnedVaultState(ctx context.Context, q *db.Queries, itemID string) (stri
 	return "Stored", nil
 }
 
+// reopenLockedItems puts the items of an Abandoned session that are still Locked
+// for it back to CheckedOut and returns their ids. q must be a transaction that
+// goes on to settle every one of them. Items an administrator has already
+// settled are left out.
+func reopenLockedItems(ctx context.Context, q *db.Queries, sessionID string, itemIDs []string) ([]string, error) {
+	reopened := make([]string, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		_, err := q.ReopenLockedSessionItem(ctx, db.ReopenLockedSessionItemParams{
+			ID: itemID, SessionID: sql.NullString{String: sessionID, Valid: true},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		reopened = append(reopened, itemID)
+	}
+	return reopened, nil
+}
+
+// statesForItems keeps only the reported states of the given items.
+func statesForItems(states []liveItemState, itemIDs []string) []liveItemState {
+	wanted := make(map[string]struct{}, len(itemIDs))
+	for _, itemID := range itemIDs {
+		wanted[itemID] = struct{}{}
+	}
+	kept := make([]liveItemState, 0, len(states))
+	for _, state := range states {
+		if _, ok := wanted[state.ItemID]; ok {
+			kept = append(kept, state)
+		}
+	}
+	return kept
+}
+
 // errSessionNotActiveOrNotOwned is requireOwnedActiveSession's sentinel for
 // "the session row exists but isn't this player's, or isn't Active" -- kept
 // distinct from a bare errors.New so callers can tell it apart from a real
@@ -813,7 +850,7 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // Should-fix #4: unlike Heartbeat (which only ever needs to tell "Active"
 // apart from "anything else", via requireOwnedActiveSession), Reconcile does
 // not use that helper — it resolves the session itself below so it can map
-// Active/Reconciled/Abandoned to three different responses instead of
+// Active/Reconciled/Abandoned to three different answers instead of
 // folding all three into one 404. That distinction matters because a lost
 // response makes a client retry: the mod's own request timeout and this
 // server's write timeout are both 10s (see cmd/vault/main.go's
@@ -822,9 +859,15 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // landed. Folding "already reconciled" into the same 404 as "never existed"
 // left that retry permanently unable to observe the success it caused —
 // worse still since #88's tracker persists warnings across restarts. An
-// Abandoned session, by contrast, is genuinely irrecoverable (Task 10's sweep
-// already returned its items), so it gets its own distinct 409 rather than
-// either the 200 or the ambiguous 404.
+// Abandoned session gets its own distinct 409 rather than either the 200 or the
+// ambiguous 404, unless its report is only late (next paragraph).
+//
+// A client that claimed the session may have lost contact for long enough that
+// the abandon sweep Locked its items. Its report is still the best account of
+// what happened to them, so it is applied to every item that is still Locked for
+// this session. Items an administrator has settled in the meantime are never
+// touched, and if none is left Locked the answer is the 409. The session then
+// becomes Reconciled, so a late report is applied at most once.
 //
 // An item reported as unconfirmed is Locked instead: the adapter sent it into
 // the game and never saw it arrive, so returning it could duplicate it.
@@ -874,6 +917,7 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	late := false
 	// An explicit, total switch (not nested conditionals) mapping every
 	// status this column ever holds (see queries.sql: only 'Active',
 	// 'Reconciled', and 'Abandoned' are ever written) to its own response.
@@ -884,8 +928,11 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	case "Abandoned":
-		writeSessionAbandonedConflict(w, session.ID)
-		return
+		if !session.ClaimID.Valid || session.ClaimID.String != req.ClaimID {
+			writeSessionAbandonedConflict(w, session.ID)
+			return
+		}
+		late = true
 	default:
 		// Unreachable given the write sites above, but a total switch still
 		// needs a default; folding it into the same 404 as "no such session"
@@ -905,13 +952,25 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
 	}
-	if err := applyLiveState(ctx, txQueries, confirmedStates(states)); err != nil {
-		writeSessionStateError(w, err, "failed to apply item state")
-		return
-	}
 	sessionItemIDs, err := parseSessionItemIDs(session)
 	if err != nil {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
+		return
+	}
+	if late {
+		sessionItemIDs, err = reopenLockedItems(ctx, txQueries, session.ID, sessionItemIDs)
+		if err != nil {
+			http.Error(w, "failed to reopen session items", http.StatusInternalServerError)
+			return
+		}
+		if len(sessionItemIDs) == 0 {
+			writeSessionAbandonedConflict(w, session.ID)
+			return
+		}
+		states = statesForItems(states, sessionItemIDs)
+	}
+	if err := applyLiveState(ctx, txQueries, confirmedStates(states)); err != nil {
+		writeSessionStateError(w, err, "failed to apply item state")
 		return
 	}
 	reported := make(map[string]struct{}, len(states))
@@ -954,13 +1013,23 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID); err != nil {
+	if late {
+		_, err = txQueries.UpdateCheckoutSessionLateReconciled(ctx, db.UpdateCheckoutSessionLateReconciledParams{
+			ID: session.ID, ClaimID: session.ClaimID,
+		})
+	} else {
+		_, err = txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID)
+	}
+	if err != nil {
 		writeSessionStateError(w, err, "failed to close session")
 		return
 	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "failed to commit reconcile", http.StatusInternalServerError)
 		return
+	}
+	if late {
+		log.Printf("session %s: late final report settled %d locked item(s)", session.ID, len(sessionItemIDs))
 	}
 	w.WriteHeader(http.StatusOK)
 }
