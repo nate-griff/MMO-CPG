@@ -35,7 +35,7 @@ If the secret may have leaked, change it under **Game servers** (players stay li
 
 - An approved server can do anything to a player's vault that their own mod could, even while they are offline. Approve only servers you trust. A player can remove one on the dashboard at any time.
 - The vault cannot check what a server or a player's own mod reports. Whoever hands out items on the server hands out items in the vault, so register only servers whose operators you trust with that.
-- Players in creative or spectator mode cannot import or sell from their inventory.
+- Players in creative or spectator mode cannot import, claim or sell from their inventory.
 - Check [Minecraft's usage terms](https://github.com/nate-griff/MMO-CPG/issues/120) before you open a server to the public.
 
 ## Backups and crashes
