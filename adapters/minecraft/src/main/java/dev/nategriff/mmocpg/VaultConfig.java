@@ -11,7 +11,7 @@ import java.nio.file.Path;
 /**
  * Reads the mod's vault base URL from a hand-editable JSON config file at
  * {@code <configDir>/mmocpg/vault-config.json} — the same {@code mmocpg}
- * subdirectory {@link LinkManager}'s adapter-token file already lives in.
+ * subdirectory {@code LinkManager}'s adapter-token file already lives in.
  *
  * <p>Plain Java, no rendering/game-thread concerns, matching {@link
  * LinkManager}'s style.
@@ -22,7 +22,7 @@ import java.nio.file.Path;
  * baseline). {@link #load} is unchanged: it is still the process-start
  * baseline, and {@code save} does not attempt any live-reload of its
  * own — the caller (the settings screen) is responsible for also pushing
- * the new value into the running {@link LinkManager}.
+ * the new value into the running {@code LinkManager}.
  */
 public final class VaultConfig {
     public static final String DEFAULT_BASE_URL = "http://localhost:8080";
@@ -53,7 +53,7 @@ public final class VaultConfig {
      *
      * <p>If the file is absent, unreadable, malformed, or {@code baseUrl} is
      * null/blank, {@code baseUrl} degrades to {@link #DEFAULT_BASE_URL} rather
-     * than throwing — matching {@link LinkManager#loadSavedToken()}'s
+     * than throwing — matching {@code LinkManager#loadSavedToken()}'s
      * best-effort error handling. When the file is absent, a default one is
      * written out (best-effort) so the player has an example file to
      * hand-edit. A missing/null {@code useNamespacedCommands} key degrades the
@@ -132,7 +132,7 @@ public final class VaultConfig {
      * this method has no way to know what the file's other key
      * ({@code useNamespacedCommands}) currently holds, so a caller that only
      * means to change the URL must read the existing {@link Settings} first
-     * (e.g. from the {@link LinkManager} already holding them) and pass that
+     * (e.g. from the {@code LinkManager} already holding them) and pass that
      * value straight through, rather than this method silently defaulting —
      * and possibly clobbering — a key it was never told about.
      *
