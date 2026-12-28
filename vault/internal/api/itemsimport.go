@@ -155,6 +155,15 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	key, ok := readRequestKey(w, r, req)
+	if !ok {
+		return
+	}
+	if key != nil {
+		h.importKeyed(w, r, key, playerID, req.GameID, req.Items)
+		return
+	}
+
 	imported := []models.CanonicalItem{}
 	rejected := []importRejection{}
 
@@ -202,6 +211,73 @@ func (h *ItemsImportHandler) Import(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, map[string]any{"imported": imported, "rejected": rejected})
+}
+
+// importKeyed is Import for a request that carries a key. The whole batch runs
+// in one transaction with the record of the key, so a repeat finds either all
+// of it done or none of it. A batch that imported nothing is not recorded.
+func (h *ItemsImportHandler) importKeyed(
+	w http.ResponseWriter, r *http.Request, key *requestKey,
+	playerID, gameID string, items []importItemRequest,
+) {
+	ctx := r.Context()
+	fail := func(err error) {
+		log.Printf("import items for player %s: %v", playerID, err)
+		http.Error(w, "failed to import item", http.StatusInternalServerError)
+	}
+
+	tx, err := h.DB.BeginTx(ctx, nil)
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer tx.Rollback()
+	txQueries := h.Queries.WithTx(tx)
+	if key.replay(ctx, w, txQueries, playerID) {
+		return
+	}
+
+	imported := []models.CanonicalItem{}
+	rejected := []importRejection{}
+	for _, item := range items {
+		mapping, err := catalog.ForwardLookup(ctx, txQueries, gameID, item.NativeItemID)
+		if errors.Is(err, catalog.ErrNotFound) {
+			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "unsupported item"})
+			continue
+		}
+		// As in Import: a database fault is not a refusal of the item.
+		if err != nil {
+			fail(err)
+			return
+		}
+		if item.Quantity > economy.MaxTradeQuantity {
+			rejected = append(rejected, importRejection{NativeItemID: item.NativeItemID, Reason: "quantity too large"})
+			continue
+		}
+		canonicalItem, rejection, err := importOneTx(ctx, txQueries, playerID, gameID, item, mapping)
+		if err != nil {
+			fail(err)
+			return
+		}
+		if rejection != nil {
+			rejected = append(rejected, *rejection)
+			continue
+		}
+		imported = append(imported, canonicalItem)
+	}
+
+	response := map[string]any{"imported": imported, "rejected": rejected}
+	if len(imported) > 0 {
+		if err := key.record(ctx, txQueries, playerID, response); err != nil {
+			fail(err)
+			return
+		}
+		if err := tx.Commit(); err != nil {
+			fail(err)
+			return
+		}
+	}
+	writeJSON(w, response)
 }
 
 // importOne runs importOneTx inside its own transaction, so that a concurrent

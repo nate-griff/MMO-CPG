@@ -25,6 +25,8 @@ public class MmoCpgMod implements ClientModInitializer {
         // whose close failed open for a retry, and hands an unclaimed session's
         // items back if the player quits.
         new CheckoutSessionKeeper(linkManager).start();
+        // Sends again any import or sale the vault never answered.
+        PendingRequests.INSTANCE.start(linkManager);
         // Also start-once: polls the wallet and draws the balance in the corner,
         // so checking it never means opening a screen. Kept in a local variable
         // (mirroring linkManager above) rather than discarded, so issue #82 can

@@ -51,7 +51,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | CON-5 | **Give only what fits.** Report the rest as still in the vault. | 2+ | Claim with a nearly full inventory |
 | CON-6 | **Heartbeat only a session you have claimed and not yet closed.** After 5 minutes of silence its items are locked; a session never heartbeated returns to `Stored` after an hour. | 2+ | Kill the game after a claim; items end `Locked`, never `Stored` |
 | CON-7 | **Handle each reconcile answer.** 200 is done (repeats are safe). 404 and the "session was abandoned" 409 are final. A report that arrives after the items were locked is still applied to the ones that are locked, if it carries the session's claim id. A 200 to such a late report does not mean every item in it was applied (one an administrator has settled is skipped), so never hand items out on it. "Claimed by another game client" means stop. 400 means the report itself is wrong. Anything else is retried. | 2+ | One test per answer |
-| CON-8 | **Never blindly retry** import, buy, sell or sell-direct. They have no request key, so a retry can act twice. † | All | Drop the response of one call; it is not sent again |
+| CON-8 | **Retry only under a request key.** Import, buy, sell and sell-direct take an `Idempotency-Key` header (16 to 64 letters, digits or hyphens). Send every retry of one request with the same key and body: the vault acts once and repeats its answer, and a key reused for anything else gets 409. Retry only a vault that sends `X-Request-Keys`. For import and sell-direct, keep an unanswered request on disk and send it again, but only if the removal is saved in the game. | All | Drop the response of one call; the retry changes nothing more |
 | CON-9 | **Items move, never copy**, as in the custody rules. Stacks are one-way. | 2+ | Custody rules 1 and 2 |
 | CON-10 | **Do not take what cannot be kept.** A stack carrying data the vault does not store stays in the game. † to store it | 2+ | A renamed item is refused and unchanged |
 | CON-11 | **Never create or choose an item yourself.** Give exactly the native id the vault returns. | All | Code review |
@@ -131,7 +131,6 @@ A new game needs more than a mod. Today:
 
 | Work | Rules | Needed by |
 |---|---|---|
-| Request key so import and sell can be retried safely (#104) | CON-8 | Phase 1.5 |
 | Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
 | A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
 | Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
