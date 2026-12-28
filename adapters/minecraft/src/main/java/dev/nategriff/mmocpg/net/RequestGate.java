@@ -13,11 +13,14 @@ import java.util.function.LongSupplier;
 /**
  * Decides whether a player's request may start. Each player has one action at a
  * time, shared with the background work that settles what an earlier action left
- * open, and a few reads. No player waits for another.
+ * open, and a few reads. Greetings are limited too, since each one asks the
+ * vault about the player. No player waits for another.
  */
 public final class RequestGate {
     private static final int MAX_READS = 5;
     private static final long READ_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(1);
+    private static final int MAX_HELLOS = 3;
+    private static final long HELLO_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(10);
 
     public enum Decision {
         STARTED,
@@ -32,6 +35,7 @@ public final class RequestGate {
         private int lastRequestId;
         private int readsRunning;
         private final Deque<Long> recentReads = new ArrayDeque<>();
+        private final Deque<Long> recentHellos = new ArrayDeque<>();
     }
 
     private final LongSupplier nanoClock;
@@ -58,16 +62,30 @@ public final class RequestGate {
         if (action) {
             return acting.add(player) ? Decision.STARTED : Decision.BUSY;
         }
-        long now = nanoClock.getAsLong();
-        while (!connection.recentReads.isEmpty() && now - connection.recentReads.peekFirst() >= READ_WINDOW_NANOS) {
-            connection.recentReads.removeFirst();
-        }
-        if (connection.recentReads.size() >= MAX_READS || connection.readsRunning >= MAX_READS) {
+        if (connection.readsRunning >= MAX_READS || !take(connection.recentReads, MAX_READS, READ_WINDOW_NANOS)) {
             return Decision.TOO_FAST;
         }
-        connection.recentReads.addLast(now);
         connection.readsRunning++;
         return Decision.STARTED;
+    }
+
+    /** Whether to answer this greeting. A client sends one when it joins. */
+    public synchronized boolean tryHello(UUID player) {
+        Connection connection = connections.computeIfAbsent(player, id -> new Connection());
+        return take(connection.recentHellos, MAX_HELLOS, HELLO_WINDOW_NANOS);
+    }
+
+    /** Records one more use now, unless the window already holds {@code max}. */
+    private boolean take(Deque<Long> recent, int max, long windowNanos) {
+        long now = nanoClock.getAsLong();
+        while (!recent.isEmpty() && now - recent.peekFirst() >= windowNanos) {
+            recent.removeFirst();
+        }
+        if (recent.size() >= max) {
+            return false;
+        }
+        recent.addLast(now);
+        return true;
     }
 
     public boolean tryBegin(UUID player, int requestId, boolean action) {
