@@ -1,14 +1,20 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import ShopListingsPanel from "./ShopListingsPanel";
 
-function jsonResponse(body: unknown, status = 200) {
-  return Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return Promise.resolve({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    json: async () => body,
+    text: async () => JSON.stringify(body),
+  });
 }
 
 function textResponse(text: string, status: number) {
-  return Promise.resolve({ ok: status >= 200 && status < 300, status, text: async () => text });
+  return Promise.resolve({ ok: status >= 200 && status < 300, status, headers: new Headers(), text: async () => text });
 }
 
 describe("ShopListingsPanel", () => {
@@ -203,10 +209,64 @@ describe("ShopListingsPanel", () => {
     await user.click(saveButton);
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
-    resolveSave({ ok: true, status: 200, json: async () => ({}), text: async () => "{}" });
+    resolveSave({ ok: true, status: 200, headers: new Headers(), json: async () => ({}), text: async () => "{}" });
 
     expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
     expect(saveButton).toBeEnabled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // Issue #112: the vault compares this version with what it holds now, so a
+  // save from an old copy can't silently undo another admin's edits.
+  it("sends back the version it loaded, then the version its own save produced", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }], 200, { ETag: '"v1"' }))
+      .mockImplementationOnce(() => jsonResponse({}, 200, { ETag: '"v2"' }))
+      .mockImplementationOnce(() => jsonResponse({}, 200, { ETag: '"v3"' }));
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+    await screen.findByDisplayValue("Coal");
+    const saveButton = screen.getByRole("button", { name: /save shop listings/i });
+
+    await user.click(saveButton);
+    expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
+    await user.click(saveButton);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+
+    expect(fetchMock.mock.calls[1][1].headers["If-Match"]).toBe('"v1"');
+    expect(fetchMock.mock.calls[2][1].headers["If-Match"]).toBe('"v2"');
+  });
+
+  it("keeps the admin's edits on a conflict and replaces them only when asked to reload", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse([{ category: "Material", subcategory: "Coal", sellPrice: 3, buyPrice: 7 }], 200, { ETag: '"v1"' }))
+      .mockImplementationOnce(() => textResponse("changed after you loaded it", 409))
+      .mockImplementationOnce(() => jsonResponse([{ category: "Material", subcategory: "Theirs", sellPrice: 3, buyPrice: 7 }], 200, { ETag: '"v2"' }))
+      .mockImplementationOnce(() => jsonResponse({}, 200, { ETag: '"v3"' }));
+    globalThis.fetch = fetchMock;
+
+    render(<ShopListingsPanel gameId="minecraft" />);
+    const subcategory = await screen.findByLabelText("shop-subcategory-0");
+    expect(screen.queryByRole("button", { name: /reload/i })).not.toBeInTheDocument();
+    await user.clear(subcategory);
+    await user.type(subcategory, "Mine");
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+
+    expect(await screen.findByText("changed after you loaded it")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("Mine")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /reload/i }));
+    expect(await screen.findByDisplayValue("Theirs")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Mine")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /reload/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /save shop listings/i }));
+    expect(await screen.findByText("Shop listings saved.")).toBeInTheDocument();
+    expect(fetchMock.mock.calls[3][1].headers["If-Match"]).toBe('"v2"');
   });
 });

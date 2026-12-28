@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { getGameItemMappings, putGameItemMappings, type GameItemMapping } from "../../adminApi";
+import { AdminEditConflictError, getGameItemMappings, putGameItemMappings, type GameItemMapping } from "../../adminApi";
 
 // CATEGORY_DATALIST_ID is the id shared between the category <input>s and
 // the <datalist> that suggests known values -- there's no backend enum to
@@ -51,6 +51,9 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // The version of the list these rows started from, sent back on save.
+  const [etag, setEtag] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<number, RowErrors>>({});
 
   const categoryOptions = useMemo(
@@ -60,7 +63,10 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
 
   useEffect(() => {
     getGameItemMappings(gameId)
-      .then(setRows)
+      .then((loaded) => {
+        setRows(loaded.rows);
+        setEtag(loaded.etag);
+      })
       .catch((err) => setLoadError(err instanceof Error ? err.message : "Failed to load item catalog"))
       .finally(() => setLoading(false));
   }, [gameId]);
@@ -82,6 +88,24 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     setRows((prev) => [...prev, emptyRow()]);
   }
 
+  // Only offered after a conflict. It replaces the admin's unsaved edits, so it
+  // never runs on its own: they stay on screen until the admin chooses this.
+  async function handleReload() {
+    setSaving(true);
+    try {
+      const loaded = await getGameItemMappings(gameId);
+      setRows(loaded.rows);
+      setEtag(loaded.etag);
+      setRowErrors({});
+      setConflict(false);
+      setStatus("Loaded the latest item catalog.");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Reload failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleSave() {
     const nextRowErrors: Record<number, RowErrors> = {};
     rows.forEach((row, i) => {
@@ -97,9 +121,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     setSaving(true);
     setStatus(null);
     try {
-      await putGameItemMappings(gameId, rows);
+      setEtag(await putGameItemMappings(gameId, rows, etag));
+      setConflict(false);
       setStatus("Item catalog saved.");
     } catch (err) {
+      if (err instanceof AdminEditConflictError) setConflict(true);
       setStatus(err instanceof Error ? err.message : "Save failed");
     } finally {
       setSaving(false);
@@ -210,6 +236,11 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
         Save item catalog
       </button>
       {status && <p>{status}</p>}
+      {conflict && (
+        <button type="button" onClick={handleReload} disabled={saving}>
+          Discard my changes and reload
+        </button>
+      )}
     </section>
   );
 }
