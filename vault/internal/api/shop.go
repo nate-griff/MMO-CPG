@@ -128,6 +128,10 @@ func (h *ShopHandler) Sell(w http.ResponseWriter, r *http.Request) {
 	}
 	var total int64
 	for _, item := range items {
+		// Stop once there is enough, so that the sum cannot overflow.
+		if total >= req.Quantity {
+			break
+		}
 		total += item.Quantity
 	}
 	if total < req.Quantity {
@@ -406,8 +410,16 @@ func (h *ShopHandler) Buy(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case err == nil:
+		// Same backstop as import's stacking add: unreachable in practice, and
+		// a server error rather than a wrapped quantity if it ever is reached.
+		newQuantity, ok := economy.SafeAdd(existing.Quantity, req.Quantity)
+		if !ok {
+			log.Printf("stacking purchase onto item %s would overflow quantity (existing=%d, adding=%d)", existing.ID, existing.Quantity, req.Quantity)
+			http.Error(w, "failed to stack purchased item", http.StatusInternalServerError)
+			return
+		}
 		if _, err := txQueries.UpdateCanonicalItemQuantity(r.Context(), db.UpdateCanonicalItemQuantityParams{
-			ID: existing.ID, Quantity: existing.Quantity + req.Quantity,
+			ID: existing.ID, Quantity: newQuantity,
 		}); err != nil {
 			http.Error(w, "failed to stack purchased item", http.StatusInternalServerError)
 			return
