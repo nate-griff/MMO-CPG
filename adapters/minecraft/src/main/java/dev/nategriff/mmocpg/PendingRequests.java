@@ -36,7 +36,7 @@ public final class PendingRequests {
     public enum Kind { IMPORT, SELL }
 
     /**
-     * @param playerId who the request was made for, or null if unknown
+     * @param playerId who the request was made for
      * @param item     what left the game; a sale uses only its id and quantity
      */
     public record Request(
@@ -74,14 +74,25 @@ public final class PendingRequests {
      * Records a request before it is first sent, and marks it as being sent.
      * The caller follows with {@link #settle} or {@link #release}. Does network
      * I/O, so never call it on the render thread.
+     *
+     * <p>Nothing is kept if the vault is not known to honour request keys, if
+     * the player cannot be told, or if it cannot be written to disk. Sending
+     * such a request later could act twice, pay the wrong player, or not
+     * happen.
      */
     public void keep(VaultApiClient client, Kind kind, VaultApiClient.ImportItem item, String key)
             throws InterruptedException {
-        Request request = new Request(key, kind, client.baseUrl(), client.playerId(), item);
+        String playerId = client.playerId();
+        if (playerId == null || !client.honoursRequestKeys()) {
+            return;
+        }
         synchronized (this) {
-            waiting.put(key, request);
+            waiting.put(key, new Request(key, kind, client.baseUrl(), playerId, item));
             sending.add(key);
-            persist();
+            if (!persist()) {
+                waiting.remove(key);
+                sending.remove(key);
+            }
         }
     }
 
@@ -93,18 +104,15 @@ public final class PendingRequests {
         }
     }
 
-    /** No final answer: keep it for a resend. */
-    public synchronized void release(String key) {
+    /** No final answer. Returns true if the request is kept and will be sent again. */
+    public synchronized boolean release(String key) {
         sending.remove(key);
-    }
-
-    /** Whether {@code key} is kept and will be sent again. */
-    public synchronized boolean isWaiting(String key) {
         return waiting.containsKey(key);
     }
 
+    /** How many kept requests are not being sent right now. */
     public synchronized int waitingCount() {
-        return waiting.size();
+        return waiting.size() - sending.size();
     }
 
     /** Whether a failed request can never succeed however often it is sent. */
@@ -125,12 +133,14 @@ public final class PendingRequests {
         if (due.isEmpty()) {
             return;
         }
-        String playerId = client.playerId();
-        if (playerId == null) {
+        // Asked afresh: the vault may have been replaced by an older one, which
+        // would act a second time.
+        String playerId = client.refreshPlayerId();
+        if (playerId == null || !client.honoursRequestKeys()) {
             return;
         }
         for (Request request : due) {
-            if (request.playerId() != null && !request.playerId().equals(playerId)) {
+            if (!playerId.equals(request.playerId())) {
                 continue;
             }
             synchronized (this) {
@@ -145,7 +155,7 @@ public final class PendingRequests {
         }
     }
 
-    /** Returns false if the vault could not be reached, so the rest should wait. */
+    /** Returns false if the vault could not be reached or refused the link, so the rest should wait. */
     private boolean send(VaultApiClient client, Request request) throws InterruptedException {
         VaultApiClient.ImportItem item = request.item();
         boolean done = false;
@@ -177,12 +187,13 @@ public final class PendingRequests {
                 MmoCpgMod.LOGGER.warn("the vault refused a waiting request for {} x{}: {}",
                     item.nativeItemId(), item.quantity(), e.getMessage());
             }
-            return e.statusCode < 500 && e.statusCode != 401;
+            // One request the vault cannot handle must not hold up the rest.
+            return e.statusCode != 401;
         } catch (IOException e) {
             return false;
         } catch (RuntimeException e) {
             MmoCpgMod.LOGGER.warn("a waiting request got an unreadable answer", e);
-            return false;
+            return true;
         } finally {
             if (done) {
                 settle(request.key());
@@ -228,7 +239,7 @@ public final class PendingRequests {
             }
             for (Request r : state.requests) {
                 if (r != null && r.key() != null && r.kind() != null && r.vaultUrl() != null
-                        && r.item() != null && r.item().nativeItemId() != null) {
+                        && r.playerId() != null && r.item() != null && r.item().nativeItemId() != null) {
                     waiting.put(r.key(), r);
                 }
             }
@@ -244,9 +255,9 @@ public final class PendingRequests {
         }
     }
 
-    private void persist() {
+    private boolean persist() {
         if (storageFile == null) {
-            return;
+            return false;
         }
         DiskState state = new DiskState();
         state.requests.addAll(waiting.values());
@@ -255,8 +266,10 @@ public final class PendingRequests {
             Path tmp = storageFile.resolveSibling(STORAGE_FILE_NAME + ".tmp");
             Files.writeString(tmp, gson.toJson(state));
             Files.move(tmp, storageFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            return true;
         } catch (IOException e) {
             MmoCpgMod.LOGGER.warn("could not save " + storageFile + "; waiting requests will not survive a restart", e);
+            return false;
         }
     }
 }

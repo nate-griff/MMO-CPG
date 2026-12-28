@@ -320,6 +320,7 @@ public class VaultApiClient {
         // distinguishable from the exception message alone. debug, not info:
         // this fires on every single request this client makes, so it has to
         // cost nothing at the log level a player would normally run with.
+        boolean expectsKeys = honoursRequestKeys();
         long startNanos = System.nanoTime();
         HttpResponse<String> resp;
         try {
@@ -331,12 +332,19 @@ public class VaultApiClient {
         }
         MmoCpgMod.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
 
-        if (resp.headers().firstValue(REQUEST_KEYS_HEADER).isPresent()) {
+        boolean fromKeyedVault = resp.headers().firstValue(REQUEST_KEYS_HEADER).isPresent();
+        if (fromKeyedVault) {
             VAULTS_WITH_REQUEST_KEYS.add(baseUrl);
         } else if (resp.statusCode() < 300) {
             // An error may come from a proxy, but a success without the header
             // is a vault that does not know about keys.
             VAULTS_WITH_REQUEST_KEYS.remove(baseUrl);
+        }
+        if (requestKey != null && expectsKeys && !fromKeyedVault
+                && resp.statusCode() < 500 && resp.statusCode() != 401) {
+            // A sign-in page or a proxy's own refusal is not the vault's
+            // answer, so the request still counts as unanswered.
+            throw new IOException("the answer (" + resp.statusCode() + ") did not come from the vault");
         }
 
         if (resp.statusCode() == 401 && bearerToken != null) {
@@ -407,17 +415,23 @@ public class VaultApiClient {
     private record Me(String id) {
     }
 
+    /** Whether this vault's last answers showed that it honours request keys. */
+    public boolean honoursRequestKeys() {
+        return VAULTS_WITH_REQUEST_KEYS.contains(baseUrl);
+    }
+
     /** The linked player's id, or null if it cannot be found out right now. */
     public String playerId() throws InterruptedException {
-        String cacheKey = baseUrl + " " + bearerToken;
-        String known = PLAYER_IDS.get(cacheKey);
-        if (known != null) {
-            return known;
-        }
+        String known = PLAYER_IDS.get(baseUrl + " " + bearerToken);
+        return known != null ? known : refreshPlayerId();
+    }
+
+    /** As {@link #playerId}, but always asks the vault. */
+    public String refreshPlayerId() throws InterruptedException {
         try {
             Me me = request("GET", "/api/players/me", null, Me.class);
             if (me != null && me.id() != null) {
-                PLAYER_IDS.put(cacheKey, me.id());
+                PLAYER_IDS.put(baseUrl + " " + bearerToken, me.id());
                 return me.id();
             }
         } catch (IOException | JsonParseException e) {

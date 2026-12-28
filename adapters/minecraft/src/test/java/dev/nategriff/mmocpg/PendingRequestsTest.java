@@ -32,6 +32,7 @@ class PendingRequestsTest {
     private long[] delays;
     private final List<String> keys = new ArrayList<>();
     private volatile String playerId = "player-1";
+    private volatile boolean keyedVault = true;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -41,6 +42,9 @@ class PendingRequestsTest {
         server.start();
         server.createContext("/api/players/me", exchange -> {
             byte[] body = ("{\"id\":\"" + playerId + "\"}").getBytes(StandardCharsets.UTF_8);
+            if (keyedVault) {
+                exchange.getResponseHeaders().set("X-Request-Keys", "1");
+            }
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(body);
@@ -148,6 +152,42 @@ class PendingRequestsTest {
         pending.resend(client);
 
         assertTrue(keys.isEmpty());
+    }
+
+    @Test
+    void nothingIsKeptForAVaultThatDoesNotKnowAboutKeys() throws Exception {
+        keyedVault = false;
+        client.refreshPlayerId();
+        PendingRequests pending = new PendingRequests(dir);
+
+        pending.keep(client, PendingRequests.Kind.SELL, COAL, "key-1");
+
+        assertEquals(false, pending.release("key-1"));
+    }
+
+    @Test
+    void nothingIsResentToAVaultThatNoLongerKnowsAboutKeys() throws Exception {
+        PendingRequests pending = keptSale("key-1");
+        answer(SELL, 200, "{\"balance\":280}");
+        keyedVault = false;
+
+        pending.resend(client);
+
+        assertTrue(keys.isEmpty());
+        assertEquals(1, pending.waitingCount());
+    }
+
+    @Test
+    void anAnswerThatIsNotFromTheVaultDoesNotEndTheRequest() throws Exception {
+        PendingRequests pending = keptSale("key-1");
+        server.createContext(SELL, exchange -> {
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+
+        pending.resend(client);
+
+        assertEquals(1, pending.waitingCount());
     }
 
     @Test

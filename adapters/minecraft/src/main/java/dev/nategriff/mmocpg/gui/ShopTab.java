@@ -1842,6 +1842,9 @@ public class ShopTab implements VaultTab {
                     client.sellDirectItem(GAME_ID, stack.item().nativeItemId(), amountToSell, requestKey);
                     sold = true;
                 } catch (VaultApiClient.VaultApiException e) {
+                    if (PendingRequests.isFinalRefusal(e)) {
+                        pending.settle(requestKey);
+                    }
                     failureReason = String.valueOf(e.getMessage());
                     // 400 is the vault's ordinary "not sellable" verdict — see
                     // dispatchInventorySellStack's identical branch for why that
@@ -1857,12 +1860,12 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
-                if (sold || ordinaryRefusal) {
+                boolean waiting = false;
+                if (sold) {
                     pending.settle(requestKey);
                 } else {
-                    pending.release(requestKey);
+                    waiting = pending.release(requestKey);
                 }
-                boolean waiting = pending.isWaiting(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
@@ -1870,8 +1873,8 @@ public class ShopTab implements VaultTab {
                 renderThreadExecutor.execute(() -> {
                     if (waiting) {
                         lossNotes.add("removed " + amountToSell + " " + subcategory
-                            + " from your inventory, but the vault did not answer — the sale is saved and will be "
-                            + "sent again automatically");
+                            + " from your inventory, but the vault did not take the sale yet — it is saved and "
+                            + "will be sent again automatically");
                         finishRowSell(key, button, subcategory, soldQuantity, targetQuantity, lossNotes,
                             finalFailureReason, onComplete);
                         return;
@@ -2344,6 +2347,9 @@ public class ShopTab implements VaultTab {
                     // paid for. Nothing to reconcile.
                     sold = true;
                 } catch (VaultApiClient.VaultApiException e) {
+                    if (PendingRequests.isFinalRefusal(e)) {
+                        pending.settle(requestKey);
+                    }
                     failureReason = String.valueOf(e.getMessage());
                     // 400 is the vault's ordinary "not sellable" verdict — a
                     // player carrying a pickaxe is the everyday case a bulk
@@ -2365,12 +2371,12 @@ public class ShopTab implements VaultTab {
                 } catch (Exception e) {
                     failureReason = String.valueOf(e.getMessage());
                 }
-                if (sold || ordinaryRefusal) {
+                boolean waiting = false;
+                if (sold) {
                     pending.settle(requestKey);
                 } else {
-                    pending.release(requestKey);
+                    waiting = pending.release(requestKey);
                 }
-                boolean waiting = pending.isWaiting(requestKey);
 
                 boolean finalSold = sold;
                 boolean finalOrdinaryRefusal = ordinaryRefusal;
@@ -2378,7 +2384,7 @@ public class ShopTab implements VaultTab {
                 renderThreadExecutor.execute(() -> {
                     if (waiting) {
                         finishInventorySell(button, soldCount, skippedCount, lostCount, lossNotes,
-                            "the vault did not answer for " + stack.item().nativeItemId() + SALE_KEPT,
+                            "the vault did not take the sale of " + stack.item().nativeItemId() + " yet" + SALE_KEPT,
                             onComplete);
                         return;
                     }

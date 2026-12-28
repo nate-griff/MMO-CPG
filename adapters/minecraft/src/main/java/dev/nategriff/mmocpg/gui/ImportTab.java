@@ -172,6 +172,8 @@ public class ImportTab implements VaultTab {
      * marshalling. The same reasoning covers every other field on this class,
      * including the plain {@link HashSet} below.
      */
+    private static final String STILL_WAITING = " earlier import(s) or sale(s) still waiting for the vault.";
+
     private String statusMessage = "";
 
     /** The last scan, in slot order. The window and the selection are both indexed off this. */
@@ -495,8 +497,8 @@ public class ImportTab implements VaultTab {
         this.scrollOffset = 0;
         this.sendLocked = false;
         int unsent = PendingRequests.INSTANCE.waitingCount();
-        if (unsent > 0 && statusMessage.isEmpty()) {
-            statusMessage = unsent + " earlier import(s) or sale(s) still waiting for the vault.";
+        if (statusMessage.isEmpty() || statusMessage.endsWith(STILL_WAITING)) {
+            statusMessage = unsent > 0 ? unsent + STILL_WAITING : "";
         }
         // B3 fix (Important #1): a stale, cross-instance lock must not
         // survive past the next build the way sendLocked itself does not --
@@ -1118,16 +1120,12 @@ public class ImportTab implements VaultTab {
                     failure = e;
                 }
                 // Any answer ends it, except a full vault, which can make room.
-                if (result != null) {
-                    if (isVaultFull(result)) {
-                        pending.release(key);
-                    } else {
-                        pending.settle(key);
-                    }
+                boolean waiting = false;
+                if (result != null && !isVaultFull(result)) {
+                    pending.settle(key);
                 } else {
-                    pending.release(key);
+                    waiting = pending.release(key);
                 }
-                boolean waiting = pending.isWaiting(key);
 
                 VaultApiClient.ImportResult finalResult = result;
                 boolean finalInterrupted = interrupted;
