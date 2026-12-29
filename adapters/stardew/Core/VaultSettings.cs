@@ -14,6 +14,12 @@ public class VaultSettings
 
     public string? PlayerId { get; set; }
 
+    /// <summary>
+    /// The last answer about unblocked mods, kept so that it still holds while
+    /// the vault cannot be reached.
+    /// </summary>
+    public ModAnswer? Mods { get; set; }
+
     /// <summary>Warn the player before they link when this is true (AUTH-5).</summary>
     public bool SendsUnencrypted => VaultAddress.SendsUnencrypted(BaseUrl);
 
@@ -22,6 +28,14 @@ public class VaultSettings
         Token is not null && PlayerId is not null && VaultAddress.Same(BaseUrl, TokenBaseUrl)
             ? new VaultIdentity(BaseUrl, PlayerId)
             : null;
+
+    /// <summary>
+    /// Whether the vault at the current address has unblocked this mod. Never
+    /// having heard from that vault means no.
+    /// </summary>
+    public bool IsUnblocked(string modId) =>
+        Mods is { } answer && VaultAddress.Same(BaseUrl, answer.BaseUrl)
+        && answer.Unblocked.Contains(modId, StringComparer.OrdinalIgnoreCase);
 
     public void Link(LinkGrant grant)
     {

@@ -34,7 +34,7 @@ public sealed partial class StardewAdapter
 
     /// <param name="refuseBesideMods">
     /// Ids of more mods to turn off beside, on top of <see cref="MidDaySaveMods"/>
-    /// (PLAT-1).
+    /// (PLAT-1). The vault cannot unblock these: the player added them.
     /// </param>
     public StardewAdapter(
         IGameWorld game,
@@ -52,8 +52,7 @@ public sealed partial class StardewAdapter
         this.settings = settings;
         this.deliveries = deliveries;
         this.now = now;
-        this.refuseBesideMods = MidDaySaveMods.Ids
-            .Concat(refuseBesideMods ?? Array.Empty<string>())
+        this.refuseBesideMods = (refuseBesideMods ?? Array.Empty<string>())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -82,9 +81,10 @@ public sealed partial class StardewAdapter
         {
             this.inactiveReason = MultiplayerReason;
         }
-        else if (loadedMods.FirstOrDefault(m => this.refuseBesideMods.Contains(m)) is { } blocked)
+        else if (loadedMods.FirstOrDefault(this.IsRefused) is { } blocked)
         {
-            this.inactiveReason = $"MMO CPG is off: {blocked} can save during the day, which it cannot work beside.";
+            this.inactiveReason = $"MMO CPG is off: {blocked} can save during the day, which it cannot work beside."
+                + (this.refuseBesideMods.Contains(blocked) ? "" : " A vault admin can unblock it.");
         }
         else
         {
@@ -96,6 +96,15 @@ public sealed partial class StardewAdapter
         }
         this.game.Tell(this.inactiveReason);
     }
+
+    /// <summary>
+    /// The player's own list always holds. The built-in one holds unless the
+    /// vault has unblocked the mod. Read only when a save loads: turning off
+    /// during a day would leave what was boxed out of the save.
+    /// </summary>
+    private bool IsRefused(string modId) =>
+        this.refuseBesideMods.Contains(modId)
+        || (MidDaySaveMods.Ids.Contains(modId, StringComparer.OrdinalIgnoreCase) && !this.settings.IsUnblocked(modId));
 
     /// <summary>The game is saving.</summary>
     public void OnSaving()
@@ -168,11 +177,13 @@ public sealed partial class StardewAdapter
     }
 
     /// <summary>
-    /// Catches up with the vault. Call after a load, after a save and from a
-    /// timer every 60 seconds.
+    /// Catches up with the vault. Call at startup, after a load, after a save and
+    /// from a timer every 60 seconds.
     /// </summary>
     public async Task SyncAsync(CancellationToken cancel = default)
     {
+        // With or without a farm: the answer has to be there when one loads.
+        await this.RefreshModsAsync(cancel).ConfigureAwait(false);
         if (this.farm is not { } current)
         {
             return;
@@ -187,6 +198,21 @@ public sealed partial class StardewAdapter
         await current.Delivery.HeartbeatAsync(cancel).ConfigureAwait(false);
         await current.Delivery.ResumeAsync(cancel).ConfigureAwait(false);
         this.AnnounceSealed(current);
+    }
+
+    private async Task RefreshModsAsync(CancellationToken cancel)
+    {
+        var result = await this.vault.GetMods(cancel).ConfigureAwait(false);
+        if (result.Value is not { } answer)
+        {
+            return;
+        }
+        var held = this.settings.Mods;
+        if (held is null || held.BaseUrl != answer.BaseUrl || !held.Unblocked.SequenceEqual(answer.Unblocked))
+        {
+            this.settings.Mods = answer;
+            this.settingsChanged = true;
+        }
     }
 
     /// <summary>Moves the held stack into the sell box. It sells after the next sleep.</summary>

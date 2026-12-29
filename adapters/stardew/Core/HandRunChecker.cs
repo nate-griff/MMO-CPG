@@ -493,6 +493,8 @@ public sealed class HandRunChecker
 
         public Task<VaultResult<IReadOnlyList<ShopListing>>> GetShop(CancellationToken cancel = default) => this.inner.GetShop(cancel);
 
+        public Task<VaultResult<ModAnswer>> GetMods(CancellationToken cancel = default) => this.inner.GetMods(cancel);
+
         public Task<VaultResult<IReadOnlyList<VaultItem>>> GetItems(CancellationToken cancel = default) => this.inner.GetItems(cancel);
 
         public Task<VaultResult<Wallet>> GetWallet(CancellationToken cancel = default) => this.inner.GetWallet(cancel);

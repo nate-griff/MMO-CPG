@@ -56,6 +56,14 @@ internal sealed partial class StatefulVault : IVaultClient
     public Task<VaultResult<IReadOnlyList<ShopListing>>> GetShop(CancellationToken cancel = default) =>
         this.Run("GetShop", () => Ok<IReadOnlyList<ShopListing>>(this.Shop.ToList()));
 
+    /// <summary>Listed mods this vault's administrator has unblocked.</summary>
+    public List<string> Unblocked { get; } = new();
+
+    public string BaseUrl { get; set; } = "https://vault.example";
+
+    public Task<VaultResult<ModAnswer>> GetMods(CancellationToken cancel = default) =>
+        this.Run("GetMods", () => Ok(new ModAnswer(this.BaseUrl, this.Unblocked.ToList())));
+
     public Task<VaultResult<Wallet>> GetWallet(CancellationToken cancel = default) =>
         this.Run("GetWallet", () => Ok(new Wallet(this.Coins)));
 
