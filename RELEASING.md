@@ -86,6 +86,10 @@ The released jar is for players and for dedicated servers alike. How to register
 
 ## Upgrade notes
 
+### Upgrading past v0.2.0: crop prices change
+
+Migration `00014` reprices the shared and Stardew Valley crops by how long they take to grow ([method and prices](docs/economy/crop-pricing.md)). A crop you have edited, added or removed in any game keeps its old prices in every game. Only the vault needs updating.
+
 ### Upgrading past v0.1.2: update the vault first, then servers and players
 
 - **Order.** A server with the new mod needs a vault with the `/api/server` routes. With an older vault, players cannot link and nothing is moved. Older mods keep working with the new vault.
