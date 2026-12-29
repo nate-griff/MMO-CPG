@@ -26,13 +26,17 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 | Authenticate | `Authorization: Bearer <token>` | Every call below except the shop list |
 | Preview import | `POST /api/players/me/items/import/preview` `{gameId, items[]}` | Writes nothing. One verdict per item |
 | Import | `POST /api/players/me/items/import` `{gameId, items[]}` | At most 64 items, each at most 10,000 in quantity. Returns `imported` and `rejected` |
-| Read the vault | `GET /api/players/me/items`, `/wallet`, `/vault-capacity` | |
+| Hold an unclear removal | `POST /api/players/me/items/import/hold` `{gameId, items[]}` | Keeps an item that may or may not have left the game as `Locked`, for an administrator |
+| Read the vault | `GET /api/players/me`, `/me/items`, `/me/wallet`, `/me/vault-capacity` | |
+| Mods to refuse | `GET /api/mods/{gameId}` | No sign-in, like the shop list |
 | Check out | `POST /api/games/{gameId}/eligibility`, `POST /api/sessions` `{gameId, itemIds}` | One active session per player and game; a second gets 409 |
 | Read a session | `GET /api/players/me/sessions/active?gameId=`, `GET /api/sessions/{id}` | Items the game has no catalog entry for are left out |
 | Claim | `POST /api/sessions/{id}/claim` `{claimId}` | 200 `{claimed: true}`; 409 if another client holds it; 404 if not active |
 | Heartbeat | `POST /api/sessions/{id}/heartbeat` `{claimId, items[]}` | Every 60 seconds. Once the session is claimed, 409 for another `claimId`; without one it keeps the session alive but `items` is ignored |
 | Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session. Also accepted late from the client that claimed it, while items are still locked |
 | Shop | `GET /api/shop/{gameId}`, `POST .../buy`, `.../sell`, `.../sell-direct` | Buy and sell act on the vault; sell-direct acts on goods taken out of the game |
+
+A token used for another game gets 403, and so does a player taken off the allowlist, except that they can still heartbeat and reconcile.
 
 An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurability?, enchantments?: [{id, level}]}`. Enchantment levels also raise the computed tier.
 
@@ -64,7 +68,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | NET-1 | The vault address is a setting the player can change without rebuilding. | All | #37, #47 | Point it at a second vault |
 | NET-2 | Both hosting shapes work: `https://` behind a reverse proxy (the recommended one) and plain `http://` direct. | All | Self-hosting | Run against both |
 | NET-3 | Should offer HTTP/2 on `https://`, falling back to HTTP/1.1. Use HTTP/1.1 on `http://`. | All | #46, #57 | Check the negotiated version |
-| NET-4 | Every call has a connect timeout and a total timeout (Minecraft uses 3 s and 10 s; the vault gives up at 10 s). | All | #46 | A hung vault produces an error, not a wait |
+| NET-4 | Every call has a connect timeout and a total timeout that covers the whole answer (Minecraft uses 3 s and 10 s). | All | #46 | A hung vault produces an error, not a wait |
 | NET-5 | Keep requests under 1 MiB, and tell a refusal (400) apart from a broken vault. | All | #110 | Send an oversized batch |
 
 ## 3. Crash safety and persistence
@@ -123,8 +127,8 @@ A new game needs more than a mod. Today:
 
 1. Pick a `gameId`. There is no game registry; the id is a string.
 2. Add catalog rows (`game_item_mappings`), import rules (`import_rules`) and shop prices (`shop_listings`) in a new numbered migration. The admin site edits catalog and prices, not import rules.
-3. A game can give an item only if its catalog has the exact category, subcategory and material. One native id per combination.
-4. Extend the dashboard, which assumes Minecraft in the checkout, shop, link and admin screens.
+3. A game can give an item only if its catalog has the exact category, subcategory and material. One native id per combination. The vault also refuses an item that came from another game.
+4. Add the game to `GAMES` in `dashboard/src/games.tsx`, which the checkout, shop, link and admin screens read.
 5. Check the publisher's terms before hosting a public server ([#120](https://github.com/nate-griff/MMO-CPG/issues/120) for Minecraft).
 
 ## Vault work these rules assume
@@ -134,9 +138,9 @@ A new game needs more than a mod. Today:
 | Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5. Built |
 | A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5. Built |
 | Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5. Built, as a record only |
-| Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
-| Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
-| One price check across all games | custody rule 7 | Phase 2 |
+| Enforce subcategory allow and deny lists | ImportRule | Phase 2. Built |
+| Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2. Built |
+| One price check across all games | custody rule 7 | Phase 2. Built for admin price changes, not for prices a migration adds |
 | Saved native copy and an identity that follows an item across a trip | CON-10, custody rules 2 and 3 | Before items cross games |
 | Currency conversion | Third class | Phase 4 |
 

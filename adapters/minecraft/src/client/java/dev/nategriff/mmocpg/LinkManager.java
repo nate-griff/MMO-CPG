@@ -1,10 +1,14 @@
 package dev.nategriff.mmocpg;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -79,6 +83,8 @@ public class LinkManager {
     private volatile boolean linkRejected;
     private volatile ScheduledExecutorService pollExecutor;
     private volatile int generation = 0;
+    /** When the code now being polled stops working, in milliseconds since 1970. */
+    volatile long linkExpiresAt = Long.MAX_VALUE;
 
     /** Equivalent to {@link #LinkManager(Path, String, boolean)} with {@code useNamespacedCommands} false. */
     public LinkManager(Path configDir, String baseUrl) {
@@ -194,7 +200,9 @@ public class LinkManager {
             credential = new Credential(parsed.token(), issuedBy);
             state = State.LINKED;
             return Optional.of(parsed.token());
-        } catch (IOException e) {
+        } catch (IOException | JsonParseException e) {
+            // A damaged file means linking again, not a game that cannot start.
+            MmoCpgMod.LOGGER.warn("could not read the saved token; link the vault again", e);
             return Optional.empty();
         }
     }
@@ -212,7 +220,9 @@ public class LinkManager {
 
     private void writeTokenFile(String token, String issuedBy) throws IOException {
         Files.createDirectories(tokenFilePath.getParent());
-        Files.writeString(tokenFilePath, gson.toJson(new TokenFile(token, issuedBy)));
+        Path temporary = tokenFilePath.resolveSibling(tokenFilePath.getFileName() + ".tmp");
+        Files.writeString(temporary, gson.toJson(new TokenFile(token, issuedBy)));
+        Files.move(temporary, tokenFilePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     /**
@@ -320,6 +330,7 @@ public class LinkManager {
                     return;
                 }
                 onCodeReady.accept(started.code());
+                linkExpiresAt = expiryOf(started.expiresAt());
                 executor.scheduleAtFixedRate(
                     () -> pollOnce(executor, unauthenticatedClient, vaultUrl, started.code(), myGeneration,
                         onLinked, onError),
@@ -332,7 +343,16 @@ public class LinkManager {
         });
     }
 
-    private void pollOnce(
+    /** The vault's expiry in milliseconds since 1970, or the ten minutes a code lasts if it cannot be read. */
+    private static long expiryOf(String expiresAt) {
+        try {
+            return OffsetDateTime.parse(expiresAt).toInstant().toEpochMilli();
+        } catch (DateTimeParseException | NullPointerException e) {
+            return System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(10);
+        }
+    }
+
+    void pollOnce(
         ScheduledExecutorService executor,
         VaultApiClient client,
         String vaultUrl,
@@ -366,8 +386,14 @@ public class LinkManager {
             // 410: code expired or already claimed. 404: the code is unknown
             // to the server outright (e.g. a DB reset mid-flow), which can
             // never later start existing, so it is just as terminal. Anything
-            // else (e.g. a transient 5xx) keeps polling.
-            if (e.statusCode == 410 || e.statusCode == 404) {
+            // else (e.g. a transient 5xx) keeps polling until the code expires.
+            if (e.statusCode == 410 || e.statusCode == 404 || System.currentTimeMillis() >= linkExpiresAt) {
+                fail(executor, myGeneration, onError, e);
+            }
+        } catch (IOException e) {
+            // A timeout or a dropped connection says nothing about the code,
+            // which the player may be entering right now.
+            if (System.currentTimeMillis() >= linkExpiresAt) {
                 fail(executor, myGeneration, onError, e);
             }
         } catch (Exception e) {

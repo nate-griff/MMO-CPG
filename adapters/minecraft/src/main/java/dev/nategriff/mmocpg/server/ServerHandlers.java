@@ -39,7 +39,6 @@ import java.util.regex.Pattern;
  * everything that touches an inventory runs on it.
  */
 final class ServerHandlers {
-    private static final int VAULT_THREADS = 4;
     private static final long SETTLE_SECONDS = 60;
     private static final long STATUS_SECONDS = 30;
     private static final long LINK_POLL_SECONDS = 3;
@@ -72,7 +71,12 @@ final class ServerHandlers {
     private final RequestGate gate = new RequestGate();
     /** Kept on disk, so that a player who comes back, also after a restart, cannot repeat one unawares. */
     private final TradeFile openTrades;
-    private final ExecutorService vaultPool = Executors.newFixedThreadPool(VAULT_THREADS, daemon("mmocpg-vault"));
+    /**
+     * A thread for each request, so that one player's long import does not make
+     * the others wait. The {@link RequestGate} bounds what each player can start.
+     */
+    private final ExecutorService vaultPool =
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("mmocpg-vault-", 0).factory());
     private final ScheduledExecutorService settling = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-settle"));
     private final ScheduledExecutorService statuses = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-status"));
 

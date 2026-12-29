@@ -8,13 +8,18 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VaultApiClientTest {
@@ -520,6 +525,31 @@ class VaultApiClientTest {
             assertEquals(keys.get(0), keys.get(1));
         } finally {
             VaultApiClient.retryDelaysMillis = delays;
+        }
+    }
+
+    @Test
+    void aVaultThatStallsInTheMiddleOfAnAnswerIsGivenUpOn() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        server.createContext("/api/players/me/wallet", exchange -> {
+            exchange.sendResponseHeaders(200, 100);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+            try {
+                release.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+        });
+        long usual = VaultApiClient.answerTimeoutMillis;
+        VaultApiClient.answerTimeoutMillis = 500;
+        try {
+            assertThrows(HttpTimeoutException.class,
+                () -> assertTimeoutPreemptively(Duration.ofSeconds(5), () -> client.getWallet()));
+        } finally {
+            VaultApiClient.answerTimeoutMillis = usual;
+            release.countDown();
         }
     }
 }

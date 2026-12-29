@@ -3,6 +3,7 @@ package dev.nategriff.mmocpg.gui;
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ServerMode;
+import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.components.Button;
@@ -437,6 +438,21 @@ class ImportTabTest {
         assertFalse(tab.isSelected(4));
         assertEquals(1, tab.selectedCount());
         assertTrue(ImportTab.rowLabel(named).endsWith("(kept: custom name would be lost)"), ImportTab.rowLabel(named));
+    }
+
+    @Test
+    void wornEquipmentIsNeverTickedForThePlayer() {
+        int helmet = 39;
+        assertTrue(StackRules.isWornSlot(helmet));
+        tab.layout(List.of(stack(0, COAL, 64), stack(helmet, SWORD, 1)), 10);
+        assertFalse(tab.isSelected(helmet));
+
+        tab.setAllSelected(true);
+        assertFalse(tab.isSelected(helmet));
+        assertEquals(1, tab.selectedCount());
+
+        tab.setSelected(helmet, true);
+        assertTrue(tab.isSelected(helmet), "the player can still choose to send it");
     }
 
     @Test

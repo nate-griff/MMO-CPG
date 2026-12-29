@@ -462,7 +462,7 @@ public class ImportTab implements VaultTab {
         this.scanned = List.copyOf(scanned);
         this.selectedSlots.clear();
         for (InventoryScanner.ScannedStack stack : this.scanned) {
-            if (stack.dataNotKept() == null) {
+            if (tickedForThePlayer(stack)) {
                 this.selectedSlots.add(stack.slotIndex());
             }
         }
@@ -577,6 +577,11 @@ public class ImportTab implements VaultTab {
         refreshSendButton();
     }
 
+    /** Worn equipment goes to the vault only if the player ticks it. */
+    private static boolean tickedForThePlayer(InventoryScanner.ScannedStack stack) {
+        return stack.dataNotKept() == null && !StackRules.isWornSlot(stack.slotIndex());
+    }
+
     /**
      * Ticks or unticks every scanned stack, including the ones scrolled out of
      * view. The visible slots are rebuilt from the selection.
@@ -585,7 +590,7 @@ public class ImportTab implements VaultTab {
         selectedSlots.clear();
         if (selected) {
             for (InventoryScanner.ScannedStack stack : scanned) {
-                if (stack.dataNotKept() == null) {
+                if (tickedForThePlayer(stack)) {
                     selectedSlots.add(stack.slotIndex());
                 }
             }
@@ -1188,6 +1193,9 @@ public class ImportTab implements VaultTab {
             // without a trace.
             MmoCpgMod.LOGGER.warn("import stopped early: {}", abortReason);
         }
+        if (abortReason != null && abortReason.contains("may be lost")) {
+            HeldRemovals.remember(abortReason);
+        }
         if (myGeneration == buildGeneration) {
             StringBuilder status = new StringBuilder()
                 .append("Imported ").append(importedCount)
@@ -1358,6 +1366,7 @@ public class ImportTab implements VaultTab {
     }
 
     static void resetSharedStateForTests() {
+        HeldRemovals.takeUnseen();
         importRunInFlight = false;
         currentSendButton = null;
         staleRunLockedSend = false;

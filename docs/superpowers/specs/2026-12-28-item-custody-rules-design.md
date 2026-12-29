@@ -56,9 +56,8 @@ The vault database is the only record of ownership.
 
 - On a remote server, a crash before the server's next save can bring a removed stack back while the vault keeps what it credited for it (rule 1).
 - If the singleplayer world fails to save after a removal, the vault is still credited, so a crash can bring the stack back (rule 1).
-- If the game gives a claimed item too late for the mod to see it, the mod reports it as not given and it returns to the vault (rule 1).
 - A claim marks the vault row `Consumed`, and a later import creates a new row or joins a matching stack, so no record follows gear across a trip (rules 2 and 3).
-- Prices are checked one game at a time (rule 7). This matters once a second game has prices.
+- Prices added by a database migration are not checked against other games, unlike prices an administrator saves (rule 7).
 - Custom names, lore, armour trims, other item components and the namespace of modded enchantments are dropped (rule 3).
 
 ## To settle
