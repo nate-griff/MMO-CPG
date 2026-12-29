@@ -1,6 +1,6 @@
 # Merge review
 
-Every pull request gets a merge review before the maintainer decides whether to merge it. The reviewer is an agent with that one job, started fresh: it did not write any of the change.
+Every pull request gets a merge review before it is merged. The reviewer is an agent with that one job, started fresh: it did not write any of the change.
 
 ## What the reviewer does
 
@@ -30,4 +30,4 @@ Keep it short, in this order:
 3. **Docs and requirements**: what is up to date and what is missing.
 4. **Recommendation**: go or no-go, with the reason.
 
-The maintainer makes the final decision.
+A clean review (a go, nothing risky, and CI passed on that commit) is merged without asking the maintainer. Anything else goes to the maintainer to decide, as do design pull requests with open decisions. Release tags and publishing stay with the maintainer.
