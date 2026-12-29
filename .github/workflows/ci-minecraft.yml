@@ -6,12 +6,16 @@ on:
     paths:
       - "adapters/minecraft/**"
       - "scripts/servertest/**"
+      # The round trip runs against the vault built from here.
+      - "vault-worker/**"
       - ".github/workflows/ci-minecraft.yml"
   push:
     branches: [main]
     paths:
       - "adapters/minecraft/**"
       - "scripts/servertest/**"
+      # The round trip runs against the vault built from here.
+      - "vault-worker/**"
       - ".github/workflows/ci-minecraft.yml"
 
 permissions:
@@ -92,10 +96,11 @@ jobs:
       WORK: /tmp/servertest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          go-version-file: vault/go.mod
-          cache-dependency-path: vault/go.sum
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vault-worker/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
         with:
           distribution: temurin
@@ -106,14 +111,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb mesa-vulkan-drivers libgl1-mesa-dri
       - name: Start a vault with a test player and a game server
+        working-directory: vault-worker
         run: |
           mkdir -p "$WORK"
-          (cd vault && go build -o "$WORK/vault" ./cmd/vault && go build -o "$WORK/testseed" ./cmd/testseed)
-          DISCORD_CLIENT_ID=unused DISCORD_CLIENT_SECRET=unused BASE_URL=http://localhost:8080 \
-          ADMIN_BASE_URL=http://localhost:8081 PORT=8082 DB_PATH="$WORK/vault.db" \
-            nohup "$WORK/vault" > "$WORK/vault.log" 2>&1 &
-          for _ in $(seq 60); do curl -sf http://localhost:8082/healthz && break; sleep 1; done
-          "$WORK/testseed" "$WORK/vault.db" > "$WORK/seed"
+          npm ci
+          PORT_BASE=8082 nohup node test/run.mjs --serve > "$WORK/vault.log" 2>&1 &
+          for _ in $(seq 120); do curl -sf http://127.0.0.1:8082/healthz && break; sleep 1; done
+          BASE_URL=http://127.0.0.1:8082 node test/seed-server.mjs > "$WORK/seed"
           sed -n 1p "$WORK/seed" > "$WORK/session"
       - name: Set up a dedicated server with the built jar
         working-directory: adapters/minecraft
@@ -139,7 +143,7 @@ jobs:
           cat "/proc/$pid/cmdline" > "$WORK/server-command"
           kill -TERM "$pid"
           wait "$gradle" || true
-          nohup python3 ../../scripts/servertest/harness.py http://127.0.0.1:8082 "$WORK/vault.db" "$WORK/session" \
+          nohup python3 ../../scripts/servertest/harness.py http://127.0.0.1:8082 "$WORK/session" \
             "$WORK/server-command" run/productionServer "$WORK/server.log" > "$WORK/harness.log" 2>&1 &
           for _ in $(seq 180); do curl -sf http://localhost:8080/__test/state && break; sleep 1; done
           curl -sf http://localhost:8080/__test/state > /dev/null || { cat "$WORK/harness.log" "$WORK/server.log"; exit 1; }

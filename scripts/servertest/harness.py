@@ -3,16 +3,16 @@
 
 The server talks to :8080 and everything is passed on to the vault. Under
 /__test/ the client game test (ServerRoundTripClientTest) approves a link as the
-player would on the dashboard, reads the vault's database, types on the server's
+player would on the dashboard, reads the vault's database (through the test
+vault's own /__test/sql), types on the server's
 console, holds back an answer, and kills and starts the server. Never run it
 against a real vault.
 
-usage: harness.py <vault url> <database> <session token file> <server command file> <server directory> <server log>
+usage: harness.py <vault url> <session token file> <server command file> <server directory> <server log>
 """
 import json
 import os
 import signal
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VAULT, DB_PATH, SESSION_FILE, COMMAND_FILE, SERVER_DIR, SERVER_LOG = sys.argv[1:7]
+VAULT, SESSION_FILE, COMMAND_FILE, SERVER_DIR, SERVER_LOG = sys.argv[1:6]
 # What each fault holds back, and whether the vault still gets the first such request.
 FAULTS = {"claim": ("/claim", True), "import": ("/items/import", True), "reconcile": ("/reconcile", False),
           "buy": ("/buy", True)}
@@ -33,19 +33,24 @@ state = {"fault": None, "held": 0, "passed": False, "release": threading.Event()
 server = None
 
 
-def database():
-    connection = sqlite3.connect(DB_PATH, timeout=10)
-    connection.row_factory = sqlite3.Row
-    return connection
+def sql(*statements):
+    """Runs statements in one transaction and returns each one's rows."""
+    body = json.dumps({"statements": [[statement] for statement in statements]}).encode()
+    request = urllib.request.Request(VAULT + "/__test/sql", body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        return json.load(answer)["results"]
 
 
 def vault_state():
     """One line for each fact, so that the test needs no JSON."""
-    with database() as c:
-        lines = ["wallet=%d" % c.execute("SELECT balance FROM wallets").fetchone()[0]]
-        lines += ["item=%s,%d,%s,%s" % tuple(r) for r in c.execute(
-            "SELECT origin_item_id, quantity, vault_state, vouched_by FROM canonical_items ORDER BY origin_item_id")]
-        lines += ["session=%s" % r[0] for r in c.execute("SELECT status FROM checkout_sessions ORDER BY rowid")]
+    wallets, items, sessions = sql(
+        "SELECT balance FROM wallets",
+        "SELECT origin_item_id, quantity, vault_state, vouched_by FROM canonical_items ORDER BY origin_item_id",
+        "SELECT status FROM checkout_sessions ORDER BY rowid")
+    lines = ["wallet=%d" % wallets[0]["balance"]]
+    lines += ["item=%s,%d,%s,%s" % (r["origin_item_id"], r["quantity"], r["vault_state"], r["vouched_by"])
+              for r in items]
+    lines += ["session=%s" % r["status"] for r in sessions]
     with lock:
         lines += ["held=%d" % state["held"], "bearer=%d" % state["bearer"],
                   "imports=%d,%d" % (len(state["imports"]), len(set(state["imports"])))]
@@ -127,9 +132,7 @@ class Handler(BaseHTTPRequestHandler):
                 server.stdin.write(argument.encode() + b"\n")
                 server.stdin.flush()
             case "empty-vault":
-                with database() as c:
-                    c.execute("DELETE FROM canonical_items")
-                    c.execute("DELETE FROM checkout_sessions")
+                sql("DELETE FROM canonical_items", "DELETE FROM checkout_sessions")
                 with lock:
                     state["imports"].clear()
             case "hold":
