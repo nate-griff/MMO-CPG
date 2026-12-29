@@ -173,12 +173,12 @@ public sealed class ContractTests : IAsyncLifetime
     public async Task TheVaultListsTheAdaptersModsAndAnUnblockReachesTheAdapter()
     {
         using var http = new HttpClient();
-        var listed = System.Text.Json.JsonSerializer.Deserialize<List<ModSetting>>(
+        var listed = System.Text.Json.JsonSerializer.Deserialize<List<ListedMod>>(
             await http.GetStringAsync(this.settings.BaseUrl + "/api/mods/stardew"),
             new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
 
         // The vault holds its own copy of the list, so this catches the two drifting apart.
-        Assert.Equal(MidDaySaveMods.Ids.Order(), listed.Select(m => m.Id!).Order());
+        Assert.Equal(MidDaySaveMods.All, listed.Select(m => new MidDaySaveMod(m.Id, m.Name, m.Reason)));
         Assert.All(listed, m => Assert.True(m.Blocked));
 
         this.Sql("INSERT INTO unblocked_mods (game_id, mod_id) VALUES ('stardew', 'DLX.QuickSave')");
@@ -188,6 +188,8 @@ public sealed class ContractTests : IAsyncLifetime
 
         Assert.Null(this.game.Adapter!.Unavailable);
     }
+
+    private record ListedMod(string Id, string Name, string Reason, bool Blocked);
 
     private async Task<long> Balance() => (await this.client.GetWallet()).Value!.Balance;
 

@@ -104,7 +104,7 @@ public sealed partial class StardewAdapter
     /// </summary>
     private bool IsRefused(string modId) =>
         this.refuseBesideMods.Contains(modId)
-        || (MidDaySaveMods.Ids.Contains(modId, StringComparer.OrdinalIgnoreCase) && !this.settings.IsUnblocked(modId));
+        || (MidDaySaveMods.All.Any(m => string.Equals(m.Id, modId, StringComparison.OrdinalIgnoreCase)) && !this.settings.IsUnblocked(modId));
 
     /// <summary>The game is saving.</summary>
     public void OnSaving()

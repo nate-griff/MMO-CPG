@@ -18,23 +18,27 @@ type refusedMod struct {
 	Reason string
 }
 
-// refusedMods lists them by game. The Stardew adapter ships the same ids in
+// refusedMods lists them by game. The Stardew adapter ships the same list in
 // Core/MidDaySaveMods.cs, and its contract tests fail when the two differ.
 var refusedMods = map[string][]refusedMod{
 	"stardew": {
-		{"DLX.QuickSave", "Quick Save", "A key press saves the farm during the day, and another loads that save."},
-		{"tbonehunter.QuickSaveAutomated", "QuickSave Automated", "Makes Quick Save save on a timer."},
-		{"NoobSama101.MultiSaveCheckpoint", "Multi Save Checkpoint", "A key press runs the game's own save during the day."},
-		{"NoobSama101.MultiSaveCheckpointQuickSaveEdition", "Multi Save Checkpoint, QuickSave Edition",
-			"Needs Quick Save, so it is taken to save during the day the same way."},
-		{"Omegasis.SaveAnywhere", "Save Anywhere (and Redux)", "Saves almost any time, without sleeping."},
+		{"DLX.QuickSave", "Quick Save",
+			"Saves during the day on a key press, and can load that save again."},
+		{"tbonehunter.QuickSaveAutomated", "QuickSave Automated",
+			"Makes Quick Save save on a timer during the day."},
+		{"NoobSama101.MultiSaveCheckpoint", "Multi Save Checkpoint (Standard)",
+			"Runs the game's own save during the day on a key press."},
+		{"NoobSama101.MultiSaveCheckpointQuickSaveEdition", "Multi Save Checkpoint (QuickSave Edition)",
+			"Makes checkpoints with Quick Save, which saves during the day."},
+		{"Omegasis.SaveAnywhere", "Save Anywhere (and Redux)",
+			"Saves at almost any time without going to bed."},
 	},
 }
 
 type modSettingResponse struct {
 	ID      string `json:"id"`
-	Name    string `json:"name,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	Name    string `json:"name"`
+	Reason  string `json:"reason"`
 	Blocked bool   `json:"blocked"`
 }
 
@@ -66,10 +70,6 @@ func (h *ModsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, "failed to load mods", http.StatusInternalServerError)
 		return
-	}
-	// The adapter needs no more than this.
-	for i := range mods {
-		mods[i].Name, mods[i].Reason = "", ""
 	}
 	writeJSON(w, mods)
 }

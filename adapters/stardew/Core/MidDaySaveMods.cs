@@ -1,5 +1,11 @@
 namespace MmoCpg.Stardew.Core;
 
+/// <summary>A mod that can save the farm during the day.</summary>
+/// <param name="Id">Its SMAPI id. Compare without regard to case.</param>
+/// <param name="Name">The name players know it by.</param>
+/// <param name="Reason">One line on how it saves during the day, fit to show a player.</param>
+public sealed record MidDaySaveMod(string Id, string Name, string Reason);
+
 /// <summary>
 /// Mods that can save the farm during the day, beside which this one turns
 /// itself off (PLAT-1). It relies on a farm being saved only overnight.
@@ -10,17 +16,17 @@ namespace MmoCpg.Stardew.Core;
 /// </remarks>
 public static class MidDaySaveMods
 {
-    public static readonly IReadOnlyCollection<string> Ids = new[]
+    public static readonly IReadOnlyList<MidDaySaveMod> All = new MidDaySaveMod[]
     {
-        // Quick Save: saves on a key press and loads that save again mid-day.
-        "DLX.QuickSave",
-        // QuickSave Automated: makes Quick Save save on a timer.
-        "tbonehunter.QuickSaveAutomated",
-        // Multi Save Checkpoint: a key press runs the game's own save mid-day.
-        "NoobSama101.MultiSaveCheckpoint",
-        // Its other edition, which saves through Quick Save.
-        "NoobSama101.MultiSaveCheckpointQuickSaveEdition",
-        // Save Anywhere, and Save Anywhere Redux under the same id. Abandoned.
-        "Omegasis.SaveAnywhere",
+        new("DLX.QuickSave", "Quick Save",
+            "Saves during the day on a key press, and can load that save again."),
+        new("tbonehunter.QuickSaveAutomated", "QuickSave Automated",
+            "Makes Quick Save save on a timer during the day."),
+        new("NoobSama101.MultiSaveCheckpoint", "Multi Save Checkpoint (Standard)",
+            "Runs the game's own save during the day on a key press."),
+        new("NoobSama101.MultiSaveCheckpointQuickSaveEdition", "Multi Save Checkpoint (QuickSave Edition)",
+            "Makes checkpoints with Quick Save, which saves during the day."),
+        new("Omegasis.SaveAnywhere", "Save Anywhere (and Redux)",
+            "Saves at almost any time without going to bed."),
     };
 }
