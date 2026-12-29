@@ -45,7 +45,9 @@ If the secret may have leaked, change it under **Game servers** (players stay li
 - After a crash, open imports and claims are settled when the player joins again. Where the server cannot tell whether an item arrived, the vault locks it, and an admin decides under **Locked items**.
 - Minecraft saves chunks and players separately. A stack taken from a chest and imported just before a crash can be back in the chest afterwards.
 
-## Sleeping when nobody is on (lazymc)
+## Optional: sleeping when nobody is on (lazymc)
+
+The mod does not need this. Use it if you want an idle server to free its memory.
 
 [lazymc](https://github.com/timvisee/lazymc) sits in front of the server, stops it when nobody is on and starts it again when a player joins. It was tested with the mod on Minecraft 26.2 (release 0.2.11 and its main branch of December 2026). It is a separate program under GPL-3.0 and is not part of this project.
 
@@ -82,7 +84,6 @@ Use your own server's start command. If you wrap it in a script, the script must
 
 - **Set `freeze_process = false`.** With the default, a server that was paused for more than a minute is killed by its own watchdog as soon as a player wakes it. Setting `max-tick-time=-1` in `server.properties` prevents that, but a paused server keeps all its memory.
 - A join that wakes the server waits on "connecting" until it is up. After 25 seconds the player is told to try again shortly. So is a player who joins while it is stopping.
-- **A buy or sell that the vault never answered is forgotten when the server stops.** A returning player can then trade again without being told to check first. A longer `sleep_after` makes this less likely.
 - A claim that the vault has not heard about shows as locked while the server sleeps for more than five minutes. It settles when its player joins again.
 - **Do not ban by IP inside Minecraft.** The server sees every player at `127.0.0.1`, so one IP ban would shut out everyone.
 - Run one lazymc for each server, each with its own folder, public port and server port.
