@@ -24,7 +24,9 @@ internal sealed class VaultTabs
     /// <summary>What was added to one game menu.</summary>
     private sealed class Added
     {
-        public List<ClickableComponent> Tabs = null!;
+        /// <summary>The Options tab that was moved, and where to, to tell when the menu has laid its tabs out again.</summary>
+        public ClickableComponent? Moved;
+        public int MovedTo;
         public Rectangle Bounds;
         public VaultPage Page = null!;
     }
@@ -52,28 +54,37 @@ internal sealed class VaultTabs
     /// <summary>The mod's part of an open game menu, added if it is not there yet. Null if the menu has no Options tab.</summary>
     private Added? Attach(GameMenu menu)
     {
-        if (!this.menus.TryGetValue(menu, out var added) || added.Tabs != menu.tabs)
+        var options = menu.tabs.FirstOrDefault(t => t.name == "options");
+        if (options is null)
         {
-            var options = menu.tabs.FirstOrDefault(t => t.name == "options");
-            if (options is null)
-            {
-                return null;
-            }
-            var bounds = new Rectangle(options.bounds.X, options.bounds.Y, TabWidth, options.bounds.Height);
-            // Options and the tabs after it make room.
-            foreach (var tab in menu.tabs.Where(t => t.bounds.X >= bounds.X))
-            {
-                tab.bounds.X += TabWidth;
-            }
-            added ??= new Added
+            return null;
+        }
+        if (!this.menus.TryGetValue(menu, out var added))
+        {
+            added = new Added
             {
                 Page = new VaultPage(
                     menu.xPositionOnScreen, menu.yPositionOnScreen, menu.width, menu.height,
                     this.adapter, this.game, this.run, this.config.MenuKey.ToString()),
             };
-            added.Tabs = menu.tabs;
-            added.Bounds = bounds;
-            this.menus.AddOrUpdate(menu, added);
+            this.menus.Add(menu, added);
+        }
+        if (added.Moved != options || added.MovedTo != options.bounds.X)
+        {
+            added.Bounds = new Rectangle(options.bounds.X, options.bounds.Y, TabWidth, options.bounds.Height);
+            // Options and the tabs after it make room.
+            foreach (var tab in menu.tabs.Where(t => t.bounds.X >= added.Bounds.X))
+            {
+                tab.bounds.X += TabWidth;
+            }
+            added.Moved = options;
+            added.MovedTo = options.bounds.X;
+        }
+        // The map tab gives the menu another size; the page keeps the ordinary one.
+        if (menu.currentTab != GameMenu.mapTab)
+        {
+            added.Page.xPositionOnScreen = menu.xPositionOnScreen;
+            added.Page.yPositionOnScreen = menu.yPositionOnScreen;
         }
         if (!menu.pages.Contains(added.Page))
         {
@@ -100,6 +111,13 @@ internal sealed class VaultTabs
         if (this.game.LinkCode is not null && Context.IsPlayerFree)
         {
             this.Open();
+        }
+        // If a resized window made the menu build its pages again while the mod's was up, put it back before the next draw.
+        if (Game1.activeClickableMenu is GameMenu menu && this.menus.TryGetValue(menu, out var added)
+            && menu.currentTab >= menu.pages.Count && !menu.pages.Contains(added.Page))
+        {
+            menu.pages.Add(added.Page);
+            menu.currentTab = menu.pages.Count - 1;
         }
     }
 

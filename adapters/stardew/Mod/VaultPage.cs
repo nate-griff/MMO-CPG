@@ -9,7 +9,7 @@ namespace MmoCpg.Stardew;
 
 /// <summary>
 /// The mod's page of the game menu: a grid of item slots, the chosen item's
-/// details and buttons beside it, and the vault balance above. It only draws and
+/// details and buttons beside it, and the vault balance below. It only draws and
 /// passes presses on; what they do is the adapter's.
 /// </summary>
 internal sealed class VaultPage : IClickableMenu
@@ -295,7 +295,8 @@ internal sealed class VaultPage : IClickableMenu
             var ready = this.adapter.Parcels.Count(p => !p.Sealed);
             var sealedCount = this.adapter.Parcels.Count(p => p.Sealed);
             var order = "Order delivery";
-            var open = $"Open parcels ({ready} ready, {sealedCount} sealed)";
+            // Short, so that it leaves room for the balance on the same row.
+            var open = $"Open parcels ({ready} of {ready + sealedCount})";
             var orderWidth = (int)Game1.smallFont.MeasureString(order).X + 40;
             this.buttons.Add(new Button(new Rectangle(this.Left, this.BottomRow, orderWidth, ButtonHeight), order, this.Order, true));
             this.buttons.Add(new Button(
@@ -404,10 +405,11 @@ internal sealed class VaultPage : IClickableMenu
     private void DrawBalance(SpriteBatch b)
     {
         var text = this.adapter.Balance is { } coins ? $"{coins} coins" : "Balance not known";
+        // On the bottom row, left of the help button: the row of pages above has no room for a large balance.
         var size = Game1.smallFont.MeasureString(text);
-        var x = this.Right - size.X;
-        b.Draw(Game1.mouseCursors, new Vector2(x - 40, this.TabsTop + 8), new Rectangle(193, 373, 9, 10), Color.White, 0f, Vector2.Zero, 3.5f, SpriteEffects.None, 0.9f);
-        Utility.drawTextWithShadow(b, text, Game1.smallFont, new Vector2(x, this.TabsTop + 12), Game1.textColor);
+        var x = this.Right - ButtonHeight - 16 - size.X;
+        b.Draw(Game1.mouseCursors, new Vector2(x - 40, this.BottomRow + 8), new Rectangle(193, 373, 9, 10), Color.White, 0f, Vector2.Zero, 3.5f, SpriteEffects.None, 0.9f);
+        Utility.drawTextWithShadow(b, text, Game1.smallFont, new Vector2(x, this.BottomRow + 12), Game1.textColor);
     }
 
     private static void DrawButton(SpriteBatch b, Button button)
