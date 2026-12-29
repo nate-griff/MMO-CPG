@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-**Status (2026-12-29):** the maintainer made the [decisions](#decisions) on 2026-12-28, and version one is built: the [adapter](../../../adapters/stardew) and the [vault and dashboard work](#vault-and-dashboard-work) it needs. Selling and buying have worked in a real game, tried by hand. Quitting before sleep, a crash, opening a parcel with a full inventory and the co-op refusal have not been tried there. No release includes the mod yet.
+**Status (2026-12-29):** the maintainer made the [decisions](#decisions) on 2026-12-28, and version one is built: the [adapter](../../../adapters/stardew) and the [vault and dashboard work](#vault-and-dashboard-work) it needs. It first shipped, as an early test build, in [v0.3.0](../../releases/v0.3.0.md). Selling, buying and delivery have been tried by hand in a real game, with the menu the Vault tab replaced. Quitting before sleep, a crash, opening a parcel with a full inventory and the co-op refusal have not been tried there, and nobody has yet spent coins across the two games.
 
 Read with the [adapter requirements](2026-12-28-adapter-requirements-design.md), the [item custody rules](2026-12-28-item-custody-rules-design.md) and the [translation notes](2026-12-28-cross-game-translation-design.md). Rule ids such as CON-1 come from the requirements.
 
