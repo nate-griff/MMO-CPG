@@ -2,7 +2,7 @@
 
 The admin dashboard is the operator-only web page for tuning a vault instance's economy and item catalog — vault-slot pricing, what the shop sells and for how much, and which items players can import — without a code change or a redeploy. It's for whoever runs the vault, not for players.
 
-It lives on its own origin with its own Discord login, deliberately separate from the player dashboard, and it's **off unless you've set it up** (see [Self-Hosting](Self-Hosting#exposing-the-admin-surface)). The design and the reasons are in [Architecture](Architecture#admin-backend) and [Decisions](Decisions) #18. In `v0.1.2` the page manages **Minecraft** only. On `main` a **Game** picker chooses Minecraft or Stardew Valley for the shop listings and item catalog.
+It lives on its own origin with its own Discord login, deliberately separate from the player dashboard, and it's **off unless you've set it up** (see [Self-Hosting](Self-Hosting#exposing-the-admin-surface)). The design and the reasons are in [Architecture](Architecture#admin-backend) and [Decisions](Decisions) #18. A **Game** picker chooses Minecraft or Stardew Valley for the shop listings and item catalog. No released mod can deliver Stardew goods yet.
 
 ## Getting in
 
@@ -34,7 +34,7 @@ What the resource shop sells and for how much: one row per resource, with a **Ca
 
 - neither price can be negative,
 - the **buy price must be higher than the sell price** (otherwise selling then buying back would print coins), and
-- on `main`, for each kind of item, **every game must charge more than any game pays**, so nobody can buy in one game and sell in another for a profit.
+- for each kind of item, **every game must charge more than any game pays**, so nobody can buy in one game and sell in another for a profit.
 
 A listing needs a matching entry in the item catalog below (the same category and subcategory): that entry is how the vault knows which item in that game a purchase turns into.
 
@@ -46,11 +46,11 @@ This list is what makes import "governed": **an item that isn't in the catalog i
 
 ## Locked items
 
-Items the vault could not account for: the game stopped checking in, or an item was sent and never seen to arrive. On `main` this also covers an import or sale where the mod could not confirm that the item left the inventory (a held sale pays nothing), and the game that claimed a checkout can still settle its items with a late report, so wait before returning one if the player may still be offline. Check whether the player still has the item in game, then **Return to vault** or **Discard**. Returning an item the player still has creates a duplicate.
+Items the vault could not account for: the game stopped checking in, or an item was sent and never seen to arrive. This also covers an import or sale where the mod could not confirm that the item left the inventory (a held sale pays nothing), and the game that claimed a checkout can still settle its items with a late report, so wait before returning one if the player may still be offline. Check whether the player still has the item in game, then **Return to vault** or **Discard**. Returning an item the player still has creates a duplicate.
 
 ## Game servers
 
-On `main`, newer than `v0.1.2`. This is where you add a Minecraft server that runs the mod, so that the server can move players' items ([server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md)).
+New in `v0.2.0`. This is where you add a Minecraft server that runs the mod, so that the server can move players' items ([server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md)).
 
 - A server you add can use the vault of every player who links to it, even while they are offline, and the vault believes what it reports. **Add only servers run by people you trust.**
 - The secret is shown once. **Change secret** replaces it and keeps players linked.
@@ -60,7 +60,7 @@ On `main`, newer than `v0.1.2`. This is where you add a Minecraft server that ru
 
 - **Save replaces the whole list, all or nothing.** The entire panel is validated first — one bad row rejects the save and changes nothing — then swapped in a single step, so you can never end up half-saved.
 - **Remove asks you to confirm, but Save can't be undone.** Once you save, the removed row is gone. There's no export or history yet, so before a big edit copy the current values somewhere.
-- **A stale save is refused.** If the item catalog or shop listings (on `main`, the economy settings too) changed after you loaded them, nothing is saved; reload and make your changes again. Blank and duplicate rows are refused too. ([#112](https://github.com/nate-griff/MMO-CPG/issues/112))
+- **A stale save is refused.** If the item catalog, shop listings or economy settings changed after you loaded them, nothing is saved; reload and make your changes again. Blank and duplicate rows are refused too. ([#112](https://github.com/nate-griff/MMO-CPG/issues/112))
 - **Changes apply immediately** to new operations — a price you save is what the next player pays.
 - **Upgrades respect your tuning.** When a new release changes the default catalog or prices, its migration only touches rows still at the old shipped defaults; see [Self-Hosting](Self-Hosting#upgrading).
 

@@ -45,7 +45,7 @@ Your data lives in a Docker volume (`vault-data`, mounted at `/data`) that survi
 
 Players install the mod from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) (see [Minecraft Adapter](Minecraft-Adapter)) and point it at your vault with the **Vault Settings** button on the Minecraft title screen. Use your `BASE_URL`; for anything on the internet that means an `https://` address.
 
-On `main`, newer than `v0.1.2`, the same jar can also go on a dedicated Fabric server, so that players need no operator rights. Add the server under **Game servers** on the [Admin Dashboard](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
+Since `v0.2.0`, the same jar can also go on a dedicated Fabric server, so that players need no operator rights. Add the server under **Game servers** on the [Admin Dashboard](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
 
 ## Putting it on the internet
 
@@ -54,7 +54,7 @@ The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudfla
 - Set `BASE_URL` to the **public HTTPS address**, and register `<BASE_URL>/auth/discord/callback` with Discord.
 - The mod talks HTTP/2 to `https://` addresses and HTTP/1.1 to `http://` ones. HTTP/2 is negotiated between the mod and *your proxy*; the proxy can speak plain HTTP/1.1 to the vault. The vault doesn't need to see HTTP/2 at all.
 
-On `main`, newer than `v0.1.2`: browser writes from any address other than `BASE_URL` or `ADMIN_BASE_URL` (or the `Host` the vault receives) are refused with `403`. If your proxy rewrites `Host`, set those two to the addresses you actually use.
+Since `v0.2.0`, browser writes from any address other than `BASE_URL` or `ADMIN_BASE_URL` (or the `Host` the vault receives) are refused with `403`. If your proxy rewrites `Host`, set those two to the addresses you actually use.
 
 Behind a proxy or tunnel on the same machine, two optional settings help. Set them together:
 
@@ -88,7 +88,7 @@ Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<versio
 
 ### Upgrade notes
 
-**Upgrading past `v0.1.2` (on `main`): update the vault first, then servers and players.** At startup the vault applies migrations `00009` to `00013`. Older mods keep working against the new vault, and existing links become Minecraft links, so nobody has to link again. Players need the new mod to use a server's vault, and a server with the new mod needs the new vault. Stacks may take more slots, because items vouched for by different callers no longer join. See [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
+**Upgrading to `v0.2.0`: update the vault first, then servers and players.** At startup the vault applies migrations `00009` to `00013`. Older mods keep working against the new vault, and existing links become Minecraft links, so nobody has to link again. Players need the new mod to use a server's vault, and a server with the new mod needs the new vault. Stacks may take more slots, because items vouched for by different callers no longer join. A dedicated server now loads the mod's jar, so it needs Fabric API there too. If you changed the shop price of potatoes, beetroot, carrots, wheat or pumpkins, saving the Minecraft shop may now be refused because of the new Stardew Valley prices: pick Stardew Valley on the admin page, change that crop there, and save the Minecraft shop again. See [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
 
 **Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default. Existing game links carry over; one unused for 90 days has to be made again (on an older mod, delete `config/mmocpg/adapter-token.json` first, or update).
 
