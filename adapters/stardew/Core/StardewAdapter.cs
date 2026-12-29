@@ -25,6 +25,7 @@ public sealed partial class StardewAdapter
     private volatile IReadOnlyList<ShopListing> shop = Array.Empty<ShopListing>();
     private volatile bool settingsChanged;
     private volatile string? linkCode;
+    private volatile string? openLinkCode;
     private string? inactiveReason = "Load a farm first.";
     private string? lastWarning;
     private int linking;
@@ -252,16 +253,27 @@ public sealed partial class StardewAdapter
         && !current.Box.CanTakeBack(key)
         && !entry.Vault.Matches(this.settings.Identity);
 
+    /// <summary>Whether a link code is waiting to be entered. <see cref="LinkAsync"/> then shows it again.</summary>
+    public bool HasOpenLinkCode => this.openLinkCode is not null;
+
     /// <summary>
     /// Links to the player's account with a one-time code (AUTH-1). Returns when
-    /// the code is used or expires.
+    /// the code is used or expires. While one is open, shows that one again.
     /// </summary>
     /// <param name="wait">Waits between polls.</param>
     public async Task LinkAsync(Func<CancellationToken, Task> wait, CancellationToken cancel = default)
     {
         if (Interlocked.Exchange(ref this.linking, 1) == 1)
         {
-            this.messages.Enqueue("Already waiting for your link code to be entered.");
+            // The player may have closed the code before entering it.
+            if (this.openLinkCode is { } open)
+            {
+                this.linkCode = open;
+            }
+            else
+            {
+                this.messages.Enqueue("Still asking your vault for a link code.");
+            }
             return;
         }
         try
@@ -276,6 +288,7 @@ public sealed partial class StardewAdapter
             {
                 this.messages.Enqueue("Warning: this vault address is not encrypted, so others on the network could read your link.");
             }
+            this.openLinkCode = link.Code;
             this.linkCode = link.Code;
             var until = DateTimeOffset.TryParse(link.ExpiresAt, out var expires) ? expires : DateTimeOffset.UtcNow.AddMinutes(10);
             while (DateTimeOffset.UtcNow < until && !cancel.IsCancellationRequested)
@@ -302,6 +315,7 @@ public sealed partial class StardewAdapter
         }
         finally
         {
+            this.openLinkCode = null;
             Interlocked.Exchange(ref this.linking, 0);
         }
     }

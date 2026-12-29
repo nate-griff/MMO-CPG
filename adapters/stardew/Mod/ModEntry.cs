@@ -44,7 +44,7 @@ public sealed class ModEntry : Mod
         }
         this.adapter = new StardewAdapter(
             this.game, this.client, settings, deliveries, this.config.RefuseBesideMods, checker: checker);
-        this.menus = new Menus(this.adapter, this.Run);
+        this.menus = new Menus(this.adapter, this.Run, this.game.Tell);
         this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
 
         helper.Events.GameLoop.SaveLoaded += (_, _) =>
@@ -95,7 +95,7 @@ public sealed class ModEntry : Mod
         if (this.game.LinkCode is { } code && Context.IsPlayerFree)
         {
             this.game.LinkCode = null;
-            Game1.drawObjectDialogue($"Enter this code on your vault's dashboard: {code}");
+            this.menus.ShowLinkCode(code);
         }
     }
 

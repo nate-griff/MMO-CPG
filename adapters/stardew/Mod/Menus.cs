@@ -14,11 +14,14 @@ internal sealed partial class Menus
 
     private readonly StardewAdapter adapter;
     private readonly Action<Func<CancellationToken, Task>> run;
+    private readonly Action<string> tell;
     private Action? next;
 
     /// <param name="run">Runs vault work off the game thread.</param>
-    public Menus(StardewAdapter adapter, Action<Func<CancellationToken, Task>> run)
+    /// <param name="tell">Shows the player a short message, which is also logged.</param>
+    public Menus(StardewAdapter adapter, Action<Func<CancellationToken, Task>> run, Action<string> tell)
     {
+        this.tell = tell;
         this.adapter = adapter;
         this.run = run;
     }
@@ -53,7 +56,7 @@ internal sealed partial class Menus
             ("Buy", () => this.ShowShop(0)),
             ("Order delivery of what I bought", this.Order),
             ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)} ready, {this.adapter.Parcels.Count(x => x.Sealed)} sealed)", this.adapter.OpenParcels),
-            ("Link to my vault", this.Link),
+            (this.adapter.HasOpenLinkCode ? "Show my link code again" : "Link to my vault", this.Link),
         };
         this.Ask("MMO CPG", choices);
     }
@@ -113,6 +116,25 @@ internal sealed partial class Menus
     }
 
     private void Link() => this.run(cancel => this.adapter.LinkAsync(c => Task.Delay(TimeSpan.FromSeconds(3), c), cancel));
+
+    /// <summary>Shows a link code until the player closes it. The menu can show it again.</summary>
+    public void ShowLinkCode(string code) =>
+        this.Ask($"Enter this code on your vault's dashboard: {code}", new() { ("Copy code", () => this.CopyLinkCode(code)) });
+
+    private void CopyLinkCode(string code)
+    {
+        var copied = false;
+        try
+        {
+            copied = DesktopClipboard.SetText(code);
+        }
+        catch (Exception)
+        {
+            // No clipboard on this system. The code can still be read and typed.
+        }
+        // Never the code itself: this is logged (AUTH-2).
+        this.tell(copied ? "Link code copied." : "The code could not be copied. Open the menu to see it again.");
+    }
 
     private void Ask(string question, List<(string Label, Action Chosen)> choices)
     {

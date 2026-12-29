@@ -226,4 +226,26 @@ public sealed class AdapterSellTests : IDisposable
         Assert.Equal("token", this.game.Settings.Token);
         Assert.Null(this.game.Data);
     }
+
+    [Fact]
+    public async Task LinkingAgainShowsTheSameCodeWhileItIsStillGood()
+    {
+        await this.game.CreateFarm("Farm_1");
+        var adapter = this.game.Adapter!;
+        var entered = new TaskCompletionSource();
+
+        var linking = adapter.LinkAsync(_ => entered.Task);
+        adapter.Tick();
+        Assert.True(adapter.HasOpenLinkCode);
+        await adapter.LinkAsync(_ => Task.CompletedTask);
+        adapter.Tick();
+
+        Assert.Equal(new[] { "CODE", "CODE" }, this.game.LinkCodes);
+        Assert.Single(this.vault.Calls, c => c == "LinkStart");
+
+        entered.SetResult();
+        await linking;
+        Assert.False(adapter.HasOpenLinkCode);
+        Assert.Equal("token", this.game.Settings.Token);
+    }
 }
