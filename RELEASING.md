@@ -1,6 +1,6 @@
 # Releasing
 
-This project publishes three artifacts per tagged release: the Minecraft mod's distributable jar and the Stardew Valley mod's zip (as GitHub Release assets), and the vault service's Docker image (to GHCR). All are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
+Each tagged release publishes the Minecraft mod's jar and the Stardew Valley mod's zip (as GitHub Release assets), and deploys the vault to Cloudflare Workers. `.github/workflows/release.yml` does all of it when a matching git tag is pushed — there is no manual build/upload step.
 
 ## Version scheme
 
@@ -35,9 +35,7 @@ For any tag matching `v*`:
 
 - A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
 - The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
-- A **Docker image** for the vault service, pushed to `ghcr.io/nate-griff/mmo-cpg-vault`, tagged with the exact version string from the tag (leading `v` stripped) — e.g. `ghcr.io/nate-griff/mmo-cpg-vault:0.2.0-beta`.
-
-Only a full release (no pre-release suffix) additionally moves the `ghcr.io/nate-griff/mmo-cpg-vault:latest` tag. Alpha, beta, and rc tags publish their version-tagged image but never touch `latest`.
+- The **vault**, deployed to Cloudflare Workers once its tests pass. There is one environment, so every tag goes straight to production, pre-releases included.
 
 ## Iterating on a pre-release during active testing
 
@@ -55,37 +53,27 @@ A phase under live testing (see the [PR workflow](AGENTS.md#workflow-rules) note
 
 Either way, **verify the release is genuinely fresh before telling anyone to test it — job success alone isn't enough.** After the workflow completes: `gh release view <tag> --json publishedAt,assets` and confirm both a new `publishedAt` timestamp and a new asset digest, not just that the jobs went green (a workflow can succeed against stale/cached inputs). For a change you want extra confidence in, go a level deeper: download the actual release asset and inspect it directly — for the mod jar, `unzip` the relevant `.class` files and run them through `javap -p -c` to confirm the compiled bytecode actually reflects the source change (e.g. a new field, a changed constant value in a static initializer), rather than trusting that "built from the right commit" implies "contains the right code."
 
-## Self-hosting: exposing the admin surface
+## Deploying the vault
 
-The vault's `docker-compose.yml` / Docker image runs two independent HTTP listeners: the player-facing surface (`PORT`, default `8080`) and the admin surface (`ADMIN_PORT`, default `8081`). The admin surface is a genuinely separate origin, with its own static SPA build and its own Discord OAuth login — not a view inside the player-facing SPA, and not reachable cross-origin from it (see `docs/superpowers/specs/2026-08-18-admin-subdomain-design.md` for the full rationale). By default it's unreachable from anywhere but `localhost`, and getting it working outside that requires all three of the following:
+[vault-worker/README.md](vault-worker/README.md#deploying) lists what to set up in Cloudflare, Discord and GitHub before the first tag. A fork deploys to its own Cloudflare account the same way, with no code change. Without those settings the deploy job fails and the mods are still published.
 
-1. **Set `ADMIN_BASE_URL`** to the admin surface's own public origin, e.g. `https://mmo-cpg-admin.example.com` — a sibling hostname to `BASE_URL`, not a path or port suffix on it. This is required at startup (the vault fails to boot without it, the same as `BASE_URL`) because it's baked into the admin OAuth redirect URI at construction time; there's no default since guessing wrong here just produces a redirect URI mismatch that Discord will reject.
-2. **Register a second Discord OAuth redirect URI** on the *same* Discord application/client ID already used for the player-facing login: `<ADMIN_BASE_URL>/auth/discord/callback` (e.g. `https://mmo-cpg-admin.example.com/auth/discord/callback`), in the [Discord developer portal](https://discord.com/developers/applications) under that app's OAuth2 settings. This is a one-time manual step per deployment — Discord requires every redirect URI an app will ever use to be pre-registered, and the admin surface's callback URL is a new one even though it shares the player surface's client ID/secret.
-3. **Point a reverse proxy at `ADMIN_PORT`** for the admin hostname, terminating TLS there the same way it does for the player-facing hostname (the vault itself never speaks TLS on either listener — see `main.go`'s h2c comment).
-
-Skip any one of these three and the admin surface simply stays unreachable outside `localhost` — that's the intended behavior for an operator who doesn't want an admin surface exposed at all, not a bug to work around. There's no partial/degraded state: either all three are done and the admin surface works end to end, or none of them are and it's fully private.
-
-## Self-hosting: behind a reverse proxy or tunnel
-
-By default the player port is published on every interface and the vault reads no proxy headers, which suits players connecting to it directly. Behind a reverse proxy or a tunnel (for example Cloudflare Tunnel), two optional settings in `.env` change that. Remove them to go back.
-
-| Setting | Default | Behind a proxy or tunnel on the same machine |
-|---|---|---|
-| `PLAYER_PUBLISH` (Docker Compose only) | `8080` | `127.0.0.1:8080` |
-| `CLIENT_IP_HEADER` | unset | `CF-Connecting-IP` (Cloudflare), or the header your proxy sets, such as `X-Real-IP` |
-
-- **Set them together.** `CLIENT_IP_HEADER` is only safe when nothing can reach the vault except through the proxy, because a direct caller can send any address and avoid the rate limit on device linking. Without Docker, use a firewall to get the same effect.
-- **Docker's published ports bypass `ufw`.** A `ufw` rule on the Docker host does not block the player port ([Docker's notes](https://docs.docker.com/engine/network/packet-filtering-firewalls/)). If the proxy is on another machine, publish the port only on a private or VPN address the proxy reaches (for example `PLAYER_PUBLISH=10.0.0.5:8080`), and filter it with a firewall outside this host or with rules in Docker's `DOCKER-USER` chain.
-- **The header must be one your proxy sets itself.** A proxy that only passes on what the client sent gives no protection. For a list such as `X-Forwarded-For`, the vault reads the last entry, so it expects one proxy in front of it. With more than one, pick a header that holds the player's own address.
-- **A proxy in another container** reaches the vault over the Compose network, not through the published port.
-- **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.
-- **Admin surface:** Compose already publishes it on this machine only. To expose it, see the section above.
+- **To deploy a tag again**, for example after changing a setting, run the **Deploy vault** workflow on that tag.
+- **To go back to older code**, run `npx wrangler rollback` in `vault-worker`, signed in to the account. It does not undo a migration, so check first that the older code works with the newer database.
 
 ## Self-hosting: a Minecraft server
 
 The released jar is for players and for dedicated servers alike. How to register a server with the vault and set it up is in [docs/minecraft-server.md](docs/minecraft-server.md).
 
 ## Upgrade notes
+
+### Upgrading past v0.3.0: the vault moves to Cloudflare Workers
+
+- **The Docker image and the self-hosted Go vault are gone.** Images already published stay, up to `0.3.0`. To run your own vault, [deploy the Worker](vault-worker/README.md#deploying).
+- **The new vault starts empty.** No items, coins or links are carried over. Take items out of the old vault before you turn it off.
+- **Set the new address** in each mod and game server, then link again. Released mods work with the new vault.
+- **Only players you allow can sign in.** Approve them on the admin site's **Players** tab.
+
+The notes below are for the Go vault, v0.3.0 and older.
 
 ### Upgrading past v0.2.1: update the vault
 

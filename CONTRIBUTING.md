@@ -32,7 +32,7 @@ Read the [wiki](../../wiki) first, especially **Vision**, **Architecture**, and 
 
 ## Coding standards
 
-No formal style guide exists. The vault service (Go), web dashboard (React), and Minecraft adapter (Java/Fabric) have all landed with their own test suites (`go test ./...`, `npm test`, `./gradlew test`) — match the conventions already established in whatever area you're touching rather than inventing new ones.
+No formal style guide exists. The vault service (TypeScript, on Cloudflare Workers), web dashboard (React), Minecraft adapter (Java/Fabric) and Stardew Valley adapter (C#/SMAPI) each have their own test suite (`npm test`, `npm test`, `./gradlew test`, `dotnet test`) — match the conventions already established in whatever area you're touching rather than inventing new ones.
 
 ## Communication
 

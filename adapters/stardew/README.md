@@ -10,7 +10,7 @@ The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) 
 
 ## Installing
 
-You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vault on v0.2.1 or newer that you can sign in to ([Self-Hosting](https://github.com/nate-griff/MMO-CPG/wiki/Self-Hosting)). The mod works in singleplayer only.
+You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vault on v0.2.1 or newer that you can sign in to ([running your own](../../vault-worker/README.md)). The mod works in singleplayer only.
 
 1. Install SMAPI.
 2. Download `mmo-cpg-stardew-<version>.zip` from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and unzip it into the game's `Mods` folder, which gives `Mods/MmoCpg`. If you built the mod from source before, remove that copy first, keeping its `config.json` to put back.
