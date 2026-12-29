@@ -17,7 +17,7 @@ public sealed partial class StardewAdapter
     private readonly VaultSettings settings;
     private readonly DeliveryStore deliveries;
     private readonly HandRunChecker? checker;
-    private readonly IReadOnlyCollection<string> refuseBesideMods;
+    private readonly HashSet<string> refuseBesideMods;
     private readonly Func<DateTimeOffset>? now;
     private readonly ConcurrentQueue<string> messages = new();
 
@@ -35,8 +35,8 @@ public sealed partial class StardewAdapter
     private bool saving;
 
     /// <param name="refuseBesideMods">
-    /// Ids of mods that save during the day. The list is not decided yet, so the
-    /// mod ships it empty (PLAT-1).
+    /// Ids of more mods to turn off beside, on top of <see cref="MidDaySaveMods"/>
+    /// (PLAT-1).
     /// </param>
     public StardewAdapter(
         IGameWorld game,
@@ -54,7 +54,9 @@ public sealed partial class StardewAdapter
         this.settings = settings;
         this.deliveries = deliveries;
         this.now = now;
-        this.refuseBesideMods = refuseBesideMods ?? Array.Empty<string>();
+        this.refuseBesideMods = MidDaySaveMods.All.Select(m => m.Id)
+            .Concat(refuseBesideMods ?? Array.Empty<string>())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>The vault's price list, as last fetched.</summary>
@@ -85,7 +87,7 @@ public sealed partial class StardewAdapter
         {
             this.inactiveReason = MultiplayerReason;
         }
-        else if (loadedMods.FirstOrDefault(m => this.refuseBesideMods.Contains(m, StringComparer.OrdinalIgnoreCase)) is { } blocked)
+        else if (loadedMods.FirstOrDefault(m => this.refuseBesideMods.Contains(m)) is { } blocked)
         {
             this.inactiveReason = $"MMO CPG is off: {blocked} can save during the day, which it cannot work beside.";
         }
