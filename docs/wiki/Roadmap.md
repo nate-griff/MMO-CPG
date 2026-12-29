@@ -2,7 +2,7 @@
 
 Phased, not dated — this is a solo/hobby project at MVP stage, so sequence matters more than deadlines. Each phase should produce something concretely demonstrable before moving on. Game sequencing is locked (see [Decisions](Decisions) #6 and [Games](Games)); everything not yet scheduled is a "when," not an "if." Half-numbered phases (0.5, 5.5) are later insertions between originally-planned phases — they don't renumber anything, so existing phase numbers stay stable references.
 
-**Where things stand (2026-12-28):** The newest release is [v0.2.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.0), which includes Phase 1 and Phase 1.5. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) is released. [Phase 2](#phase-2--stardew-valley-first-real-interop-demo), the Stardew Valley adapter, is being built.
+**Where things stand (2026-12-29):** The newest release is [v0.2.1](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.1), which includes Phase 1, Phase 1.5 and new crop prices. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) is released. [Phase 2](#phase-2--stardew-valley-first-real-interop-demo), the Stardew Valley adapter, is being built.
 
 ## ✅ Phase 0 — Foundation
 
@@ -81,7 +81,7 @@ Split out from the original Phase 1.5 scope once Phase 1.5 was rescoped to modde
 
 ## Phase 2 — Stardew Valley: first real interop demo
 
-**Status:** the [design](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) is merged and the adapter is being built. On `main` the [mod](https://github.com/nate-griff/MMO-CPG/tree/main/adapters/stardew) can link to a vault, sell crops, and order what you bought as a parcel that arrives after you sleep. It is an early test build: it has not been run in the game and is not part of `v0.2.0`.
+**Status:** the [design](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) is merged and the adapter is being built. On `main` the [mod](https://github.com/nate-griff/MMO-CPG/tree/main/adapters/stardew) can link to a vault, sell crops, and order what you bought as a parcel that arrives after you sleep. It is an early test build: it has not been run in the game and is not part of any release.
 
 - SMAPI mod for Stardew Valley. Client-embedded adapter, singleplayer save, zero hosting required — this is deliberately the lowest-friction second integration, to prove the vault + translation loop end-to-end before adding any server-side complexity.
 - The first version sells crops and buys goods. No Stardew items are stored yet, and coins are what cross between the games ([Decisions](Decisions) #30).

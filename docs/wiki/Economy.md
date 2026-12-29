@@ -46,7 +46,7 @@ Rules that hold for every game's shop, not just balancing details:
 
 ### Minecraft's shipped default table (Phase 1)
 
-Minecraft ships **161 resource listings** out of the box: ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items (nether stars, totems, dragon items, netherite blocks). It excludes tools, weapons, and armor, per the rule above. The prices come from a table the maintainer built by slimming a public Minecraft item-value spreadsheet down to the items wanted and re-tuning it — the source is checked in as `docs/economy/initial-economy-table.csv`. Sell prices run from **1 coin** (basalt, tuff) to about **160,000** (a netherite block); the buy price is between **2×** and **8×** the sell price, typically about **2.3×**. On `main`, not yet released, the buy price of potatoes, beetroot, carrots and wheat is higher (see [the crop prices below](#stardew-valleys-default-table)). Two invariants hold for every listing and are enforced by both the admin API and the database: **the buy price is always higher than the sell price**, and **neither is ever negative**.
+Minecraft ships **161 resource listings** out of the box: ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items (nether stars, totems, dragon items, netherite blocks). It excludes tools, weapons, and armor, per the rule above. The prices come from a table the maintainer built by slimming a public Minecraft item-value spreadsheet down to the items wanted and re-tuning it — the source is checked in as `docs/economy/initial-economy-table.csv`. Sell prices run from **1 coin** (basalt, tuff) to about **160,000** (a netherite block); the buy price is between **2×** and **8×** the sell price, typically about **2.3×**. Since `v0.2.1`, potatoes, beetroot and carrots cost 10× to 16× their sell price to buy, and wheat also costs more (see [the crop prices below](#stardew-valleys-default-table)). Two invariants hold for every listing and are enforced by both the admin API and the database: **the buy price is always higher than the sell price**, and **neither is ever negative**.
 
 Each item's `tier` (its 1–10 rarity band, see [Architecture](Architecture)'s `GameItemMapping`) is derived from its sell price by one documented rule — `tier = clamp(floor(2 × ln(sellPrice)), 1, 10)` — so a more valuable resource always sits in an equal-or-higher tier. Tools, weapons, and armor are tiered separately, by Minecraft's real tech ladder.
 
@@ -54,11 +54,11 @@ Each item's `tier` (its 1–10 rarity band, see [Architecture](Architecture)'s `
 
 ### Stardew Valley's default table
 
-Seven crops, normal quality only. `v0.2.0` already lists them in the shop, but **no released mod can deliver them yet, so don't spend coins on them.** An operator can change the prices on the admin page.
+Seven crops, normal quality only. The shop lists them, but **no released mod can deliver them yet, so don't spend coins on them.** An operator can change the prices on the admin page.
 
-On `main`, for the next release, crops are priced by how long they take to grow ([method](https://github.com/nate-griff/MMO-CPG/blob/main/docs/economy/crop-pricing.md)). Each pair is sell / buy.
+Since `v0.2.1`, crops are priced by how long they take to grow ([method](https://github.com/nate-griff/MMO-CPG/blob/main/docs/economy/crop-pricing.md)). Each pair is sell / buy.
 
-| Crop | Stardew in `v0.2.0` | Stardew on `main` | Minecraft in `v0.2.0` | Minecraft on `main` |
+| Crop | Stardew in `v0.2.0` | Stardew since `v0.2.1` | Minecraft in `v0.2.0` | Minecraft since `v0.2.1` |
 |---|---|---|---|---|
 | Parsnip | 2 / 6 | 18 / 36 | none | none |
 | Potato | 2 / 6 | 16 / 32 | 2 / 6 | 2 / 32 |
@@ -68,7 +68,7 @@ On `main`, for the next release, crops are priced by how long they take to grow 
 | Wheat | 13 / 28 | 31 / 62 | 13 / 28 | 13 / 62 |
 | Pumpkin | 120 / 360 | 120 / 360 | 120 / 360 | 120 / 360 |
 
-On upgrade, a crop gets its new prices only if every listing of that crop is still as shipped.
+On upgrade, a crop you have edited, added or removed in any game keeps its old prices in every game.
 
 ## Auction house (long-term, unscheduled)
 
