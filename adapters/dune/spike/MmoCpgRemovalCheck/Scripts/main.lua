@@ -5,7 +5,7 @@
 --   Ctrl+F8  remove 1 of the test item from the backpack (at most 3 per game session)
 --
 -- It does nothing unless the game was started with -nobattleye and one player is in a world this PC runs.
--- UE4SS Lua. The function name it calls was found in research probes of
+-- UE4SS Lua, run on Windows or under Proton. The function name it calls was found in research probes of
 -- https://github.com/WiseDragoon/Dune-Mods (MIT); no code is copied from there.
 
 local SEP = package.config:sub(1, 1)

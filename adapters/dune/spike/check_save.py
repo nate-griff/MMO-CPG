@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Reads a Dune: Awakening single-player save and shows what changed. Never writes to the game's files.
 
-    py check_save.py backup            copy the whole save folder first
-    py check_save.py list              what is in the backpack
-    py check_save.py pick ITEM_ID      the item the test mod removes
-    py check_save.py snap NAME         remember the counts now
-    py check_save.py compare A B       what changed between two snaps
+    python3 check_save.py backup         copy the whole save folder first
+    python3 check_save.py list           what is in the backpack
+    python3 check_save.py pick ITEM_ID   the item the test mod removes
+    python3 check_save.py snap NAME      remember the counts now
+    python3 check_save.py compare A B    what changed between two snaps
+
+On Linux the save is inside the game's Proton prefix (Steam app 1172710).
 
 The save is game.db: a 4-byte version (1), a 4-byte size, then a zlib stream of a SQLite database.
 This layout comes from community save tools and was not checked against the game by the author.
@@ -22,12 +24,22 @@ import tempfile
 import time
 import zlib
 
+import steam_paths
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, 'results')
 
 
+def user_folder():
+    user = steam_paths.prefix_user()
+    if not user:
+        raise SystemExit('No Proton prefix for the game. Start the game once, or pass --save PATH.')
+    return user
+
+
 def local_app_data():
-    return os.environ.get('LOCALAPPDATA') or HERE
+    """The folder the game calls LOCALAPPDATA: set on Windows, inside the Proton prefix on Linux."""
+    return os.environ.get('LOCALAPPDATA') or os.path.join(user_folder(), 'AppData', 'Local')
 
 
 def item_file():
@@ -37,7 +49,8 @@ def item_file():
 def find_save():
     roots = [
         os.path.join(local_app_data(), 'DuneSandbox', 'Saved', 'Cloud', 'PlayerClientStorage'),
-        os.path.join(os.path.expanduser('~'), 'Documents', 'DuneAwakening'),
+        os.path.join(os.path.expanduser('~') if os.environ.get('LOCALAPPDATA') else user_folder(),
+                     'Documents', 'DuneAwakening'),
     ]
     found = []
     for root in roots:
