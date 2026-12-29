@@ -1,11 +1,11 @@
 package dev.nategriff.mmocpg;
 
+import dev.nategriff.mmocpg.gui.SlotButton;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -47,6 +47,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
     private static final String SERVER = "localhost:25565";
     private static final int KEY_V = 86;
     private static final int KEY_ESCAPE = 256;
+    private static final int KEY_E = 69;
     private static final String DIAMOND = "minecraft:diamond";
     private static final String COAL = "minecraft:coal";
     private static final String SWORD = "minecraft:iron_sword";
@@ -66,6 +67,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
             step("link", this::link);
             step("import, check out and claim", this::roundTrip);
             step("buy and sell", this::trade);
+            step("every page of the screen, and the inventory button", this::pages);
             step("the server dies after giving, before the vault hears of it", this::killedBeforeReconcile);
             step("the server dies while the vault answers a claim", this::killedWhileClaiming);
             step("the server dies while the vault answers an import", this::killedWhileImporting);
@@ -140,6 +142,41 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
         finishReport();
         context.takeScreenshot("server-sold");
         checkEquals(1, count(SWORD), "enchanted swords after selling the inventory");
+        closeScreen();
+    }
+
+    /** Pictures of each page for a person to look at, and the way in from the inventory. */
+    private void pages() {
+        stock(DIAMOND + " 40", COAL + " 64", "minecraft:wheat 12",
+            SWORD + "[minecraft:enchantments={\"minecraft:sharpness\":3}] 1", "minecraft:oak_log 32");
+        openVault();
+        press("Import");
+        context.takeScreenshot("page-import");
+        closeScreen();
+        importEverything();
+        openVault();
+        context.waitTicks(20);
+        context.takeScreenshot("page-my-vault");
+        press("Checkout");
+        await("the vault's items", () -> context.computeOnClient(mc -> !slots(mc).isEmpty()));
+        click(context.computeOnClient(mc -> slots(mc).get(0)));
+        context.takeScreenshot("page-checkout");
+        press("Shop");
+        await("the listings", () -> context.computeOnClient(mc -> !slots(mc).isEmpty()));
+        context.waitTicks(5);
+        context.takeScreenshot("page-shop");
+        press("Link");
+        context.takeScreenshot("page-link");
+        press("?");
+        context.takeScreenshot("page-help");
+        closeScreen();
+        context.getInput().pressKey(KEY_E);
+        await("the inventory", () -> context.computeOnClient(mc -> widget(mc, "Open vault") != null));
+        context.waitTicks(5);
+        context.takeScreenshot("page-inventory");
+        press("Open vault");
+        await("the vault screen", () -> context.computeOnClient(mc -> mc.gui.screen() != null
+            && mc.gui.screen().getTitle().getString().equals("MMO CPG Vault")));
         closeScreen();
     }
 
@@ -274,11 +311,11 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
     private void startCheckout() {
         openVault();
         press("Checkout");
-        await("the vault's items", () -> context.computeOnClient(mc -> widgets(mc).stream().anyMatch(Checkbox.class::isInstance)));
-        int boxes = context.computeOnClient(mc -> checkboxes(mc).size());
+        await("the vault's items", () -> context.computeOnClient(mc -> !slots(mc).isEmpty()));
+        int boxes = context.computeOnClient(mc -> slots(mc).size());
         for (int i = 0; i < boxes; i++) {
             int index = i;
-            click(context.computeOnClient(mc -> checkboxes(mc).get(index)));
+            click(context.computeOnClient(mc -> slots(mc).get(index)));
         }
         press("Start Checkout (");
         await("the checkout", () -> active("Claim"));
@@ -319,8 +356,8 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
         return found;
     }
 
-    private static List<AbstractWidget> checkboxes(Minecraft mc) {
-        return widgets(mc).stream().filter(Checkbox.class::isInstance).toList();
+    private static List<AbstractWidget> slots(Minecraft mc) {
+        return widgets(mc).stream().filter(SlotButton.class::isInstance).toList();
     }
 
     /** The first widget with this label. One that ends in "(" matches the buttons that carry a count. */
@@ -347,7 +384,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
     private void click(AbstractWidget widget) {
         double[] at = context.computeOnClient(mc -> {
             var window = mc.getWindow();
-            double x = widget instanceof Checkbox ? widget.getX() + 6 : widget.getX() + widget.getWidth() / 2.0;
+            double x = widget.getX() + widget.getWidth() / 2.0;
             double y = widget.getY() + widget.getHeight() / 2.0;
             return new double[] {x * window.getScreenWidth() / window.getGuiScaledWidth(),
                 y * window.getScreenHeight() / window.getGuiScaledHeight()};

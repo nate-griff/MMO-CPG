@@ -37,6 +37,7 @@ public class MmoCpgMod implements ClientModInitializer {
         // On a server that runs this mod, everything above leaves the vault to it.
         ServerGateway.start();
         ModKeybindings.register(linkManager, walletHud);
+        InventoryVaultButton.register(linkManager, walletHud);
         VaultCommand.register(linkManager, walletHud);
         // Issue #47: the only way to change the vault base URL without a
         // relaunch, and deliberately reachable only from the title screen —

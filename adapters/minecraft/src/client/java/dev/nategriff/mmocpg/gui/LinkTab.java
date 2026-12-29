@@ -67,8 +67,7 @@ import net.minecraft.network.chat.Component;
 public class LinkTab implements VaultTab {
     private static final int STATUS_MAX_WIDTH = 280;
     private static final int STATUS_SIDE_MARGIN = 20;
-    private static final int OPAQUE_WHITE = 0xFFFFFFFF;
-    private static final int WARNING_COLOR = 0xFFFFAA00;
+    private static final int WARNING_COLOR = 0xFF8A4B00;
     /** Above the link button, leaving room for the warning to wrap once. */
     private static final int WARNING_Y_OFFSET = 36;
 
@@ -266,7 +265,8 @@ public class LinkTab implements VaultTab {
                 currentScreen.width / 2 - wrapWidth / 2,
                 currentScreen.height / 2 - WARNING_Y_OFFSET,
                 wrapWidth,
-                WARNING_COLOR
+                WARNING_COLOR,
+                false
             );
         }
         graphics.textWithWordWrap(
@@ -275,18 +275,15 @@ public class LinkTab implements VaultTab {
             currentScreen.width / 2 - wrapWidth / 2,
             currentScreen.height / 2 + 16,
             wrapWidth,
-            OPAQUE_WHITE
+            Chest.TEXT,
+            false
         );
 
         String feedback = copyFeedback;
         if (!feedback.isEmpty()) {
-            graphics.centeredText(
-                currentScreen.font(),
-                Component.literal(feedback),
-                currentScreen.width / 2,
-                currentScreen.height / 2 + COPY_FEEDBACK_Y_OFFSET,
-                OPAQUE_WHITE
-            );
+            Chest.drawText(graphics, currentScreen.font(), feedback,
+                currentScreen.width / 2 - currentScreen.font().width(feedback) / 2,
+                currentScreen.height / 2 + COPY_FEEDBACK_Y_OFFSET, Chest.SUCCESS);
         }
     }
 }

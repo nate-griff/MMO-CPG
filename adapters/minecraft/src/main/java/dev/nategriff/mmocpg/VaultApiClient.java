@@ -223,10 +223,22 @@ public class VaultApiClient {
         @SerializedName("maxDurability") Long maxDurability,
         List<EnchantmentReport> enchantments
     ) {}
+    /**
+     * {@code nativeItemId} names the item in this game, for the screen's picture of
+     * it. It is null where the answer did not come with one, such as from an older vault.
+     */
     public record CanonicalItem(
         String id, String category, String subcategory, long tier,
-        String material, List<String> tags, long quantity, @SerializedName("vaultState") String vaultState
-    ) {}
+        String material, List<String> tags, long quantity, @SerializedName("vaultState") String vaultState,
+        @SerializedName("nativeItemId") String nativeItemId
+    ) {
+        public CanonicalItem(
+            String id, String category, String subcategory, long tier,
+            String material, List<String> tags, long quantity, String vaultState
+        ) {
+            this(id, category, subcategory, tier, material, tags, quantity, vaultState, null);
+        }
+    }
     public record WalletResponse(long balance) {}
     public record ImportRejection(@SerializedName("nativeItemId") String nativeItemId, String reason) {}
     public record ImportResult(List<CanonicalItem> imported, List<ImportRejection> rejected) {}
@@ -640,7 +652,7 @@ public class VaultApiClient {
     }
 
     public List<CanonicalItem> getMyItems() throws IOException, InterruptedException {
-        CanonicalItem[] result = request("GET", "/api/players/me/items", null, CanonicalItem[].class);
+        CanonicalItem[] result = request("GET", "/api/players/me/items?gameId=minecraft", null, CanonicalItem[].class);
         return result == null ? List.of() : List.of(result);
     }
 

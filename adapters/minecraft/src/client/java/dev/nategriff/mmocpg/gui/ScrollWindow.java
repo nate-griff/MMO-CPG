@@ -89,10 +89,22 @@ final class ScrollWindow {
         int visible,
         int total
     ) {
+        drawAt(graphics, left(screenWidth), top, trackHeight, offset, visible, total);
+    }
+
+    /** The same bar at a given place, for the grid inside the vault screen's panel. */
+    static void drawAt(
+        GuiGraphicsExtractor graphics,
+        int left,
+        int top,
+        int trackHeight,
+        int offset,
+        int visible,
+        int total
+    ) {
         if (visible <= 0 || total <= visible) {
             return;
         }
-        int left = left(screenWidth);
         int right = left + WIDTH;
         graphics.fill(left, top, right, top + trackHeight, COLOR_TRACK);
 

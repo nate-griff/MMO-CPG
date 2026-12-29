@@ -44,6 +44,11 @@ public class ModKeybindings {
     private ModKeybindings() {
     }
 
+    /** What the player would press to open the vault screen, for the help page. */
+    public static String openKeyName() {
+        return openVaultKey == null ? "V" : openVaultKey.getTranslatedKeyMessage().getString();
+    }
+
     public static void register(LinkManager linkManager, WalletHud walletHud) {
         // The raw name string is *also* the lang key: KeyMapping.createNameSupplier
         // calls Component.translatable(name) on it verbatim.

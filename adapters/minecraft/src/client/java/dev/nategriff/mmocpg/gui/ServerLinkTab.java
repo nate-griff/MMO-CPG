@@ -45,13 +45,13 @@ final class ServerLinkTab implements VaultTab {
         if (code != null) {
             copyButton = Button.builder(Component.literal("Copy code"),
                     b -> Minecraft.getInstance().keyboardHandler.setClipboard(code.code()))
-                .bounds(middle - 119, screen.height / 2 + 44, 90, 20).build();
+                .bounds(middle - 119, screen.height / 2 + 52, 90, 20).build();
             screen.addRenderableWidget(copyButton);
             // The address comes from the server, so the game shows it before it opens.
             if (VaultConfig.isValidBaseUrl(code.dashboardUrl())) {
                 browserButton = Button.builder(Component.literal("Open in browser"),
                         ConfirmLinkScreen.confirmLink(screen, code.dashboardUrl(), false))
-                    .bounds(middle - 21, screen.height / 2 + 44, 140, 20).build();
+                    .bounds(middle - 21, screen.height / 2 + 52, 140, 20).build();
                 screen.addRenderableWidget(browserButton);
             }
         }
@@ -102,6 +102,6 @@ final class ServerLinkTab implements VaultTab {
         refreshButtons();
         int width = Math.min(TEXT_WIDTH, screen.width - 40);
         graphics.textWithWordWrap(screen.font(), Component.literal(message(gateway)),
-            screen.width / 2 - width / 2, screen.height / 2 - 4, width, ServerTab.COLOR_TEXT);
+            screen.width / 2 - width / 2, screen.height / 2 - 4, width, Chest.TEXT, false);
     }
 }

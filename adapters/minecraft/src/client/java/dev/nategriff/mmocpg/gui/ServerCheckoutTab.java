@@ -7,7 +7,6 @@ import dev.nategriff.mmocpg.VaultApiClient;
 import dev.nategriff.mmocpg.net.Protocol.Op;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.network.chat.Component;
 
 import java.lang.reflect.Type;
@@ -67,10 +66,11 @@ final class ServerCheckoutTab extends ServerTab {
             showText("Your vault holds nothing that can be checked out.");
             return;
         }
-        startButton = control("", ROW_X, BUTTON_WIDTH,
+        startButton = control("", 0, BUTTON_WIDTH,
             b -> gateway.act(Op.CHECKOUT_START, new ServerGateway.Items(List.copyOf(chosen))));
         screen.addRenderableWidget(startButton);
-        screen.addRenderableWidget(TierHelp.button(ROW_X + BUTTON_WIDTH + 8, CONTROL_Y));
+        screen.addRenderableWidget(TierHelp.button(screen.chest().innerLeft() + BUTTON_WIDTH + 8,
+            screen.chest().controlsY()));
         refreshStartButton();
         showRows();
     }
@@ -78,7 +78,7 @@ final class ServerCheckoutTab extends ServerTab {
     private void showSession(VaultApiClient.SessionResponse session) {
         checkedOut = session.items() == null ? List.of()
             : session.items().stream().filter(Objects::nonNull).filter(item -> item.item() != null).toList();
-        screen.addRenderableWidget(control("Claim", ROW_X, BUTTON_WIDTH,
+        screen.addRenderableWidget(control("Claim", 0, BUTTON_WIDTH,
             b -> gateway.act(Op.CLAIM, new ServerGateway.Session(session.id()))));
         showRows();
     }
@@ -94,37 +94,45 @@ final class ServerCheckoutTab extends ServerTab {
     }
 
     @Override
-    void buildRow(int index, int y) {
+    SlotButton slot(int index, int x, int y) {
         if (checkedOut != null) {
-            return;
+            VaultApiClient.SessionItem sessionItem = checkedOut.get(index);
+            VaultApiClient.CanonicalItem item = sessionItem.item();
+            return new SlotButton(x, y, ItemDisplay.name(item), ItemIcons.of(sessionItem.nativeItemId(), item.tags()),
+                item.quantity(), false, false, List.of("Tier " + item.tier(), "Quantity " + item.quantity()),
+                pressed -> focus = index);
         }
         CheckoutTab.CheckoutRow row = rows.get(index);
-        String id = row.item().id();
-        Checkbox box = Checkbox.builder(CheckoutTab.rowLabelComponent(row, screen.font().getSplitter(),
-                CheckoutTab.labelMaxWidth(screen.width, screen.font())), screen.font())
-            .pos(ROW_X, y)
-            .maxWidth(CheckoutTab.rowMaxWidth(screen.width))
-            .selected(chosen.contains(id))
-            .onValueChange((checkbox, selected) -> {
-                if (selected) {
+        VaultApiClient.CanonicalItem item = row.item();
+        String id = item.id();
+        SlotButton button = new SlotButton(x, y, ItemDisplay.name(item),
+            ItemIcons.of(item.nativeItemId(), item.tags()), item.quantity(), true, chosen.contains(id),
+            CheckoutTab.details(row), pressed -> {
+                focus = index;
+                if (pressed.selected()) {
                     chosen.add(id);
                 } else {
                     chosen.remove(id);
                 }
                 refreshStartButton();
-            })
-            .build();
-        box.active = row.eligible();
-        addToRow(box);
+            });
+        button.active = row.eligible();
+        return button;
     }
 
     @Override
-    void drawRow(GuiGraphicsExtractor graphics, int index, int y) {
+    void drawDetail(GuiGraphicsExtractor graphics, Chest chest, int index) {
         if (checkedOut != null) {
-            VaultApiClient.CanonicalItem item = checkedOut.get(index).item();
-            graphics.text(screen.font(), Component.literal(RowText.truncate(screen.font().getSplitter(),
-                ItemDisplay.name(item) + " x" + item.quantity(), textWidth())), ROW_X, y + 4, COLOR_TEXT);
+            VaultApiClient.SessionItem sessionItem = checkedOut.get(index);
+            VaultApiClient.CanonicalItem item = sessionItem.item();
+            drawLines(graphics, screen, chest, ItemIcons.of(sessionItem.nativeItemId(), item.tags()),
+                ItemDisplay.name(item), List.of("Tier " + item.tier(), "Quantity " + item.quantity()));
+            return;
         }
+        CheckoutTab.CheckoutRow row = rows.get(index);
+        VaultApiClient.CanonicalItem item = row.item();
+        drawLines(graphics, screen, chest, ItemIcons.of(item.nativeItemId(), item.tags()), ItemDisplay.name(item),
+            CheckoutTab.details(row));
     }
 
     @Override
