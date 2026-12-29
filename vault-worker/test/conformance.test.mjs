@@ -226,15 +226,9 @@ for (const game of games) {
 test("a mod links, stores, plays, returns and sells", async () => {
   const player = await makePlayer({ game: "none" });
   const session = await makeSession(player.id);
-  // The Worker limits link starts by address; the Go vault does not read this header.
+  // Starting a link is limited by address, so this test has one of its own.
   const headers = { "CF-Connecting-IP": `conformance-${randomUUID()}` };
-  let started;
-  for (let i = 0; i < 15; i++) {
-    started = await api("POST", "/api/adapter/link/start", { headers });
-    if (started.status !== 429) break;
-    await new Promise((r) => setTimeout(r, 2_000));
-  }
-  const { code } = started.body;
+  const { code } = (await api("POST", "/api/adapter/link/start", { headers })).body;
   assert.equal((await api("POST", "/api/players/me/link-device", { session, body: { code } })).status, 200);
   const { token } = (await api("POST", "/api/adapter/link/poll", { body: { code } })).body;
 

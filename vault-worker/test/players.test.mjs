@@ -1,16 +1,15 @@
-// The allowlist and its Players tab. The Go vault has neither.
+// The allowlist and its Players tab.
 import assert from "node:assert/strict";
 import { randomInt } from "node:crypto";
 import { before, test } from "node:test";
-import { adminDiscordId, api, approve, balanceOf, isGo, itemRow, makeAdmin, makeItem, makePlayer, makeServer, makeSession, makeToken, one, sql } from "./harness.mjs";
+import { adminDiscordId, api, approve, balanceOf, itemRow, makeAdmin, makeItem, makePlayer, makeServer, makeSession, makeToken, one, sql } from "./harness.mjs";
 
-const skip = isGo && "the Go vault has no allowlist";
 const newId = () => String(randomInt(1e14, 2e14));
 const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
 let admin;
 before(async () => {
-  if (!isGo) admin = await makeAdmin();
+  admin = await makeAdmin();
 });
 
 const send = (method, path, body) => api(method, path, { admin: true, session: admin.session, body });
@@ -34,7 +33,7 @@ function expect(response, status, body) {
   if (body !== undefined) assert.deepEqual(response.body, body);
 }
 
-test("the player list is for administrators", { skip }, async () => {
+test("the player list is for administrators", async () => {
   const player = await makePlayer();
   const session = await makeSession(player.id);
   const routes = [["GET", "/admin/players"], ["POST", "/admin/players"], ["DELETE", `/admin/players/${player.discordId}`], ["DELETE", "/admin/access-requests/1"]];
@@ -46,7 +45,7 @@ test("the player list is for administrators", { skip }, async () => {
   assert.ok(await playerOf(player.discordId));
 });
 
-test("administrators are listed once they have an account", { skip }, async () => {
+test("administrators are listed once they have an account", async () => {
   const mine = (await listed()).players.filter((player) => player.discordId === adminDiscordId);
   assert.equal(mine.length, 1);
   assert.equal(mine[0].admin, true);
@@ -57,7 +56,7 @@ test("administrators are listed once they have an account", { skip }, async () =
   assert.match(without.addedAt, time);
 });
 
-test("a player's live links are listed, with unknown names null", { skip }, async () => {
+test("a player's live links are listed, with unknown names null", async () => {
   const player = await makePlayer({ game: "stardew" });
   await sql(["UPDATE players SET avatar_url = 'https://cdn.example/a.png' WHERE id = ?", player.id]);
   await makeToken(player.id, "minecraft");
@@ -99,7 +98,7 @@ test("a player's live links are listed, with unknown names null", { skip }, asyn
   assert.deepEqual(used, { kind: "mod", gameId: "minecraft", serverName: null, subjectId: "uuid-1", subjectName: "Steve" });
 });
 
-test("someone can be added by Discord ID before they sign in", { skip }, async () => {
+test("someone can be added by Discord ID before they sign in", async () => {
   const id = newId();
   expect(await send("POST", "/admin/players", { discordId: ` ${id} ` }), 200, "");
   expect(await send("POST", "/admin/players", { discordId: id }), 200);
@@ -109,7 +108,7 @@ test("someone can be added by Discord ID before they sign in", { skip }, async (
   assert.equal((await one("SELECT added_by FROM allowed_players WHERE discord_id = ?", id)).added_by, adminDiscordId);
 });
 
-test("what does not look like a Discord ID is refused", { skip }, async () => {
+test("what does not look like a Discord ID is refused", async () => {
   for (const discordId of [undefined, null, "", " ", "someone", "12a", "-1", "1 2", "1".repeat(33), "١٢٣"]) {
     expect(await send("POST", "/admin/players", { discordId }), 400, "a Discord ID is 1 to 32 digits");
   }
@@ -117,7 +116,7 @@ test("what does not look like a Discord ID is refused", { skip }, async () => {
   expect(await send("POST", "/admin/players", { discordId: "1".repeat(32) }), 200);
 });
 
-test("requests are listed until they are approved, dismissed or old", { skip }, async () => {
+test("requests are listed until they are approved, dismissed or old", async () => {
   const [approved, dismissed, old] = [newId(), newId(), newId()];
   await ask(approved, { username: "Ann", avatar: "https://cdn.example/ann.png" });
   await ask(dismissed);
@@ -145,7 +144,7 @@ test("requests are listed until they are approved, dismissed or old", { skip }, 
   expect(await send("DELETE", `/admin/access-requests/${dismissed}`), 404, "that request is gone");
 });
 
-test("a removed player is shut out at once and keeps what they own", { skip }, async () => {
+test("a removed player is shut out at once and keeps what they own", async () => {
   const player = await makePlayer({ balance: 70 });
   const item = await makeItem(player);
   const session = await makeSession(player.id);
@@ -168,14 +167,14 @@ test("a removed player is shut out at once and keeps what they own", { skip }, a
   expect(await send("DELETE", `/admin/players/${player.discordId}`), 404, "that player is not on the list");
 });
 
-test("removing one player leaves the others signed in", { skip }, async () => {
+test("removing one player leaves the others signed in", async () => {
   const [gone, kept] = [await makePlayer(), await makePlayer()];
   const session = await makeSession(kept.id);
   expect(await send("DELETE", `/admin/players/${gone.discordId}`), 200);
   assert.equal((await api("GET", "/api/nothing", { session })).status, 404);
 });
 
-test("an administrator cannot be removed", { skip }, async () => {
+test("an administrator cannot be removed", async () => {
   const message = "an administrator cannot be removed here: take them out of ADMIN_DISCORD_IDS first";
   expect(await send("DELETE", `/admin/players/${adminDiscordId}`), 400, message);
   assert.equal((await playerOf(adminDiscordId)).admin, true);

@@ -138,65 +138,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/stardew-zip/*.zip
 
-  # Reuses ci-vault.yml's `vault` job (go build/vet/test, after building and
-  # embedding the dashboard) so docker-image can't publish an image whose
-  # vault code never passed its own test suite. See ci-vault.yml's
-  # `workflow_call:` trigger.
-  vault-tests:
-    name: Vault tests
-    needs: version-guard
-    uses: ./.github/workflows/ci-vault.yml
-
-  # Reuses ci-dashboard.yml's `dashboard` job (npm test) so docker-image
-  # can't publish an image whose dashboard code never passed its own test
-  # suite. See ci-dashboard.yml's `workflow_call:` trigger.
+  # Reuse the pull request jobs, so that nothing is deployed that failed its tests.
   dashboard-tests:
     name: Dashboard tests
     needs: version-guard
     uses: ./.github/workflows/ci-dashboard.yml
 
   worker-tests:
-    name: Worker vault tests
+    name: Vault tests
     needs: version-guard
     uses: ./.github/workflows/ci-worker.yml
 
-  # Deploys the Cloudflare Workers vault. Its settings are in the repository's
+  # Deploys the vault to Cloudflare Workers. Its settings are in the repository's
   # `production` environment (see vault-worker/README.md).
   deploy-worker:
-    name: Deploy the Worker vault
+    name: Deploy the vault
     needs: [version-guard, worker-tests, dashboard-tests]
     uses: ./.github/workflows/deploy-worker.yml
     secrets: inherit
-
-  docker-image:
-    name: Build and publish vault Docker image
-    needs: [version-guard, vault-tests, dashboard-tests]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-
-      - name: Build image
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          docker build -t "ghcr.io/nate-griff/mmo-cpg-vault:${VERSION}" .
-
-      - name: Log in to GHCR
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-
-      - name: Push image
-        env:
-          IS_PRERELEASE: ${{ needs.version-guard.outputs.is_prerelease }}
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          docker push "ghcr.io/nate-griff/mmo-cpg-vault:${VERSION}"
-
-          # Only a full release (no pre-release suffix) moves :latest.
-          if [ "$IS_PRERELEASE" != "true" ]; then
-            docker tag "ghcr.io/nate-griff/mmo-cpg-vault:${VERSION}" "ghcr.io/nate-griff/mmo-cpg-vault:latest"
-            docker push "ghcr.io/nate-griff/mmo-cpg-vault:latest"
-          fi

@@ -8,8 +8,7 @@
     "typecheck": "npm run schema && tsc",
     "assets": "sh scripts/build-assets.sh",
     "test": "node test/run.mjs",
-    "test:go": "node test/run.mjs --target=go",
-    "dev": "wrangler dev"
+    "dev": "wrangler dev --ip 127.0.0.1 --port 8080"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261225.1",

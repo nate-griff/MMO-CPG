@@ -1,5 +1,4 @@
-// Listing items, and importing, previewing and holding what a game reports
-// (Go's players.go MyItems, itemsimport.go and itemshold.go).
+// Listing items, and importing, previewing and holding what a game reports.
 import { allowGame, vouchedBy, type Caller } from "../auth";
 import { forwardLookup, reverseLookup, type Mapping } from "../catalog";
 import type { Db } from "../db";
@@ -73,7 +72,7 @@ export function createItem(db: Db, item: NewItem, lockedFrom?: string): ItemRow 
   )!;
 }
 
-/** Turns an unexpected error into the 500 the Go vault answers. It still throws, so a transaction rolls back. */
+/** Turns an unexpected error into a 500 with this message. It still throws, so a transaction rolls back. */
 function orFail<T>(message: string, work: () => T): T {
   try {
     return work();

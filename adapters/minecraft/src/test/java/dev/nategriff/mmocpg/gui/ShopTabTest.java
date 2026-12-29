@@ -2150,7 +2150,7 @@ class ShopTabTest {
     /**
      * The second report folded into #46: a freeze when spam-selling a row
      * until the vault has none of that item left. The vault's real
-     * {@code Sell} handler (vault/internal/api/shop.go) answers "nothing
+     * {@code Sell} handler (vault-worker/src/routes/shop.ts) answers "nothing
      * left to sell" as a plain, fast 400 -- {@code GetStoredItemByOwnerAndSubcategory}
      * plus a quantity comparison, no loop, no lock held across requests --
      * so this stands that shape up against the fake executors: several

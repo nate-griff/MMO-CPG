@@ -1,6 +1,0 @@
-**/node_modules
-dashboard/dist
-vault/web/index.html
-vault/web/assets
-.git
-.env

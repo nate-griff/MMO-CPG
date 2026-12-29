@@ -1,5 +1,4 @@
-// A token bucket per key, in the object's memory. A restart empties it, as it
-// does in the Go vault.
+// A token bucket per key, in the object's memory. A restart empties it.
 export class RateLimiter {
   private buckets = new Map<string, { tokens: number; at: number }>();
 

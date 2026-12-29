@@ -1,7 +1,7 @@
 // Behaviour every route shares.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api, isGo, makePlayer, makeSession, sql } from "./harness.mjs";
+import { api, makePlayer, makeSession, sql } from "./harness.mjs";
 
 test("healthz answers ok", async () => {
   const response = await api("GET", "/healthz");
@@ -32,7 +32,7 @@ test("other paths serve the app of that host", async () => {
   assert.equal((await api("GET", "/some/page")).status, 200);
 });
 
-test("each host serves its own app only", { skip: isGo && "the dashboard is not built into this Go vault" }, async () => {
+test("each host serves its own app only", async () => {
   for (const path of ["/", "/admin", "/admin/", "/admin.html", "/index.html", "/some/page"]) {
     assert.match((await api("GET", path)).body, /player app/, path);
     assert.match((await api("GET", path, { admin: true })).body, /admin app/, path);

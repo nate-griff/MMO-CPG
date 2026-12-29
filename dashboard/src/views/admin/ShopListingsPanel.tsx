@@ -40,7 +40,7 @@ type RowErrors = {
 // validateRow covers issue #111's ask for this panel: non-empty required
 // fields and numeric fields that are actually numeric and in a sane range,
 // checked client-side before a PUT is sent. The non-negativity range mirrors
-// adminshop.go's Replace (which itself mirrors the migration's
+// the vault's own check (which itself mirrors the migration's
 // CHECK (sell_price >= 0) / CHECK (buy_price >= 0)); the buyPrice > sellPrice
 // cross-field rule is deliberately left to the server's own existing check
 // rather than duplicated here, since it's a business invariant rather than a

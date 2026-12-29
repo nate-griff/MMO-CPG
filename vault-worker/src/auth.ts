@@ -1,4 +1,4 @@
-// Who is calling (Go's internal/auth). Everything here is synchronous.
+// Who is calling. Everything here is synchronous.
 import type { Db } from "./db";
 import { adminIds, type Env } from "./env";
 import { sha256Hex } from "./hash";

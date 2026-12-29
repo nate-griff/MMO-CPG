@@ -1,4 +1,4 @@
-// The /admin routes the Go vault already had.
+// The /admin routes, except the Players tab (players.test.mjs).
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { before, test } from "node:test";

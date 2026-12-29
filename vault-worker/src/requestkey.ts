@@ -1,6 +1,6 @@
-// Retried requests (Go's requestkey.go). A request that carries an
-// Idempotency-Key and changed something is remembered in the same transaction,
-// so sending it again returns the first answer. Call replay and record inside
+// Retried requests. A request that carries an Idempotency-Key and changed
+// something is remembered in the same transaction, so sending it again returns
+// the first answer. Call replay and record inside
 // the handler's transaction. Keys are never pruned.
 import type { Db } from "./db";
 import { sha256Hex } from "./hash";

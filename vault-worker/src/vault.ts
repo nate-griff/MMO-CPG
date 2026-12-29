@@ -1,5 +1,4 @@
-// The whole vault is one object: one writer, one transaction at a time, as one
-// SQLite file was for the Go vault.
+// The whole vault is one object: one writer, one transaction at a time.
 import { DurableObject } from "cloudflare:workers";
 import { signIn, signOut } from "./accounts";
 import { authorize, isAllowed } from "./auth";
@@ -95,7 +94,7 @@ export class VaultDO extends DurableObject<Env> {
     try {
       const db = this.db();
       if (!found) {
-        // As the Go vault did: only a caller it knows learns that a route is missing.
+        // Only a caller the vault knows learns that a route is missing.
         authorize(db, this.env, request, { method: "GET", surface, path: url.pathname, access: "player", handler: () => notFound() });
         return notFound();
       }

@@ -192,7 +192,7 @@ class LinkManagerTest {
 
     @Test
     void startLinkingReportsErrorAndStopsPollingOn404UnknownCode(@TempDir Path configDir) throws Exception {
-        // The vault's Poll handler (vault/internal/api/adapterlink.go) returns
+        // The vault's Poll handler (vault-worker/src/routes/link.ts) returns
         // 404 "unknown code" when the code was never created or the row is
         // gone outright (e.g. a DB reset mid-flow) — distinct from 410, which
         // means "existed but expired/claimed". A 404 can never resolve into

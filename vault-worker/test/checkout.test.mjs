@@ -651,7 +651,7 @@ describe("answers and bodies", () => {
   });
 });
 
-test("a removed player may only heartbeat and return what is checked out", { skip: h.isGo && "the Go vault has no allowlist" }, async () => {
+test("a removed player may only heartbeat and return what is checked out", async () => {
   const s = await h.session(1, { quantity: 5 });
   const spare = await h.makeItem(s.player);
   const session = await h.makeSession(s.player.id);

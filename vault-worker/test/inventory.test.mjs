@@ -1,7 +1,7 @@
 // Listing items, and importing, previewing and holding what a game reports.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api, isGo, itemRow, makeItem, makePlayer, makeSession, makeToken, sql } from "./harness.mjs";
+import { api, itemRow, makeItem, makePlayer, makeSession, makeToken, sql } from "./harness.mjs";
 import { itemsOf, makeApprovedServer, nearMax, newKey, post, start } from "./seed-game.mjs";
 
 const importPath = "/api/players/me/items/import";
@@ -270,7 +270,7 @@ for (const [name, path] of [["import", importPath], ["preview", previewPath], ["
     assert.equal((await api("POST", path, { body })).status, 401);
   });
 
-  test(`${name} is refused to a player off the allowlist`, { skip: isGo && "the Go vault has no allowlist" }, async () => {
+  test(`${name} is refused to a player off the allowlist`, async () => {
     const { game, player } = await start({ allowed: false });
     const refused = await post(path, player, { gameId: game, items: [coal(1)] });
     assert.deepEqual([refused.status, refused.body], [403, "this account is not allowed to use this vault"]);

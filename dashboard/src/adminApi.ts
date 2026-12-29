@@ -90,7 +90,7 @@ export interface VersionedRows<T> {
 // adminFetch issues a credentialed same-origin request to the admin router.
 // This bundle is only ever served BY that same admin router (see
 // dashboard/admin.html + src/admin-main.tsx, and
-// vault/internal/api/admin.go's static fallback) -- unlike the original
+// vault-worker/src/worker.ts's asset()) -- unlike the original
 // cross-port design this replaces, there's no separate origin to discover
 // or reach across, so a plain relative-path fetch is all that's needed,
 // the same shape api.ts already uses for the player API. credentials:

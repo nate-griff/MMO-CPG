@@ -56,5 +56,5 @@ export const post = (path, player, body, options = {}) => api("POST", path, { to
 
 export const newKey = () => ({ headers: { "Idempotency-Key": randomUUID() } });
 
-/** The largest whole number the vault under test can hold: past 2^53 the Worker refuses, past 2^63 Go does. */
-export const nearMax = process.env.TARGET === "go" ? "9223372036854775800" : "9007199254740985";
+/** Close to the largest whole number the vault can hold, 2^53 - 1. */
+export const nearMax = "9007199254740985";

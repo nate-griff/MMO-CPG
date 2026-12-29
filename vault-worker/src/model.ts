@@ -61,7 +61,7 @@ export function parseStats(row: ItemRow): Stats {
   return stats;
 }
 
-/** The JSON form of a stored item (Go's models.CanonicalItem). */
+/** The JSON form of a stored item. */
 export function toItem(row: ItemRow): Item {
   return {
     id: row.id,

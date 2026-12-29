@@ -1,4 +1,4 @@
-// The game item catalog (Go's internal/catalog).
+// The game item catalog.
 import type { Db } from "./db";
 
 export interface Mapping {
