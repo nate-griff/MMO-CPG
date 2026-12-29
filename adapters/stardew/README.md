@@ -12,7 +12,7 @@ The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) 
 
 Press F8 to open the menu. Link to your vault once, then hold a stack of normal quality crops and box it. It sells after you sleep; quit without sleeping and you keep it.
 
-Buy from the menu or the vault's dashboard, then order the delivery from the menu. It arrives as a parcel after you sleep, and you open it from the same menu. A parcel opens only with the account that ordered it, on the computer that ordered it.
+The menu shows your vault balance. Buy from the menu or the vault's dashboard, then order the delivery from the menu. It arrives as a parcel after you sleep, and you open it from the same menu. A parcel opens only with the account that ordered it, on the computer that ordered it.
 
 `config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
 

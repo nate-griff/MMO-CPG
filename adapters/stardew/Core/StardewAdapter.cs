@@ -22,6 +22,7 @@ public sealed partial class StardewAdapter
     private readonly ConcurrentQueue<string> messages = new();
 
     private Farm? farm;
+    private volatile Wallet? wallet;
     private volatile IReadOnlyList<ShopListing> shop = Array.Empty<ShopListing>();
     private volatile bool settingsChanged;
     private volatile string? linkCode;
@@ -60,6 +61,9 @@ public sealed partial class StardewAdapter
 
     /// <summary>The stacks in the sell box of the loaded farm.</summary>
     public IReadOnlyList<SellEntry> SellBox => this.farm?.Box.Entries ?? Array.Empty<SellEntry>();
+
+    /// <summary>The player's coins when the vault last said, or null when it has not.</summary>
+    public long? Balance => this.wallet?.Balance;
 
     /// <summary>Why nothing can be done right now, or null.</summary>
     public string? Unavailable =>
@@ -181,10 +185,25 @@ public sealed partial class StardewAdapter
             this.shop = list;
         }
         var report = await current.Box.FlushAsync(this.vault, () => this.settings.Identity, cancel).ConfigureAwait(false);
-        this.Announce(report);
+        this.Announce(report, await this.RefreshBalanceAsync(cancel).ConfigureAwait(false));
         await current.Delivery.HeartbeatAsync(cancel).ConfigureAwait(false);
         await current.Delivery.ResumeAsync(cancel).ConfigureAwait(false);
         this.AnnounceSealed(current);
+    }
+
+    /// <summary>Asks the vault for the balance. False when it did not say.</summary>
+    public async Task<bool> RefreshBalanceAsync(CancellationToken cancel = default)
+    {
+        var before = this.wallet;
+        var result = this.settings.Identity is null
+            ? new VaultResult<Wallet>(VaultOutcome.Unauthorized, null)
+            : await this.vault.GetWallet(cancel).ConfigureAwait(false);
+        if (result.Value is not null || result.Outcome == VaultOutcome.Unauthorized)
+        {
+            // A purchase answered meanwhile knows better than this older answer.
+            Interlocked.CompareExchange(ref this.wallet, result.Value, before);
+        }
+        return result.Value is not null;
     }
 
     /// <summary>Moves the held stack into the sell box. It sells after the next sleep.</summary>
@@ -286,6 +305,7 @@ public sealed partial class StardewAdapter
                 {
                     this.settings.Link(grant);
                     this.settingsChanged = true;
+                    this.wallet = null;
                     this.lastWarning = null;
                     this.lastSealedWarning = null;
                     this.messages.Enqueue("Linked to your vault.");
@@ -312,11 +332,11 @@ public sealed partial class StardewAdapter
         return new Farm(farmId, new SellOutbox(data?.SellBox), delivery) { Written = data };
     }
 
-    private void Announce(SellReport report)
+    private void Announce(SellReport report, bool balanceKnown)
     {
         if (report.Sold > 0)
         {
-            this.messages.Enqueue($"The vault paid for {report.Sold} stack(s). Balance: {report.Balance} coins.");
+            this.messages.Enqueue($"The vault paid for {report.Sold} stack(s)." + (balanceKnown ? $" Balance: {this.Balance} coins." : ""));
         }
         var warning = report.VaultTooOld ? "Your vault is too old for this mod. Update it; nothing was sent."
             : report.Unauthorized ? "The vault no longer accepts your link. Link again."

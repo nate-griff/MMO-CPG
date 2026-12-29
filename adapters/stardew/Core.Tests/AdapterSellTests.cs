@@ -121,6 +121,53 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
+    public async Task AResentSaleReportsTheBalanceOfNowNotOfThen()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Adapter!.SellHeld();
+        await this.game.Sleep();
+        var paid = this.vault.Coins;
+        // Spent since, and the save on disk still holds the sold stack.
+        this.vault.Coins = paid - 1;
+        await this.game.QuitToTitle();
+        this.game.Messages.Clear();
+
+        await this.game.Load("Farm_1");
+
+        Assert.Equal(paid - 1, this.vault.Coins);
+        Assert.Equal(paid - 1, this.game.Adapter!.Balance);
+        Assert.Contains($"The vault paid for 1 stack(s). Balance: {paid - 1} coins.", this.game.Messages);
+    }
+
+    [Fact]
+    public async Task TheBalanceFollowsAPurchaseAndASync()
+    {
+        this.vault.Coins = 1000;
+        await this.game.CreateFarm("Farm_1");
+        Assert.Equal(1000, this.game.Adapter!.Balance);
+
+        await this.game.Adapter.Buy("Parsnip", 1);
+        Assert.Equal(this.vault.Coins, this.game.Adapter.Balance);
+        Assert.NotEqual(1000, this.vault.Coins);
+
+        this.vault.Coins = 7;
+        await this.game.Tick();
+        Assert.Equal(7, this.game.Adapter.Balance);
+    }
+
+    [Fact]
+    public async Task ASaleIsStillReportedWhenTheBalanceDoesNotArrive()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Adapter!.SellHeld();
+        this.vault.Faults = name => name == "GetWallet" ? Fault.Offline : Fault.None;
+
+        await this.game.Sleep();
+
+        Assert.Contains("The vault paid for 1 stack(s).", this.game.Messages);
+    }
+
+    [Fact]
     public async Task ARefusedSaleComesBackToTheInventory()
     {
         await this.Box();
