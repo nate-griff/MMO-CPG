@@ -11,6 +11,7 @@ import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
 import GameServersPanel from "./admin/GameServersPanel";
 import RefusedModsPanel from "./admin/RefusedModsPanel";
+import PlayersPanel from "./admin/PlayersPanel";
 import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
@@ -26,6 +27,7 @@ type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 // signal that the panels below will load too.
 export default function AdminView() {
   const [gameId, setGameId] = useGame();
+  const [tab, setTab] = useState<"vault" | "players">("vault");
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
   const [economyConfig, setEconomyConfig] = useState<VersionedEconomyConfig | null>(null);
@@ -67,16 +69,28 @@ export default function AdminView() {
   return (
     <div>
       <h2>Admin</h2>
-      {economyConfig && (
-        <EconomyConfigPanel initialConfig={economyConfig.config} initialEtag={economyConfig.etag} />
-      )}
-      <GamePicker value={gameId} onChange={setGameId} />
-      {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
-      <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
-      <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
-      <LockedItemsPanel />
-      <GameServersPanel />
-      <RefusedModsPanel />
+      <nav>
+        <button aria-pressed={tab === "vault"} onClick={() => setTab("vault")}>
+          Vault
+        </button>
+        <button aria-pressed={tab === "players"} onClick={() => setTab("players")}>
+          Players
+        </button>
+      </nav>
+      {/* Hidden rather than unmounted, so that a look at the players keeps unsaved rows. */}
+      <div hidden={tab !== "vault"}>
+        {economyConfig && (
+          <EconomyConfigPanel initialConfig={economyConfig.config} initialEtag={economyConfig.etag} />
+        )}
+        <GamePicker value={gameId} onChange={setGameId} />
+        {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
+        <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
+        <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
+        <LockedItemsPanel />
+        <GameServersPanel />
+        <RefusedModsPanel />
+      </div>
+      {tab === "players" && <PlayersPanel />}
     </div>
   );
 }

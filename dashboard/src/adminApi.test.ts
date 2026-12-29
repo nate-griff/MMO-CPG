@@ -11,6 +11,10 @@ import {
   putGameItemMappings,
   getLockedItems,
   resolveLockedItem,
+  getPlayers,
+  addPlayer,
+  removePlayer,
+  dismissAccessRequest,
 } from "./adminApi";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -211,5 +215,49 @@ describe("adminApi", () => {
     expect(url).toBe("/admin/locked-items/item-1/resolve");
     expect(init).toMatchObject({ method: "POST", credentials: "include" });
     expect(JSON.parse(init.body)).toEqual({ action: "discard" });
+  });
+
+  it("fetches the player list", async () => {
+    const fetchMock = vi.fn().mockImplementationOnce(() => jsonResponse({ players: [], requests: [] }));
+    globalThis.fetch = fetchMock;
+
+    expect(await getPlayers()).toEqual({ players: [], requests: [] });
+    expect(fetchMock.mock.calls[0][0]).toBe("/admin/players");
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ credentials: "include" });
+  });
+
+  it("resolves to null when the vault has no player list", async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => textResponse("404 page not found", 404))
+      // What the Go vault really sends: its admin page, for any unknown path.
+      .mockImplementationOnce(() =>
+        jsonResponse("<!doctype html>", 200, { "Content-Type": "text/html; charset=utf-8" }),
+      );
+
+    expect(await getPlayers()).toBeNull();
+    expect(await getPlayers()).toBeNull();
+  });
+
+  it.each([
+    { name: "adds a player", call: () => addPlayer("123"), url: "/admin/players", method: "POST" },
+    { name: "removes a player", call: () => removePlayer("123"), url: "/admin/players/123", method: "DELETE" },
+    {
+      name: "dismisses a request",
+      call: () => dismissAccessRequest("123"),
+      url: "/admin/access-requests/123",
+      method: "DELETE",
+    },
+  ])("$name, and surfaces the vault's message on failure", async ({ call, url, method }) => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => textResponse("", 200))
+      .mockImplementationOnce(() => textResponse("no such player", 404));
+    globalThis.fetch = fetchMock;
+
+    await call();
+    expect(fetchMock.mock.calls[0][0]).toBe(url);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ method, credentials: "include" });
+    await expect(call()).rejects.toThrow("no such player");
   });
 });

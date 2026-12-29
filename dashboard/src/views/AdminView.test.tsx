@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import AdminView from "./AdminView";
 
@@ -46,6 +47,31 @@ describe("AdminView", () => {
     expect(await screen.findByText("Game servers")).toBeInTheDocument();
     expect(await screen.findByText("Refused Stardew Valley mods")).toBeInTheDocument();
     expect(screen.getByLabelText("Starting slots")).toHaveValue(10);
+  });
+
+  it("opens the Players tab and keeps unsaved edits on the Vault tab", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/admin/economy-config") return jsonResponse(economyConfig);
+      if (path === "/admin/players") return jsonResponse({ players: [], requests: [] });
+      return jsonResponse([]);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    render(<AdminView />);
+    const slots = await screen.findByLabelText("Starting slots");
+    await user.clear(slots);
+    await user.type(slots, "25");
+    expect(fetchMock.mock.calls.map(([path]) => path)).not.toContain("/admin/players");
+
+    await user.click(screen.getByRole("button", { name: "Players" }));
+    expect(await screen.findByText("No allowed players.")).toBeInTheDocument();
+    expect(slots).not.toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Vault" }));
+    expect(screen.getByLabelText("Starting slots")).toBeVisible();
+    expect(screen.getByLabelText("Starting slots")).toHaveValue(25);
+    expect(screen.queryByText("No allowed players.")).not.toBeInTheDocument();
   });
 
   it("shows an access-denied message on a 403, not a crash", async () => {

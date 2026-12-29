@@ -266,3 +266,76 @@ export async function setModBlocked(gameId: string, modId: string, blocked: bool
   );
   if (!res.ok) throw new Error(await errorMessage(res, `POST mod failed: ${res.status}`));
 }
+
+// PlayerLink is one game linked to a player's vault. The subject fields are
+// whatever the game sent when it linked. The vault does not check them.
+export interface PlayerLink {
+  kind: "server" | "mod";
+  gameId: string;
+  serverName: string | null;
+  subjectId: string | null;
+  subjectName: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+// username and avatarUrl are empty for someone added by ID who has not signed
+// in yet.
+export interface AllowedPlayer {
+  discordId: string;
+  username: string | null;
+  avatarUrl: string | null;
+  admin: boolean;
+  addedAt: string;
+  links: PlayerLink[];
+}
+
+export interface AccessRequest {
+  discordId: string;
+  username: string | null;
+  avatarUrl: string | null;
+  requestedAt: string;
+  lastAttemptAt: string;
+}
+
+export interface PlayerList {
+  players: AllowedPlayer[];
+  requests: AccessRequest[];
+}
+
+// getPlayers resolves to null when this vault has no player list. The Go vault
+// serves the admin page itself, with a 200, for any path it has no route for,
+// so an HTML answer means the same as a 404.
+export async function getPlayers(): Promise<PlayerList | null> {
+  const res = checkAdminResponse(await adminFetch("/admin/players"));
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(await errorMessage(res, `GET players failed: ${res.status}`));
+  if (res.headers.get("Content-Type")?.startsWith("text/html")) return null;
+  return res.json();
+}
+
+// addPlayer approves a waiting request, or adds someone who has not asked yet.
+export async function addPlayer(discordId: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch("/admin/players", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ discordId }),
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST players failed: ${res.status}`));
+}
+
+export async function removePlayer(discordId: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/players/${encodeURIComponent(discordId)}`, { method: "DELETE" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `DELETE player failed: ${res.status}`));
+}
+
+export async function dismissAccessRequest(discordId: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/access-requests/${encodeURIComponent(discordId)}`, { method: "DELETE" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `DELETE access request failed: ${res.status}`));
+}
