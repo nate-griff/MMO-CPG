@@ -5,10 +5,34 @@ public sealed partial class StardewAdapter
     private const string UnreadableRecords = "the delivery records file (MmoCpg/deliveries.json) cannot be read";
 
     private int ordering;
+    private volatile IReadOnlyList<VaultItem>? goods;
     private string? lastSealedWarning;
 
     /// <summary>The parcels of the loaded farm.</summary>
     public IReadOnlyList<ParcelData> Parcels => this.farm?.Delivery.Parcels ?? Array.Empty<ParcelData>();
+
+    /// <summary>What an order would bring, as of the last <see cref="RefreshGoodsAsync"/>. Null before one has answered.</summary>
+    public IReadOnlyList<VaultItem>? Goods => this.goods;
+
+    /// <summary>Asks the vault what is waiting there for this game, to show it.</summary>
+    public async Task RefreshGoodsAsync(CancellationToken cancel = default)
+    {
+        var identity = this.settings.Identity;
+        var stored = identity is null
+            ? new VaultResult<IReadOnlyList<VaultItem>>(VaultOutcome.Unauthorized, null)
+            : await this.vault.GetItems(cancel).ConfigureAwait(false);
+        if (stored.Value is { } items)
+        {
+            this.goods = items.Where(Deliverable).ToList();
+        }
+        else if (stored.Outcome == VaultOutcome.Unauthorized)
+        {
+            this.goods = null;
+        }
+    }
+
+    private static bool Deliverable(VaultItem item) =>
+        item.OriginGame == "stardew" && item.VaultState == "Stored" && item.Quantity > 0;
 
     /// <summary>
     /// Orders everything of this game's that sits in the vault, or claims the
@@ -64,7 +88,7 @@ public sealed partial class StardewAdapter
                 return;
             }
             var ids = items
-                .Where(i => i.OriginGame == "stardew" && i.VaultState == "Stored" && i.Quantity > 0)
+                .Where(Deliverable)
                 .Select(i => i.Id)
                 .ToList();
             var outcome = await current.Delivery.StartAsync(ids, cancel).ConfigureAwait(false);

@@ -13,7 +13,6 @@ public sealed class ModEntry : Mod
     private ModConfig config = new();
     private SmapiGame game = null!;
     private StardewAdapter adapter = null!;
-    private Menus menus = null!;
     private VaultClient client = null!;
     private Timer? timer;
 
@@ -44,7 +43,7 @@ public sealed class ModEntry : Mod
         }
         this.adapter = new StardewAdapter(
             this.game, this.client, settings, deliveries, this.config.RefuseBesideMods, checker: checker);
-        this.menus = new Menus(this.adapter, this.Run, this.game.Tell);
+        _ = new VaultTabs(helper, this.adapter, this.game, this.Run, this.config);
         this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
 
         helper.Events.GameLoop.SaveLoaded += (_, _) =>
@@ -63,18 +62,10 @@ public sealed class ModEntry : Mod
         };
         helper.Events.GameLoop.ReturnedToTitle += (_, _) =>
         {
-            this.menus.Forget();
             var closing = this.adapter.OnReturnedToTitle();
             this.Run(_ => closing);
         };
         helper.Events.GameLoop.UpdateTicked += (_, _) => this.OnTick();
-        helper.Events.Input.ButtonPressed += (_, e) =>
-        {
-            if (e.Button == this.config.MenuKey && Context.IsWorldReady)
-            {
-                this.menus.Open();
-            }
-        };
     }
 
     protected override void Dispose(bool disposing)
@@ -91,12 +82,6 @@ public sealed class ModEntry : Mod
     private void OnTick()
     {
         this.adapter.Tick();
-        this.menus.Tick();
-        if (this.game.LinkCode is { } code && Context.IsPlayerFree)
-        {
-            this.game.LinkCode = null;
-            this.menus.ShowLinkCode(code);
-        }
     }
 
     /// <summary>Runs vault work off the game thread (THR-1).</summary>

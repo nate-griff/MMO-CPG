@@ -57,6 +57,31 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
+    public async Task AStackFromAnySlotCanBeBoxedWithoutHoldingIt()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack("(O)192", 3), FakeGame.Stack(Parsnip, 5));
+
+        this.game.Adapter!.SellSlot(1);
+
+        Assert.Equal("(O)192", Assert.Single(this.game.Inventory).NativeItemId);
+        var entry = Assert.Single(this.game.Adapter.SellBox);
+        Assert.Equal((Parsnip, 5), (entry.NativeItemId, entry.Quantity));
+    }
+
+    [Fact]
+    public async Task AnEmptySlotBoxesNothing()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+
+        this.game.Adapter!.SellSlot(7);
+        await this.game.Tick();
+
+        Assert.Empty(this.game.Adapter.SellBox);
+        Assert.Single(this.game.Inventory);
+        Assert.Contains("That slot is empty.", this.game.Messages);
+    }
+
+    [Fact]
     public async Task ANewFarmsFirstSaveHasNothingToLose()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));

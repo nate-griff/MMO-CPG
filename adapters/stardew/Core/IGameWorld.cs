@@ -18,6 +18,15 @@ public interface IGameWorld
     /// </summary>
     bool TryTakeHeld(SellCandidate expected);
 
+    /// <summary>The stack in an inventory slot, or null where the slot is empty or does not exist.</summary>
+    SellCandidate? At(int slot);
+
+    /// <summary>
+    /// Removes the stack in a slot, if it is still that one, and reads the
+    /// inventory back. False when nothing was removed (PLAT-3).
+    /// </summary>
+    bool TryTake(int slot, SellCandidate expected);
+
     /// <summary>Gives items and returns how many arrived, read back from the inventory.</summary>
     int Give(string nativeItemId, int quantity);
 

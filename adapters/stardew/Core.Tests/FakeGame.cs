@@ -174,6 +174,21 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         return true;
     }
 
+    public SellCandidate? At(int slot) => slot >= 0 && slot < this.Inventory.Count ? this.Inventory[slot] : null;
+
+    public bool TryTake(int slot, SellCandidate expected)
+    {
+        if (this.RemovalFails || !expected.Equals(this.At(slot)))
+        {
+            return false;
+        }
+        if (!this.RemovalLies)
+        {
+            this.Inventory.RemoveAt(slot);
+        }
+        return true;
+    }
+
     public int Give(string nativeItemId, int quantity)
     {
         if (this.GiveLies)

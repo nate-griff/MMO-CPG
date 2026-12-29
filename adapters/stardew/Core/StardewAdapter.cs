@@ -208,7 +208,13 @@ public sealed partial class StardewAdapter
     }
 
     /// <summary>Moves the held stack into the sell box. It sells after the next sleep.</summary>
-    public void SellHeld()
+    public void SellHeld() => this.Box(this.game.Held, "Hold the stack you want to sell.", this.game.TryTakeHeld);
+
+    /// <summary>Moves the stack in one inventory slot into the sell box, as <see cref="SellHeld"/> does.</summary>
+    public void SellSlot(int slot) =>
+        this.Box(() => this.game.At(slot), "That slot is empty.", candidate => this.game.TryTake(slot, candidate));
+
+    private void Box(Func<SellCandidate?> find, string nothingThere, Func<SellCandidate, bool> take)
     {
         if (this.Unavailable is { } reason)
         {
@@ -216,9 +222,9 @@ public sealed partial class StardewAdapter
             return;
         }
         var current = this.farm!;
-        if (this.game.Held() is not { } candidate)
+        if (find() is not { } candidate)
         {
-            this.game.Tell("Hold the stack you want to sell.");
+            this.game.Tell(nothingThere);
             return;
         }
         if (this.shop.Count == 0)
@@ -231,7 +237,7 @@ public sealed partial class StardewAdapter
             this.game.Tell(refusal);
             return;
         }
-        if (!this.game.TryTakeHeld(candidate))
+        if (!take(candidate))
         {
             // The stack is still the player's. Drop the entry without giving anything.
             current.Box.Return(entry.Key, (_, quantity) => quantity);
@@ -319,6 +325,7 @@ public sealed partial class StardewAdapter
                     this.settings.Link(grant);
                     this.settingsChanged = true;
                     this.wallet = null;
+                    this.goods = null;
                     this.lastWarning = null;
                     this.lastSealedWarning = null;
                     this.messages.Enqueue("Linked to your vault.");

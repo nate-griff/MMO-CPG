@@ -10,9 +10,15 @@ The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) 
 
 ## Playing
 
-Press F8 to open the menu. Link to your vault once: the code has a copy button, and the menu shows it again until it is used or expires. Then hold a stack of normal quality crops and box it. It sells after you sleep; quit without sleeping and you keep it.
+The mod adds a Vault tab to the game menu, just before Options. F8 opens the menu on it. The tab has your vault balance in its corner, and a "?" that explains each page.
 
-The menu shows your vault balance. Buy from the menu or the vault's dashboard, then order the delivery from the menu. It arrives as a parcel after you sleep, and you open it from the same menu. A parcel opens only with the account that ordered it, on the computer that ordered it.
+- **Link:** link to your vault once. The code has a copy button, and the tab shows it again until it is used or expires.
+- **My items:** pick a stack of normal quality crops you carry and box it. It sells after you sleep; quit without sleeping and you keep it.
+- **Sell box:** what is waiting to sell. A stack can be taken back until the game saves.
+- **Shop:** pick an item and how many, and buy it into your vault.
+- **Delivery:** order what is in your vault. It arrives as a parcel after you sleep, and you open it here. A parcel opens only with the account that ordered it, on the computer that ordered it.
+
+The tab is built for the mouse. It has not been tried with a controller.
 
 `config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
 
