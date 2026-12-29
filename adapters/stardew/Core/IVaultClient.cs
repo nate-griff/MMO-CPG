@@ -15,6 +15,9 @@ public interface IVaultClient
     Task<VaultResult<LinkCode>> LinkStart(CancellationToken cancel = default);
     Task<VaultResult<LinkGrant>> LinkPoll(string code, CancellationToken cancel = default);
     Task<VaultResult<IReadOnlyList<ShopListing>>> GetShop(CancellationToken cancel = default);
+
+    /// <summary>Which listed mods the vault's administrator has unblocked. Needs no link.</summary>
+    Task<VaultResult<ModAnswer>> GetMods(CancellationToken cancel = default);
     Task<VaultResult<IReadOnlyList<VaultItem>>> GetItems(CancellationToken cancel = default);
     Task<VaultResult<Wallet>> GetWallet(CancellationToken cancel = default);
 

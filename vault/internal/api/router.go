@@ -160,6 +160,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	// specific player's wallet and so need the identity RequireAdapterTokenOrSession
 	// resolves.
 	r.Get("/api/shop/{gameId}", shopHandler.List)
+	// Public for the same reason: it is a setting of the vault, not of a player.
+	modsHandler := &ModsHandler{Queries: deps.Queries}
+	r.Get("/api/mods/{gameId}", modsHandler.List)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(auth.RequireAdapterTokenOrSession(deps.Sessions, deps.Queries))

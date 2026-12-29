@@ -11,6 +11,20 @@ import (
 	"time"
 )
 
+const blockMod = `-- name: BlockMod :exec
+DELETE FROM unblocked_mods WHERE game_id = ? AND mod_id = ?
+`
+
+type BlockModParams struct {
+	GameID string `json:"game_id"`
+	ModID  string `json:"mod_id"`
+}
+
+func (q *Queries) BlockMod(ctx context.Context, arg BlockModParams) error {
+	_, err := q.db.ExecContext(ctx, blockMod, arg.GameID, arg.ModID)
+	return err
+}
+
 const claimCheckoutSession = `-- name: ClaimCheckoutSession :one
 UPDATE checkout_sessions
 SET claim_id = ?1, last_heartbeat_at = CURRENT_TIMESTAMP
@@ -1827,6 +1841,33 @@ func (q *Queries) ListStoredItemsByOwnerAndSubcategory(ctx context.Context, arg 
 	return items, nil
 }
 
+const listUnblockedMods = `-- name: ListUnblockedMods :many
+SELECT mod_id FROM unblocked_mods WHERE game_id = ?
+`
+
+func (q *Queries) ListUnblockedMods(ctx context.Context, gameID string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listUnblockedMods, gameID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var mod_id string
+		if err := rows.Scan(&mod_id); err != nil {
+			return nil, err
+		}
+		items = append(items, mod_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markCanonicalItemLocked = `-- name: MarkCanonicalItemLocked :one
 UPDATE canonical_items SET vault_state = 'Locked'
 WHERE id = ?1 AND vault_state = 'CheckedOut'
@@ -2136,6 +2177,21 @@ type TouchServerGrantParams struct {
 
 func (q *Queries) TouchServerGrant(ctx context.Context, arg TouchServerGrantParams) error {
 	_, err := q.db.ExecContext(ctx, touchServerGrant, arg.ServerID, arg.PlayerID)
+	return err
+}
+
+const unblockMod = `-- name: UnblockMod :exec
+INSERT INTO unblocked_mods (game_id, mod_id) VALUES (?, ?)
+ON CONFLICT (game_id, mod_id) DO NOTHING
+`
+
+type UnblockModParams struct {
+	GameID string `json:"game_id"`
+	ModID  string `json:"mod_id"`
+}
+
+func (q *Queries) UnblockMod(ctx context.Context, arg UnblockModParams) error {
+	_, err := q.db.ExecContext(ctx, unblockMod, arg.GameID, arg.ModID)
 	return err
 }
 

@@ -244,3 +244,25 @@ export async function revokeGameServer(id: string): Promise<void> {
   );
   if (!res.ok) throw new Error(await errorMessage(res, `POST revoke server failed: ${res.status}`));
 }
+
+export interface RefusedMod {
+  id: string;
+  name: string;
+  reason: string;
+  blocked: boolean;
+}
+
+export async function getRefusedMods(gameId: string): Promise<RefusedMod[]> {
+  const res = checkAdminResponse(await adminFetch(`/admin/mods/${gameId}`));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET mods failed: ${res.status}`));
+  return res.json();
+}
+
+export async function setModBlocked(gameId: string, modId: string, blocked: boolean): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/mods/${gameId}/${encodeURIComponent(modId)}/${blocked ? "block" : "unblock"}`, {
+      method: "POST",
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST mod failed: ${res.status}`));
+}
