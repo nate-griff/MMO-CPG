@@ -1,7 +1,7 @@
 # Admin surface: separate subdomain, own login, own static bundle
 
 Date: 2026-08-18
-Status: approved, not yet implemented (see `sdd/issue-84-admin-subdomain-brief.md` for the ready-to-dispatch implementation brief)
+Status (2026-12-29): built, and released since `v0.1.2-rc.2`. The text below is the design as written before it was built.
 Supersedes: the admin-page architecture shipped in commit `bc5cb03` (issue #84) — CORS + cross-port fetch + shared SPA bundle. That code will be removed as part of this change, not extended.
 
 ## Why this changed
