@@ -1,0 +1,19 @@
+{
+  "name": "mmo-cpg-vault-do-trial",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "schema": "node scripts/gen-schema.mjs",
+    "typecheck": "tsc",
+    "build": "npm run schema && wrangler deploy --dry-run --outdir dist",
+    "selfhost": "mkdir -p data && workerd serve workerd.capnp",
+    "test": "node --test --test-concurrency=1 test/*.test.mjs",
+    "bench": "node bench/bench.mjs",
+    "deploy": "npm run schema && wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261225.1",
+    "typescript": "5.9.3",
+    "wrangler": "4.177.0"
+  }
+}

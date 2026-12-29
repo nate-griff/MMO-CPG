@@ -1,0 +1,13 @@
+// TRIAL ONLY: a throwaway worker with test data. See README.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mmo-cpg-vault-trial-do",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "VaultDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VaultDO"] }],
+  "vars": { "TEST_HOOKS": "1" },
+  "observability": { "enabled": true }
+}

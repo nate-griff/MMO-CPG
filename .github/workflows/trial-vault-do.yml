@@ -1,0 +1,70 @@
+# TRIAL ONLY, not for merging. Runs the same black-box tests and benchmark
+# against the Durable Object port on workerd and against the Go vault.
+name: Trial - vault on Durable Objects
+
+on:
+  push:
+    branches: [claude/trial-vault-durable-object]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TRIAL_KEY: k
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: vault/go.mod
+          cache-dependency-path: vault/go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: experiments/vault-do/package-lock.json
+      - run: npm ci
+        working-directory: experiments/vault-do
+      - run: npm run build && npm run typecheck
+        working-directory: experiments/vault-do
+
+      - name: Durable Object port on workerd
+        working-directory: experiments/vault-do
+        run: |
+          mkdir -p data
+          TEST_HOOKS=1 node_modules/.bin/workerd serve workerd.capnp > /tmp/workerd.log 2>&1 &
+          echo $! > /tmp/workerd.pid
+          sleep 3
+          npm test
+          npm run -s bench | tee /tmp/bench-worker.txt
+          kill "$(cat /tmp/workerd.pid)"
+          sleep 1
+          node test/selfhost-crash.mjs | tee /tmp/crash.txt
+
+      - name: Go vault, same tests
+        working-directory: experiments/vault-do
+        env:
+          TARGET: go
+          BASE_URL: http://127.0.0.1:8788
+          DB_PATH: /tmp/go-vault.db
+        run: |
+          (cd ../../vault && go build -o /tmp/vault ./cmd/vault)
+          PORT=8788 ADMIN_PORT=8789 DISCORD_CLIENT_ID=x DISCORD_CLIENT_SECRET=x \
+            BASE_URL=http://127.0.0.1:8788 ADMIN_BASE_URL=http://127.0.0.1:8789 \
+            /tmp/vault > /tmp/go-vault.log 2>&1 &
+          sleep 3
+          npm test
+          npm run -s bench | tee /tmp/bench-go.txt
+
+      - name: Publish the numbers
+        if: always()
+        run: |
+          for f in bench-worker bench-go crash; do
+            test -f "/tmp/$f.txt" || continue
+            cat "/tmp/$f.txt" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=$f::$(sed -z 's/%/%25/g;s/\n/%0A/g' "/tmp/$f.txt")"
+          done
