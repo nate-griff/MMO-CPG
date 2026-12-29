@@ -83,6 +83,46 @@ public sealed class HandRunCheckerTests : IDisposable
     }
 
     [Fact]
+    public async Task ARefusedSaleIsNotAFailure()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Adapter!.SellHeld();
+        this.vault.Shop.Clear(); // an admin stopped buying it
+
+        await this.game.Sleep();
+
+        Assert.Equal("NOT YET", this.Result("A boxed stack is paid for after sleep"));
+    }
+
+    [Fact]
+    public async Task AMidDaySaveDoesNotFailTheQuitCheck()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Add(Parsnip, 3); // harvested since the last sleep
+        this.game.SaveMidDay(); // another mod writes the save, raising no events
+        this.game.Adapter!.SellHeld();
+
+        await this.Reload();
+
+        Assert.Equal("NOT YET", this.Result("Quitting before sleep gives a boxed stack back"));
+    }
+
+    [Fact]
+    public async Task AStackThatCannotComeBackDoesNotRewriteTheReportEveryTick()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        this.game.Adapter!.SellHeld();
+        this.game.FillInventory();
+        this.vault.Shop.Clear();
+        await this.game.Sleep();
+        File.Delete(this.game.ReportPath);
+
+        this.game.Adapter!.Tick();
+
+        Assert.False(File.Exists(this.game.ReportPath));
+    }
+
+    [Fact]
     public async Task TheReportHoldsNoToken()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));

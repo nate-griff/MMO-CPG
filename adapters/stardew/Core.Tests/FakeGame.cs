@@ -48,7 +48,8 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     public bool Checked { get; set; }
 
     /// <summary>The checker's report, when one has been written.</summary>
-    public string Report => File.ReadAllText(Path.Combine(this.folder, "check-report.md"));
+    public string ReportPath => Path.Combine(this.folder, "check-report.md");
+    public string Report => File.ReadAllText(this.ReportPath);
 
     /// <summary>Makes the game say it removed or gave items when it did not.</summary>
     public bool RemovalLies { get; set; }
