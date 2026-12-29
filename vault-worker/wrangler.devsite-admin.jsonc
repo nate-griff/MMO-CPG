@@ -1,0 +1,12 @@
+// The dev site's admin address. A workers.dev Worker has one host name and the
+// vault needs two, so this one passes every request to the dev vault.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mmo-cpg-vault-dev-admin",
+  "main": "src/forward.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "services": [{ "binding": "VAULT_SITE", "service": "mmo-cpg-vault-dev" }],
+  "observability": { "enabled": true }
+}

@@ -31,7 +31,8 @@ docs/
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
   workflows/             per-area CI (ci-worker.yml, ci-dashboard.yml, ci-minecraft.yml,
                          ci-stardew.yml, each path-filtered to only run on changes to its own area),
-                         tagged-release (release.yml) and the vault's deploy (deploy-worker.yml)
+                         tagged-release (release.yml), the vault's deploy (deploy-worker.yml)
+                         and the dev site's deploy from main (deploy-dev.yml)
 ```
 
 The wiki (Vision, Architecture, Roadmap, Decisions, Games, Economy) is a **separate git repository** (`<repo>.wiki.git`), not part of this tree — it's the canonical design reference (what the product is), not mirrored into repo root.

@@ -7,6 +7,7 @@ items and coins, and serves the dashboard and the API that the mods use.
 
 - `src/worker.ts`: hosts, cross-site check, sign-in, static dashboard apps.
 - `src/vault.ts`: the Durable Object. It owns the database.
+- `src/forward.ts`: the dev site's admin address. Production does not use it.
 - `src/routes/`: one file per area, each exporting `routes`.
 - `src/router.ts`: the `Route` and `Ctx` types, and who each `access` lets in.
 - `src/sweep.ts`: the timed cleanup of abandoned checkouts.
@@ -72,3 +73,37 @@ Before the first deploy:
 - Put the access rule (Cloudflare Access) on the admin host name only, with no
   wildcard that covers the player host name.
 - Keep Bot Fight Mode off for the player host name, or the mods are blocked.
+
+## Dev site
+
+Every push to `main` deploys through `.github/workflows/deploy-dev.yml`, once
+the tests pass, to a second pair of Workers with their own data:
+
+| Address | Worker |
+|---------|--------|
+| `https://mmo-cpg-vault-dev.<subdomain>.workers.dev` | the vault (`wrangler.devsite.jsonc`) |
+| `https://mmo-cpg-vault-dev-admin.<subdomain>.workers.dev` | passes to it (`wrangler.devsite-admin.jsonc`) |
+
+`X-Vault-Version` on `/healthz` is `main-<commit>`. Its settings are in the
+GitHub environment `dev`, and nothing is deployed while `WORKERS_SUBDOMAIN` is
+empty.
+
+| Name | Kind | What it is |
+|------|------|------------|
+| `WORKERS_SUBDOMAIN` | variable | The account's workers.dev name, under Workers & Pages in Cloudflare |
+| `DISCORD_CLIENT_ID` | variable | A Discord application, best a separate one for dev |
+| `CLOUDFLARE_ACCOUNT_ID` | variable | The account to deploy to |
+| `DISCORD_CLIENT_SECRET` | secret | That application's client secret |
+| `ADMIN_DISCORD_IDS` | secret | Administrators' Discord user IDs, comma separated |
+| `CLOUDFLARE_API_TOKEN` | secret | Token from the "Edit Cloudflare Workers" template |
+
+Before the first deploy:
+
+- In the Discord application, add `<address>/auth/discord/callback` as a
+  redirect for both addresses.
+- Allow only `main` to use the `dev` environment.
+
+There is no Cloudflare Access rule in front of the admin address: only the
+Discord IDs in `ADMIN_DISCORD_IDS` get in. A token from the template can also
+change the production Worker. After the first deploy, it can be replaced by one
+scoped to the two dev Workers only.

@@ -45,6 +45,16 @@ jobs:
         working-directory: vault-worker
       - run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/bundle"
         working-directory: vault-worker
+      # The dev site's two configs still build.
+      - run: sh scripts/deploy-dev.sh
+        working-directory: vault-worker
+        env:
+          DRY_RUN: "1"
+          VERSION: ci
+          WORKERS_SUBDOMAIN: example
+          DISCORD_CLIENT_ID: ci
+          DISCORD_CLIENT_SECRET: ci
+          ADMIN_DISCORD_IDS: "1"
       # The test-only routes run arbitrary SQL, so they must never ship.
       - run: |
           test -f "$RUNNER_TEMP/bundle/index.js"

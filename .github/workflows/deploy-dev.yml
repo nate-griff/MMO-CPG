@@ -1,0 +1,68 @@
+name: Deploy dev site
+
+on:
+  # Every push, so that the dev site is always main as it is.
+  push:
+    branches: [main]
+  # To deploy main again. The dev environment should allow main only.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-vault-dev
+  cancel-in-progress: false
+
+jobs:
+  dashboard-tests:
+    name: Dashboard tests
+    uses: ./.github/workflows/ci-dashboard.yml
+
+  worker-tests:
+    name: Vault tests
+    uses: ./.github/workflows/ci-worker.yml
+
+  deploy:
+    needs: [dashboard-tests, worker-tests]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      # A fork, or a repository that has not set up a dev site, skips the rest.
+      - name: Check that a dev site is set up
+        id: setup
+        env:
+          WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
+        run: |
+          if [ -n "$WORKERS_SUBDOMAIN" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The dev environment has no WORKERS_SUBDOMAIN, so nothing is deployed."
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        if: steps.setup.outputs.ready
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        if: steps.setup.outputs.ready
+        with:
+          node-version: 22
+      - run: npm ci
+        if: steps.setup.outputs.ready
+        working-directory: vault-worker
+      - run: npm run assets
+        if: steps.setup.outputs.ready
+        working-directory: vault-worker
+      - name: Deploy
+        if: steps.setup.outputs.ready
+        working-directory: vault-worker
+        env:
+          WORKERS_SUBDOMAIN: ${{ vars.WORKERS_SUBDOMAIN }}
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
+          ADMIN_DISCORD_IDS: ${{ secrets.ADMIN_DISCORD_IDS }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        # X-Vault-Version says which commit is live.
+        run: VERSION="main-$(git rev-parse --short HEAD)" sh scripts/deploy-dev.sh
