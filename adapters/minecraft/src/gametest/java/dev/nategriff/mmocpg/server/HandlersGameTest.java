@@ -31,9 +31,10 @@ public class HandlersGameTest {
 
     private static ServerHandlers handlers(ServerPlayer player, TestVault vault, boolean allowOfflineMode) throws IOException {
         // The game test server runs in offline mode.
+        var dir = Files.createTempDirectory("mmocpg-server");
         return new ServerHandlers(player.level().getServer(),
             new ServerConfig(vault.url(), "ab".repeat(32), allowOfflineMode),
-            new ClaimFile(Files.createTempDirectory("mmocpg-claims").resolve("claims.json")));
+            new ClaimFile(dir.resolve("claims.json")), new TradeFile(dir.resolve("trades.json"), vault.url()));
     }
 
     private static void finish(ServerPlayer player, TestVault vault, ServerHandlers handlers) {

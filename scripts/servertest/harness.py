@@ -24,7 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VAULT, DB_PATH, SESSION_FILE, COMMAND_FILE, SERVER_DIR, SERVER_LOG = sys.argv[1:7]
 # What each fault holds back, and whether the vault still gets the first such request.
-FAULTS = {"claim": ("/claim", True), "import": ("/items/import", True), "reconcile": ("/reconcile", False)}
+FAULTS = {"claim": ("/claim", True), "import": ("/items/import", True), "reconcile": ("/reconcile", False),
+          "buy": ("/buy", True)}
 HOP_BY_HOP = {"connection", "host", "content-length", "upgrade", "http2-settings", "transfer-encoding", "keep-alive"}
 
 lock = threading.Lock()
