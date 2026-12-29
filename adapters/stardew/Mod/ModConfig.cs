@@ -12,8 +12,8 @@ public sealed class ModConfig
     public SButton MenuKey { get; set; } = SButton.F8;
 
     /// <summary>
-    /// Ids of mods that save during the day, beside which this mod turns itself
-    /// off (PLAT-1). Which mods belong here is not decided, so it starts empty.
+    /// Ids of more mods that save during the day, beside which this mod turns
+    /// itself off (PLAT-1). The known ones are built in, so it starts empty.
     /// </summary>
     public List<string> RefuseBesideMods { get; set; } = new();
 

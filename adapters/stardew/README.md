@@ -14,7 +14,9 @@ Press F8 to open the menu. Link to your vault once, then hold a stack of normal 
 
 Buy from the menu or the vault's dashboard, then order the delivery from the menu. It arrives as a parcel after you sleep, and you open it from the same menu. A parcel opens only with the account that ordered it, on the computer that ordered it.
 
-`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
+`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of extra mod ids beside which the mod turns itself off.
+
+The mod does not work beside mods that save during the day, because it relies on quitting to undo the day. It turns itself off beside Quick Save, QuickSave Automated, both editions of Multi Save Checkpoint, and Save Anywhere (including Redux). The ids are in [`Core/MidDaySaveMods.cs`](Core/MidDaySaveMods.cs). If you use another mod that saves during the day, add its id to `RefuseBesideMods`.
 
 ## Checking it in the game
 
