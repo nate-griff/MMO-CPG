@@ -17,6 +17,9 @@ internal sealed class VaultPage : IClickableMenu
     private const int Columns = 8;
     private const int Rows = 5;
     private const int Slot = 64;
+
+    /// <summary>The size the game's toolbar draws items at, so they sit in a slot the same way here.</summary>
+    private const float ItemScale = 0.8f;
     private const int ButtonHeight = 52;
 
     private enum View
@@ -444,7 +447,7 @@ internal sealed class VaultPage : IClickableMenu
                 continue;
             }
             item.drawInMenu(
-                b, new Vector2(at.X, at.Y), 1f, this.entries[index].Dimmed ? 0.4f : 1f, 0.88f,
+                b, new Vector2(at.X, at.Y), ItemScale, this.entries[index].Dimmed ? 0.4f : 1f, 0.88f,
                 StackDrawType.Draw, Color.White, drawShadow: true);
         }
 

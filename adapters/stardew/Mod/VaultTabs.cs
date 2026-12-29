@@ -21,6 +21,23 @@ internal sealed class VaultTabs
 {
     private const int TabWidth = 64;
 
+    /// <summary>The plain tab in the game's cursor sheet: the one its own menu draws the farmer's head on.</summary>
+    private static readonly Rectangle BlankTab = new(16, 368, 16, 16);
+
+    /// <summary>The mod's own chest, a letter to each of the game's art pixels so that it matches the other tabs.</summary>
+    private static readonly string[] Chest =
+    {
+        ".OOOOOOOO.",
+        "OLLMLLMLLO",
+        "OLWMWWMWDO",
+        "OWWMWWMWDO",
+        "OOOOYYOOOO",
+        "OLWMYYMWDO",
+        "OLWMWWMWDO",
+        "OWWMWWMWDO",
+        "OOOOOOOOOO",
+    };
+
     /// <summary>What was added to one game menu.</summary>
     private sealed class Added
     {
@@ -37,7 +54,6 @@ internal sealed class VaultTabs
     private readonly Action<Func<CancellationToken, Task>> run;
     private readonly ModConfig config;
     private readonly ConditionalWeakTable<GameMenu, Added> menus = new();
-    private Item? icon;
 
     public VaultTabs(IModHelper helper, StardewAdapter adapter, SmapiGame game, Action<Func<CancellationToken, Task>> run, ModConfig config)
     {
@@ -173,14 +189,37 @@ internal sealed class VaultTabs
         var bounds = added.Bounds;
         var current = menu.currentTab < menu.pages.Count && menu.pages[menu.currentTab] == added.Page;
         var y = bounds.Y + (current ? 8 : 0);
-        IClickableMenu.drawTextureBox(b, Game1.menuTexture, new Rectangle(0, 256, 60, 60), bounds.X, y, TabWidth, TabWidth, Color.White, drawShadow: false);
-        this.icon ??= ItemRegistry.Create("(BC)130");
-        this.icon.drawInMenu(b, new Vector2(bounds.X, y), 0.6f);
+        b.Draw(Game1.mouseCursors, new Vector2(bounds.X, y), BlankTab, Color.White, 0f, Vector2.Zero, 4f, SpriteEffects.None, 0.0001f);
+        DrawChest(b, bounds.X + 12, y + 20);
         if (bounds.Contains(Game1.getMouseX(), Game1.getMouseY()))
         {
             IClickableMenu.drawHoverText(b, "Vault", Game1.smallFont);
         }
         // The tab went over the pointer, which the menu had already drawn.
         menu.drawMouse(b);
+    }
+
+    private static void DrawChest(SpriteBatch b, int left, int top)
+    {
+        for (var row = 0; row < Chest.Length; row++)
+        {
+            for (var column = 0; column < Chest[row].Length; column++)
+            {
+                Color? color = Chest[row][column] switch
+                {
+                    'O' => new Color(91, 43, 42),
+                    'L' => new Color(220, 123, 5),
+                    'W' => new Color(177, 78, 5),
+                    'D' => new Color(133, 54, 5),
+                    'M' => new Color(150, 150, 160),
+                    'Y' => new Color(255, 210, 70),
+                    _ => null,
+                };
+                if (color is { } paint)
+                {
+                    b.Draw(Game1.staminaRect, new Rectangle(left + column * 4, top + row * 4, 4, 4), paint);
+                }
+            }
+        }
     }
 }
