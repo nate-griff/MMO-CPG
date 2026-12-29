@@ -2,7 +2,7 @@
 
 Phased, not dated — this is a solo/hobby project at MVP stage, so sequence matters more than deadlines. Each phase should produce something concretely demonstrable before moving on. Game sequencing is locked (see [Decisions](Decisions) #6 and [Games](Games)); everything not yet scheduled is a "when," not an "if." Half-numbered phases (0.5, 5.5) are later insertions between originally-planned phases — they don't renumber anything, so existing phase numbers stay stable references.
 
-**Where things stand (2026-12-29):** The newest release is [v0.2.1](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.1), which includes Phase 1, Phase 1.5 and new crop prices. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) is released. [Phase 2](#phase-2--stardew-valley-first-real-interop-demo), the Stardew Valley adapter, is being built.
+**Where things stand (2026-12-28):** The newest release is [v0.2.1](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.1), which includes Phase 1, Phase 1.5 and new crop prices. The [Phase 1.1](#phase-11--formalizing-adapter-technical-requirements) requirements document is written and merged. [Phase 1.5](#phase-15--minecraft-server-side-vault-deployment) is released. [Phase 2](#phase-2--stardew-valley-first-real-interop-demo), the Stardew Valley adapter, is being built.
 
 ## ✅ Phase 0 — Foundation
 
