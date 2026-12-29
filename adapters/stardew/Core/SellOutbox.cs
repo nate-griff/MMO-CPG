@@ -15,12 +15,11 @@ public record SellEntry(string Key, string NativeItemId, int Quantity, VaultIden
 
 /// <summary>What one attempt to send the sell box came to.</summary>
 /// <param name="Sold">How many stacks the vault paid for.</param>
-/// <param name="Balance">The balance after the last sale, when there was one.</param>
 /// <param name="Refused">How many stacks the vault turned down.</param>
 /// <param name="VaultTooOld">The vault answers but does not honour request keys, so nothing was sent (PLAT-5).</param>
 /// <param name="Unauthorized">The vault no longer accepts the link.</param>
 /// <param name="ForAnotherVault">How many saved stacks were boxed for a vault or account that is not linked now.</param>
-public record SellReport(int Sold, long? Balance, int Refused, bool VaultTooOld = false, bool Unauthorized = false, int ForAnotherVault = 0);
+public record SellReport(int Sold, int Refused, bool VaultTooOld = false, bool Unauthorized = false, int ForAnotherVault = 0);
 
 /// <summary>
 /// The stacks waiting to be sold on one farm.
@@ -159,7 +158,7 @@ public sealed class SellOutbox
         await this.flushing.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
-            var report = new SellReport(0, null, 0);
+            var report = new SellReport(0, 0);
             List<SellEntry> waiting;
             lock (this.gate)
             {
@@ -189,7 +188,7 @@ public sealed class SellOutbox
                 {
                     case VaultOutcome.Ok:
                         this.Replace(entry, null);
-                        report = report with { Sold = report.Sold + 1, Balance = result.Value!.Balance };
+                        report = report with { Sold = report.Sold + 1 };
                         break;
                     case VaultOutcome.Refused:
                         this.Replace(entry, entry with { Refused = true });
