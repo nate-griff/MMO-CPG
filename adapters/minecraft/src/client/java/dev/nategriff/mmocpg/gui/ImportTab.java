@@ -4,14 +4,15 @@ import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.MmoCpgMod;
 import dev.nategriff.mmocpg.PendingRequests;
 import dev.nategriff.mmocpg.ServerGateway;
+import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,7 +27,7 @@ import java.util.function.Consumer;
 
 /**
  * Pushes chosen stacks from the player's inventory into the vault: a scrollable
- * list of everything the scan found, one checkbox per stack, and one button
+ * grid of everything the scan found, one ticking slot per stack, and one button
  * that sends whatever is ticked.
  *
  * <h2>Why one HTTP call per stack instead of one batched call</h2>
@@ -69,19 +70,16 @@ import java.util.function.Consumer;
  * <h2>Where the selection lives</h2>
  *
  * <p>{@link #selectedSlots} — a set of raw inventory slot indices — is the
- * source of truth, not the {@link Checkbox} widgets. That is forced rather than
- * chosen: MC 26.2's {@code Checkbox} exposes {@code selected()} but no setter,
- * so "Select None" cannot flip the boxes that are on screen, it can only build
- * new ones; and a row scrolled out of view has its widget removed entirely, so
- * a tick stored in the widget would vanish with it and silently come back
- * ticked. Keeping the set on the tab makes both cases fall out for free — the
- * boxes are rebuilt from it, never read back into it except through
- * {@link #setSelected}, which is what a click on one calls.
+ * source of truth, not the {@link SlotButton} widgets. A slot scrolled out of
+ * view has its widget removed entirely, so a tick stored in the widget would
+ * vanish with it and silently come back ticked. The widgets are built from the
+ * set, and are never read back into it except through {@link #setSelected},
+ * which is what a click on one calls.
  *
  * <p>A slot index is the right key because {@code scanForImport} produces one
  * per occupied slot, so it is unique within a scan even when two slots hold
  * items that are identical on the wire — the same duplicate-{@code nativeItemId}
- * problem the batching section above is about, which is why the label a row
+ * problem the batching section above is about, which is why the name a slot
  * shows is emphatically not what the selection is keyed by.
  *
  * <p>Everything about the selection resets on {@link #build}: every scanned
@@ -93,14 +91,13 @@ import java.util.function.Consumer;
  *
  * <h2>Scrolling</h2>
  *
- * <p>Only {@link #rowCapacity} rows fit between the control line and the strip
- * reserved for "Back to Game", and an inventory is routinely longer than that.
- * {@link #scrollOffset} is the index of the stack drawn on the first row, so
- * the rows are a moving window ({@link #visibleStacks}) over the scan rather
+ * <p>The grid holds {@link Chest#cells} stacks, and an inventory is routinely longer than that.
+ * {@link #scrollOffset} is the index of the stack in the first slot, so
+ * the slots are a moving window ({@link #visibleStacks}) over the scan rather
  * than its head, and the wheel moves it via {@link #mouseScrolled}. The
  * geometry is {@link ScrollWindow}, shared with {@link ShopTab}.
  *
- * <p>A scroll rebuilds the row checkboxes through
+ * <p>A scroll rebuilds the slots through
  * {@code VaultScreen.removeWidget}/{@code addRenderableWidget} rather than
  * {@code Screen.rebuildWidgets()}. Not because rebuilding is expensive here —
  * unlike {@link ShopTab} and {@link MyVaultTab}, this tab's {@code build()}
@@ -110,50 +107,14 @@ import java.util.function.Consumer;
  * the player's deselections. It is also not reachable from here, since
  * {@code Screen.rebuildWidgets} is protected and {@code VaultScreen} widens
  * {@code removeWidget}/{@code addRenderableWidget} instead precisely so a tab
- * can move its own rows without going through it.
+ * can move its own slots without going through it.
  */
 public class ImportTab implements VaultTab {
-    /** Rows start below the control line — see {@link #CONTROL_Y}. */
-    private static final int ROW_START_Y = 64;
-    /**
-     * A checkbox is {@code Checkbox.getBoxSize(font)} = 17px tall for a
-     * single-line label on the standard 9px font, so this leaves 3px between
-     * rows.
-     */
-    private static final int ROW_HEIGHT = 20;
-    private static final int ROW_X = 20;
-
-    /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
-    private static final int CONTROL_Y = 42;
-    private static final int CONTROL_HEIGHT = 16;
     private static final int CONTROL_GAP = 4;
     private static final int SELECT_ALL_WIDTH = 60;
     private static final int SELECT_NONE_WIDTH = 66;
-    /** Gap between the two select-everything toggles and the send button. */
     private static final int SEND_BUTTON_GAP = 8;
     private static final int SEND_BUTTON_WIDTH = 140;
-
-    /**
-     * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
-     * Game" button, whose top edge sits at {@code height - 26}. Same budget
-     * {@link ShopTab} and {@link MyVaultTab} use, and it matters here for the
-     * same reason it does in {@code ShopTab}: these rows are clickable widgets,
-     * so a row drawn past the bottom would sit on top of the close button and
-     * steal its clicks.
-     */
-    private static final int BOTTOM_RESERVED = 34;
-    /**
-     * Rows held back from {@link #rowCapacity} for the status line. Two, not
-     * {@code ShopTab}'s one, because this tab's status routinely wraps: it names
-     * every distinct rejection reason a run collected.
-     */
-    private static final int STATUS_RESERVED_ROWS = 2;
-    private static final int STATUS_MAX_WIDTH = 280;
-    private static final int STATUS_SIDE_MARGIN = 20;
-    private static final int STATUS_TOP_GAP = 4;
-    private static final int OPAQUE_WHITE = 0xFFFFFFFF;
-    private static final int COLOR_MUTED = 0xFFAAAAAA;
-
     /** Label the send button wears once a run has removed something — see {@link #importSelected}. */
     private static final String LOCKED_LABEL = "Imported — reopen tab";
 
@@ -188,7 +149,9 @@ public class ImportTab implements VaultTab {
     private int scrollOffset;
 
     /** How many rows the window is wide; {@code min(scan size, row capacity)}. */
-    private int visibleCount;
+    private int capacity;
+    /** Slots in a row: 1 until {@link #build}, so that the window moves one stack at a time. */
+    private int columns = 1;
 
     /**
      * Set by a run that removed at least one stack, cleared only by
@@ -358,7 +321,9 @@ public class ImportTab implements VaultTab {
     private int buildGeneration;
 
     /** The row checkboxes currently on screen, so a scroll can take them off it again. */
-    private final List<Checkbox> rowCheckboxes = new ArrayList<>();
+    private final List<SlotButton> rowSlots = new ArrayList<>();
+    /** The stack whose details are shown: the last one hovered or clicked. */
+    private int focusSlot = -1;
 
     /**
      * The current send button. Held rather than passed through
@@ -457,7 +422,9 @@ public class ImportTab implements VaultTab {
         // buildRows' removal loop only ever has real work to do on the scroll
         // path, and that a build which bails out below cannot leave
         // refreshSendButton writing to a button nothing renders.
-        rowCheckboxes.clear();
+        rowSlots.clear();
+        focusSlot = -1;
+        columns = Chest.COLUMNS;
         sendButton = null;
 
         LocalPlayer player = Minecraft.getInstance().player;
@@ -470,7 +437,7 @@ public class ImportTab implements VaultTab {
             return;
         }
 
-        layout(InventoryScanner.scanForImport(player), rowCapacity(screen.height));
+        layout(InventoryScanner.scanForImport(player), screen.chest().cells());
         buildControls(screen);
         buildRows(screen);
         String missed = HeldRemovals.takeUnseen();
@@ -499,7 +466,7 @@ public class ImportTab implements VaultTab {
                 this.selectedSlots.add(stack.slotIndex());
             }
         }
-        this.visibleCount = Math.min(this.scanned.size(), Math.max(0, rowCapacity));
+        this.capacity = Math.max(0, rowCapacity);
         this.scrollOffset = 0;
         this.sendLocked = false;
         int unsent = PendingRequests.INSTANCE.waitingCount();
@@ -524,65 +491,61 @@ public class ImportTab implements VaultTab {
         // finishImportRun's unconditional clear.
     }
 
-    /**
-     * The control line: two select-everything toggles and the send button.
-     * Added straight from {@link #build} and never rebuilt — unlike the rows,
-     * nothing about their bounds depends on state a scroll can move, and the
-     * send button is mutated in place by {@link #refreshSendButton} rather than
-     * replaced, so that {@link #sendLocked} has something stable to hold onto.
-     */
     private void buildControls(VaultScreen screen) {
+        Chest chest = screen.chest();
         screen.addRenderableWidget(Button.builder(Component.literal("Select All"), b -> setAllSelected(true))
-            .bounds(ROW_X, CONTROL_Y, SELECT_ALL_WIDTH, CONTROL_HEIGHT)
+            .bounds(chest.innerLeft(), chest.controlsY(), SELECT_ALL_WIDTH, Chest.BUTTON_HEIGHT)
             .build());
         screen.addRenderableWidget(Button.builder(Component.literal("Select None"), b -> setAllSelected(false))
-            .bounds(selectNoneLeft(), CONTROL_Y, SELECT_NONE_WIDTH, CONTROL_HEIGHT)
+            .bounds(chest.innerLeft() + SELECT_ALL_WIDTH + CONTROL_GAP, chest.controlsY(),
+                SELECT_NONE_WIDTH, Chest.BUTTON_HEIGHT)
             .build());
 
         sendButton = Button.builder(Component.literal(""), b -> runImport())
-            .bounds(sendButtonLeft(), CONTROL_Y, SEND_BUTTON_WIDTH, CONTROL_HEIGHT)
+            .bounds(chest.innerLeft() + SELECT_ALL_WIDTH + CONTROL_GAP + SELECT_NONE_WIDTH + SEND_BUTTON_GAP,
+                chest.controlsY(), SEND_BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build();
-        // B3: this instance's button is now the live one -- see
-        // currentSendButton's own javadoc.
         currentSendButton = sendButton;
         screen.addRenderableWidget(sendButton);
         refreshSendButton();
     }
 
-    /**
-     * Replaces the row checkboxes with the ones the current
-     * {@link #scrollOffset} calls for. Called from {@link #build} — where the
-     * removals are no-ops, since the screen cleared its widget set before
-     * calling it — and from every scroll or select-all that changes what a row
-     * should show, where they are not.
-     *
-     * <p>Rebuilt rather than relabelled or re-ticked for two independent
-     * reasons: a checkbox <em>is</em> its slot, since the slot index is baked
-     * into its {@code onValueChange} handler and reusing the widget for another
-     * row would re-point that; and {@code Checkbox} has no setter for its own
-     * tick, so there is no way to move an existing one anyway.
-     */
+    /** Takes the window's slots off the screen and puts the current ones on. */
     private void buildRows(VaultScreen screen) {
-        for (Checkbox stale : rowCheckboxes) {
+        for (SlotButton stale : rowSlots) {
             screen.removeWidget(stale);
         }
-        rowCheckboxes.clear();
+        rowSlots.clear();
 
-        int y = ROW_START_Y;
+        Chest chest = screen.chest();
+        int cell = 0;
         for (InventoryScanner.ScannedStack stack : visibleStacks()) {
             int slotIndex = stack.slotIndex();
-            Checkbox box = Checkbox.builder(Component.literal(rowLabel(stack)), screen.font())
-                .pos(ROW_X, y)
-                .selected(selectedSlots.contains(slotIndex))
-                // Checkbox.onPress flips its own state first and hands the new
-                // value here, so this only has to record it.
-                .onValueChange((checkbox, selected) -> setSelected(slotIndex, selected))
-                .build();
-            box.active = stack.dataNotKept() == null;
-            rowCheckboxes.add(box);
-            screen.addRenderableWidget(box);
-            y += ROW_HEIGHT;
+            ItemStack icon = ItemIcons.carried(slotIndex, stack.item().nativeItemId());
+            SlotButton slot = new SlotButton(chest.cellX(cell), chest.cellY(cell), icon.getHoverName().getString(),
+                icon, stack.item().quantity(), true, selectedSlots.contains(slotIndex), details(stack),
+                pressed -> {
+                    focusSlot = slotIndex;
+                    setSelected(slotIndex, pressed.selected());
+                });
+            slot.active = stack.dataNotKept() == null;
+            rowSlots.add(slot);
+            screen.addRenderableWidget(slot);
+            cell++;
         }
+    }
+
+    /** What a slot's tooltip and the details box say about a stack. */
+    static List<String> details(InventoryScanner.ScannedStack stack) {
+        List<String> details = new ArrayList<>();
+        details.add(rowLabel(stack.item()));
+        if (stack.dataNotKept() != null) {
+            details.add("Kept: " + stack.dataNotKept() + " would be lost");
+        }
+        if (StackRules.isWornSlot(stack.slotIndex())) {
+            details.add("Worn");
+        }
+        return details;
     }
 
     /**
@@ -616,8 +579,7 @@ public class ImportTab implements VaultTab {
 
     /**
      * Ticks or unticks every scanned stack, including the ones scrolled out of
-     * view. The visible rows have to be rebuilt rather than updated because
-     * {@code Checkbox} has no setter — see the class javadoc.
+     * view. The visible slots are rebuilt from the selection.
      */
     void setAllSelected(boolean selected) {
         selectedSlots.clear();
@@ -673,7 +635,7 @@ public class ImportTab implements VaultTab {
 
     /** The stacks the window currently puts on screen. */
     List<InventoryScanner.ScannedStack> visibleStacks() {
-        return scanned.subList(scrollOffset, scrollOffset + visibleCount);
+        return scanned.subList(scrollOffset, scrollOffset + Chest.shown(scrollOffset, scanned.size(), capacity));
     }
 
     /**
@@ -691,18 +653,6 @@ public class ImportTab implements VaultTab {
     }
 
     /**
-     * Rows that fit between the first row and the strip reserved for "Back to
-     * Game", less the ones held back for the status line.
-     *
-     * <p>Takes the height rather than the screen so {@code ImportTabTest} can
-     * check the budget without a live game.
-     */
-    static int rowCapacity(int screenHeight) {
-        int fits = (screenHeight - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
-        return Math.max(0, fits - STATUS_RESERVED_ROWS);
-    }
-
-    /**
      * Moves the window by whole rows on a wheel turn. Returns whether the event
      * was consumed, so an inventory that fits on screen leaves the wheel to
      * whatever else might want it.
@@ -716,8 +666,8 @@ public class ImportTab implements VaultTab {
         if (scrollY == 0) {
             return false;
         }
-        int rows = scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH;
-        int target = ScrollWindow.clamp(scrollOffset + rows, scanned.size(), visibleCount);
+        int rows = (scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH) * columns;
+        int target = Chest.clampOffset(scrollOffset + rows, scanned.size(), capacity, columns);
         if (target == scrollOffset) {
             return false;
         }
@@ -1350,30 +1300,6 @@ public class ImportTab implements VaultTab {
     // narrowest window) are only visible while playing.
     // ------------------------------------------------------------------
 
-    static int controlLineTop() {
-        return CONTROL_Y;
-    }
-
-    static int controlLineBottom() {
-        return CONTROL_Y + CONTROL_HEIGHT;
-    }
-
-    static int rowStartY() {
-        return ROW_START_Y;
-    }
-
-    static int selectNoneLeft() {
-        return ROW_X + SELECT_ALL_WIDTH + CONTROL_GAP;
-    }
-
-    static int sendButtonLeft() {
-        return selectNoneLeft() + SELECT_NONE_WIDTH + SEND_BUTTON_GAP;
-    }
-
-    static int sendButtonRight() {
-        return sendButtonLeft() + SEND_BUTTON_WIDTH;
-    }
-
     // ------------------------------------------------------------------
     // Package-private accessors for ImportTabTest. renderExtra and the button
     // handlers are the only production readers.
@@ -1444,33 +1370,39 @@ public class ImportTab implements VaultTab {
             return;
         }
 
-        // The rows themselves are Checkbox widgets and draw themselves; only the
-        // scroll indicator and the status line are drawn by hand.
-        ScrollWindow.draw(graphics, currentScreen.width, ROW_START_Y,
-            visibleCount * ROW_HEIGHT, scrollOffset, visibleCount, scanned.size());
+        Chest chest = currentScreen.chest();
+        chest.drawEmptySlots(graphics, rowSlots.size());
+        chest.drawScrollbar(graphics, scrollOffset, capacity, scanned.size(), columns);
+        drawFocus(graphics, currentScreen, chest);
 
-        int y = ROW_START_Y + visibleCount * ROW_HEIGHT + STATUS_TOP_GAP;
         if (scanned.isEmpty() && statusMessage.isEmpty()) {
-            // An empty tab is indistinguishable from a broken one during the
-            // manual checkpoint, so say which this is.
-            graphics.text(currentScreen.font(),
-                Component.literal("Nothing in your inventory to import."), ROW_X, y, COLOR_MUTED);
+            chest.drawStatus(graphics, currentScreen.font(),
+                List.of(new Chest.Status("Nothing in your inventory to import.", Chest.MUTED)));
             return;
         }
-        if (statusMessage.isEmpty()) {
+        chest.drawStatus(graphics, currentScreen.font(), List.of(new Chest.Status(statusMessage, Chest.TEXT)));
+    }
+
+    private void drawFocus(GuiGraphicsExtractor graphics, VaultScreen currentScreen, Chest chest) {
+        List<InventoryScanner.ScannedStack> visible = visibleStacks();
+        for (int i = 0; i < rowSlots.size() && i < visible.size(); i++) {
+            if (rowSlots.get(i).isHovered()) {
+                focusSlot = visible.get(i).slotIndex();
+            }
+        }
+        for (InventoryScanner.ScannedStack stack : scanned) {
+            if (focusSlot >= 0 && stack.slotIndex() != focusSlot) {
+                continue;
+            }
+            ItemStack icon = ItemIcons.carried(stack.slotIndex(), stack.item().nativeItemId());
+            int y = chest.drawDetail(graphics, currentScreen.font(), icon, icon.getHoverName().getString());
+            for (String line : details(stack)) {
+                int lines = Chest.drawWrapped(graphics, currentScreen.font(), line, chest.detailX() + 4, y,
+                    chest.detailWidth() - 8, (chest.gridBottom() - y) / Chest.LINE, Chest.TEXT);
+                y += lines * Chest.LINE;
+            }
             return;
         }
-        // Word-wrapped for the same reason LinkTab's status is: a rejection
-        // reason list or a whole VaultApiException message ("vault API error
-        // 500: <body>") would otherwise run off both edges.
-        int wrapWidth = Math.min(STATUS_MAX_WIDTH, Math.max(80, currentScreen.width - 2 * STATUS_SIDE_MARGIN));
-        graphics.textWithWordWrap(
-            currentScreen.font(),
-            Component.literal(statusMessage),
-            ROW_X,
-            y,
-            wrapWidth,
-            OPAQUE_WHITE
-        );
+        chest.drawDetail(graphics, currentScreen.font(), null, "");
     }
 }

@@ -8,10 +8,13 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 import java.util.List;
 
@@ -37,28 +40,20 @@ import java.util.List;
  */
 public class VaultScreen extends Screen {
     private static final int TAB_BUTTON_WIDTH = 56;
-    private static final int TAB_BUTTON_SPACING = 60;
-    private static final int TAB_BUTTON_HEIGHT = 20;
-    private static final int TAB_BUTTON_Y = 20;
-    private static final int TITLE_Y = 8;
-    private static final int OPAQUE_WHITE = 0xFFFFFFFF;
-    private static final int CLOSE_BUTTON_WIDTH = 120;
-    private static final int CLOSE_BUTTON_HEIGHT = 20;
-    private static final int CLOSE_BUTTON_BOTTOM_MARGIN = 26;
-    /**
-     * Same gold {@code WalletHud} uses for the corner balance, duplicated as a
-     * plain value rather than by widening {@code WalletHud.COLOR_COINS}: unlike
-     * {@link WalletHud#label}, {@link WalletHud#lastKnownBalance()} and the two
-     * layout helpers below, this is a rendering constant with nothing to drift
-     * out of sync — the two readouts only need to agree on the number, not
-     * share a field for its color. ARGB.
-     */
-    private static final int COLOR_COINS = 0xFFFFD700;
+    private static final int TAB_BUTTON_SPACING = 58;
+    private static final int TAB_BUTTON_HEIGHT = 17;
+    private static final int CLOSE_BUTTON_WIDTH = 90;
+    private static final int HELP_BUTTON_WIDTH = 16;
+
+    private static final ItemStack COIN = new ItemStack(Items.GOLD_NUGGET);
 
     private final LinkManager linkManager;
     private final WalletHud walletHud;
     private final List<VaultTab> tabs;
     private VaultTab activeTab;
+    private final VaultTab info = new InfoTab();
+    /** The tab the player left to read the help, to go back to. */
+    private VaultTab beforeInfo;
     /** The server that does the vault work, or null on one that does not and in singleplayer. */
     private final ServerGateway server;
     private int seenVersion;
@@ -182,12 +177,18 @@ public class VaultScreen extends Screen {
         super.removeWidget(widget);
     }
 
+    /** Where everything goes at this screen's size. */
+    Chest chest() {
+        return Chest.of(this.width, this.height);
+    }
+
     @Override
     protected void init() {
-        int tabX = this.width / 2 - (tabs.size() * TAB_BUTTON_SPACING) / 2;
+        Chest chest = chest();
+        int tabX = chest.innerLeft();
         for (VaultTab tab : tabs) {
             Button tabButton = Button.builder(Component.literal(tab.label()), b -> switchTo(tab))
-                .bounds(tabX, TAB_BUTTON_Y, TAB_BUTTON_WIDTH, TAB_BUTTON_HEIGHT)
+                .bounds(tabX, chest.tabsY(), TAB_BUTTON_WIDTH, TAB_BUTTON_HEIGHT)
                 .build();
             this.addRenderableWidget(tabButton);
             tabX += TAB_BUTTON_SPACING;
@@ -198,9 +199,21 @@ public class VaultScreen extends Screen {
         // shouldCloseOnEsc() (true by default) -> minecraft.gui.setScreen(null).
         // This button is the same call, just discoverable without knowing that.
         this.addRenderableWidget(Button.builder(Component.literal("Back to Game"), b -> this.onClose())
-            .bounds(this.width / 2 - CLOSE_BUTTON_WIDTH / 2, this.height - CLOSE_BUTTON_BOTTOM_MARGIN,
-                CLOSE_BUTTON_WIDTH, CLOSE_BUTTON_HEIGHT)
+            .bounds(chest.right() - 8 - HELP_BUTTON_WIDTH - 4 - CLOSE_BUTTON_WIDTH, chest.bottomRowY(),
+                CLOSE_BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build());
+        this.addRenderableWidget(Button.builder(Component.literal("?"),
+                b -> switchTo(activeTab == info ? beforeInfo : info))
+            .bounds(chest.right() - 8 - HELP_BUTTON_WIDTH, chest.bottomRowY(), HELP_BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
+            .tooltip(Tooltip.create(Component.literal("Help")))
+            .build());
+    }
+
+    /** The panel goes over the game and under the widgets. */
+    @Override
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractBackground(graphics, mouseX, mouseY, delta);
+        chest().drawPanel(graphics);
     }
 
     private void switchTo(VaultTab tab) {
@@ -211,6 +224,9 @@ public class VaultScreen extends Screen {
         // reassigned, since discard() has no other way to know which tab it
         // is being called on is the one being left.
         this.activeTab.discard();
+        if (tab == info && activeTab != info) {
+            beforeInfo = activeTab;
+        }
         this.activeTab = tab;
         // rebuildWidgets() is the framework's own re-layout entry point:
         // clearWidgets() + clearFocus() + init() + setInitialFocus(). The
@@ -253,9 +269,15 @@ public class VaultScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         super.extractRenderState(graphics, mouseX, mouseY, delta);
-        graphics.centeredText(this.font, this.getTitle(), this.width / 2, TITLE_Y, OPAQUE_WHITE);
+        Chest chest = chest();
+        Chest.drawText(graphics, this.font, this.getTitle().getString(), chest.innerLeft(), chest.titleY(), Chest.TEXT);
+        if (tabs.contains(activeTab)) {
+            int activeX = chest.innerLeft() + tabs.indexOf(activeTab) * TAB_BUTTON_SPACING;
+            int underline = chest.tabsY() + TAB_BUTTON_HEIGHT;
+            graphics.fill(activeX + 2, underline, activeX + TAB_BUTTON_WIDTH - 2, underline + 2, Chest.SELECTED);
+        }
+        renderCoinBalance(graphics, chest);
         activeTab.renderExtra(graphics, mouseX, mouseY, delta);
-        renderCoinBalance(graphics);
     }
 
     /**
@@ -263,24 +285,9 @@ public class VaultScreen extends Screen {
      * HUD the instant this screen opens (see {@code WalletHud}'s class javadoc —
      * that is deliberate for the HUD layer), so this draws {@code WalletHud}'s
      * own already-polled number a second time, here, instead of building a
-     * second poller. Drawn once per frame regardless of {@link #activeTab} —
-     * not from inside any tab's {@code renderExtra} — so it stays visible across
-     * every tab rather than only the one that happened to add it.
-     *
-     * <p>Reuses {@code WalletHud}'s exact bottom-right corner spot (same
-     * {@code label}/{@code labelLeft}/{@code labelTop} helpers it uses for the
-     * HUD layer) rather than inventing a new position: every tab that draws rows
-     * ({@code MyVaultTab}, {@code ImportTab}, {@code CheckoutTab}, {@code
-     * ShopTab}) keeps its own content out of the bottom {@code BOTTOM_RESERVED}
-     * (34px) band for the "Back to Game" button, and each tab's right-edge
-     * scrollbar ({@code ScrollWindow}) stops at the bottom of its row list —
-     * above that band, not inside it. The only thing occupying that band is this
-     * screen's own {@code CLOSE_BUTTON_WIDTH}-wide "Back to Game" button, which
-     * is horizontally centered ({@code width/2 &plusmn; CLOSE_BUTTON_WIDTH/2}),
-     * so the bottom-right corner stays clear on every tab for any screen wide
-     * enough for the close button itself to render sensibly.
+     * second poller. It is in the panel's top right corner on every tab.
      */
-    private void renderCoinBalance(GuiGraphicsExtractor graphics) {
+    private void renderCoinBalance(GuiGraphicsExtractor graphics, Chest chest) {
         Long balance = walletHud.lastKnownBalance();
         if (balance == null) {
             // Same "draw nothing until the first successful poll" rule
@@ -288,13 +295,10 @@ public class VaultScreen extends Screen {
             // for why a placeholder or a zero would both be lying.
             return;
         }
-        Component text = Component.literal(WalletHud.label(balance));
-        graphics.text(
-            this.font,
-            text,
-            WalletHud.labelLeft(graphics.guiWidth(), this.font.width(text)),
-            WalletHud.labelTop(graphics.guiHeight()),
-            COLOR_COINS);
+        String text = WalletHud.label(balance);
+        int x = chest.right() - 8 - this.font.width(text);
+        graphics.item(COIN, x - 12, chest.titleY() - 4);
+        Chest.drawText(graphics, this.font, text, x + 6, chest.titleY(), Chest.COINS);
     }
 
     @Override

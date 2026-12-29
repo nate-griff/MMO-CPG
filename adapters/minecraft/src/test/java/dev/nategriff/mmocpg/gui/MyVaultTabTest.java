@@ -289,28 +289,6 @@ class MyVaultTabTest {
             "item-1", "Weapon", subcategory, 10, material, tags, quantity, vaultState);
     }
 
-    /**
-     * The row still carries everything it did before — tier, count, vault state
-     * — and now says which sword it is. Dropping any of the three would make
-     * this a redesign rather than the display fix issue #24 asked for: the state
-     * is the only place a {@code Locked} item announces itself, and this is the
-     * one tab that shows non-{@code Stored} rows at all.
-     */
-    @Test
-    void aRowNamesTheItemAndKeepsItsTierCountAndVaultState() {
-        assertEquals("Enchanted Netherite Sword (Sharpness V) (T10) x2 [Stored]",
-            MyVaultTab.rowLabel(item("Sword", "Netherite", List.of("enchant:sharpness:5"), 2, "Stored")));
-        assertEquals("Coal (T10) x64 [Locked]",
-            MyVaultTab.rowLabel(item("Coal", null, List.of(), 64, "Locked")));
-    }
-
-    /** Gson leaves an omitted field null, and a render pass is the worst place to find that out. */
-    @Test
-    void aRowWithNoMaterialOrTagsStillRenders() {
-        assertEquals("Sword (T10) x1 [Stored]",
-            MyVaultTab.rowLabel(item("Sword", null, null, 1, "Stored")));
-    }
-
     // ------------------------------------------------------------------
     // Width-bounded rows: a long ItemDisplay name must not push the tier,
     // quantity or vault state off the row. See RowTextTest for the truncation
@@ -330,67 +308,6 @@ class MyVaultTabTest {
     private static final int CHAR_WIDTH = 6;
     private static final StringSplitter FIXED_WIDTH_SPLITTER =
         new StringSplitter((codePoint, style) -> CHAR_WIDTH);
-
-    /**
-     * The finding this fix answers: a fully-enchanted item's {@link
-     * dev.nategriff.mmocpg.ItemDisplay#name} is long enough to overflow a row
-     * even at the narrowest GUI-scaled width ({@code ScrollWindow.left(320)}),
-     * and the tier/quantity/vault-state suffix — the one thing a name alone
-     * cannot say — sits after the name and so is exactly what gets clipped
-     * first with no bound in place. Pins that the suffix survives whole and
-     * the whole row actually fits in the budget it was truncated against.
-     */
-    @Test
-    void aLongNameIsTruncatedButTierCountAndVaultStateSurviveAtTheNarrowestGuiScaledWidth() {
-        VaultApiClient.CanonicalItem fullyEnchanted = item("Sword", "Netherite",
-            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
-        int maxWidth = MyVaultTab.rowMaxWidth(320);
-
-        String label = MyVaultTab.rowLabel(fullyEnchanted, FIXED_WIDTH_SPLITTER, maxWidth);
-
-        assertTrue(label.endsWith(" (T10) x1 [Stored]"), "the suffix must survive whole: " + label);
-        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
-        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
-            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
-    }
-
-    /** A name short enough to already fit must render exactly as it always has — truncation is a fallback, not a rewrite. */
-    @Test
-    void aShortNameIsUntouchedEvenAtTheNarrowestGuiScaledWidth() {
-        VaultApiClient.CanonicalItem plain = item("Coal", null, List.of(), 64, "Locked");
-        int maxWidth = MyVaultTab.rowMaxWidth(320);
-
-        assertEquals(MyVaultTab.rowLabel(plain), MyVaultTab.rowLabel(plain, FIXED_WIDTH_SPLITTER, maxWidth));
-    }
-
-    /**
-     * Rows have to fit between the first row and the strip reserved for "Back to
-     * Game" — a fixed count runs straight through that button at the default GUI
-     * scale, where the scaled screen is only ~240px tall.
-     */
-    @Test
-    void rowCapacityLeavesTheCloseButtonsStripClear() {
-        // 64 (first row) + 11*12 (rows) + 34 (reserved) = 230 <= 240, and a
-        // twelfth row would reach 242.
-        assertEquals(11, MyVaultTab.rowCapacity(240));
-        assertEquals(1, MyVaultTab.rowCapacity(0),
-            "a degenerate height still draws one row rather than an empty tab that looks broken");
-    }
-
-    /**
-     * The control line the tier explanation sits on has to clear the tab bar
-     * above it (bottom edge y=40), sit entirely above the first row, and stay
-     * out of the scrollbar gutter on the narrowest window Minecraft's GUI
-     * scaling produces — collisions that are only visible while playing.
-     */
-    @Test
-    void theTierExplanationFitsBetweenTheTabBarAndTheRows() {
-        assertTrue(MyVaultTab.controlLineTop() >= 40, "the control line must clear the tab bar");
-        assertTrue(MyVaultTab.controlLineBottom() <= MyVaultTab.rowStartY(),
-            "and must sit entirely above the first row");
-        assertTrue(MyVaultTab.tierHelpRight() <= ScrollWindow.left(320),
-            "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-    }
 
     /**
      * The tooltip itself is unreadable from here — {@code AbstractWidget} keeps

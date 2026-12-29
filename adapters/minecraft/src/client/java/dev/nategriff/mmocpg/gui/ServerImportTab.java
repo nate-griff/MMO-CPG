@@ -7,9 +7,10 @@ import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.net.Protocol.Op;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -19,7 +20,7 @@ import java.util.Set;
 
 /** Names the stacks to import. The server looks at its own inventory, takes them and sends them. */
 final class ServerImportTab extends ServerTab {
-    private static final int SEND_X = ROW_X + 60 + 4 + 66 + 8;
+    private static final int SEND_X = 60 + 4 + 66 + 8;
 
     /** What the player decided about the item in one slot. */
     record Choice(String nativeItemId, boolean ticked) {}
@@ -48,11 +49,11 @@ final class ServerImportTab extends ServerTab {
             return;
         }
         applyChoices();
-        screen.addRenderableWidget(control("Select All", ROW_X, 60, b -> {
+        screen.addRenderableWidget(control("Select All", 0, 60, b -> {
             choose(true);
             rebuildRows();
         }));
-        screen.addRenderableWidget(control("Select None", ROW_X + 64, 66, b -> {
+        screen.addRenderableWidget(control("Select None", 64, 66, b -> {
             choose(false);
             rebuildRows();
         }));
@@ -134,24 +135,29 @@ final class ServerImportTab extends ServerTab {
     }
 
     @Override
-    void buildRow(int index, int y) {
+    SlotButton slot(int index, int x, int y) {
         ScannedStack stack = scanned.get(index);
         int slot = stack.slotIndex();
-        String label = ImportTab.rowLabel(stack) + (StackRules.isWornSlot(slot) ? " (worn)" : "");
-        Checkbox box = Checkbox.builder(Component.literal(label), screen.font())
-            .pos(ROW_X, y)
-            .selected(chosen.contains(slot))
-            .onValueChange((checkbox, selected) -> {
-                choices.put(slot, new Choice(stack.item().nativeItemId(), selected));
-                if (selected) {
+        ItemStack icon = ItemIcons.carried(slot, stack.item().nativeItemId());
+        SlotButton button = new SlotButton(x, y, icon.getHoverName().getString(), icon, stack.item().quantity(),
+            true, chosen.contains(slot), ImportTab.details(stack), pressed -> {
+                focus = index;
+                choices.put(slot, new Choice(stack.item().nativeItemId(), pressed.selected()));
+                if (pressed.selected()) {
                     chosen.add(slot);
                 } else {
                     chosen.remove(slot);
                 }
                 refreshSendButton();
-            })
-            .build();
-        box.active = stack.dataNotKept() == null;
-        addToRow(box);
+            });
+        button.active = stack.dataNotKept() == null;
+        return button;
+    }
+
+    @Override
+    void drawDetail(GuiGraphicsExtractor graphics, Chest chest, int index) {
+        ScannedStack stack = scanned.get(index);
+        ItemStack icon = ItemIcons.carried(stack.slotIndex(), stack.item().nativeItemId());
+        drawLines(graphics, screen, chest, icon, icon.getHoverName().getString(), ImportTab.details(stack));
     }
 }

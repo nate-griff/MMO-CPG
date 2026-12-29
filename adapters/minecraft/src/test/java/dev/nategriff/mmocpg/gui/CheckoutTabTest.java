@@ -576,48 +576,6 @@ class CheckoutTabTest {
         assertEquals(List.of("a"), rowIds(rows));
     }
 
-    /** The dashboard shows the reason beside the row; so does this. */
-    @Test
-    void anIneligibleItemIsListedWithItsReason() {
-        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
-            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored")),
-            List.of(verdict("a", true, null), verdict("b", false, "tier too high")));
-
-        assertEquals(List.of("a", "b"), rowIds(rows), "an ineligible item is shown, not hidden");
-        assertTrue(rows.get(0).eligible());
-        assertFalse(rows.get(1).eligible());
-        assertTrue(CheckoutTab.rowLabel(rows.get(1)).contains("tier too high"),
-            CheckoutTab.rowLabel(rows.get(1)));
-    }
-
-    /**
-     * Issue #24: the row has to name the item, not its shape. Before this, three
-     * different swords all read {@code Sword (T10) x1} and the only way to tell
-     * them apart was to check out the wrong one. The tier keeps its own
-     * {@code (T<n>)} outside the name — that is what stays meaningful in another
-     * game, and {@link TierHelp} is what explains it.
-     */
-    @Test
-    void aRowNamesTheItemItsMaterialAndItsEnchantments() {
-        VaultApiClient.CanonicalItem enchanted = new VaultApiClient.CanonicalItem(
-            "a", "Weapon", "Sword", 10, "Netherite",
-            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
-        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
-            List.of(enchanted), List.of(verdict("a", true, null)));
-
-        assertEquals("Enchanted Netherite Sword (Sharpness V, Unbreaking III) (T10) x1",
-            CheckoutTab.rowLabel(rows.getFirst()));
-    }
-
-    /** And the reason still lands after the name, on the rows that carry one. */
-    @Test
-    void anIneligibleRowKeepsItsReasonAfterTheRicherName() {
-        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
-            List.of(vaultItem("a", "Stored")), List.of(verdict("a", false, "tier too high")));
-
-        assertEquals("Iron Sword (T10) x1 — tier too high", CheckoutTab.rowLabel(rows.getFirst()));
-    }
-
     // ------------------------------------------------------------------
     // Width-bounded rows: a long ItemDisplay name must not push the tier,
     // quantity or eligibility reason off the row — the checkbox label this
@@ -640,82 +598,6 @@ class CheckoutTabTest {
     private static final int CHAR_WIDTH = 6;
     private static final StringSplitter FIXED_WIDTH_SPLITTER =
         new StringSplitter((codePoint, style) -> CHAR_WIDTH);
-
-    /**
-     * The reviewer's own fixture: this exact string measured to roughly
-     * 350-390px including the checkbox/padding overhead — past both the
-     * 310px scrollbar-gutter boundary this tab's own layout tests police for
-     * widgets, and past a 320px screen entirely. Pins that the name gets
-     * truncated and the {@code (T<n>) x<qty>} that follows it survives whole.
-     */
-    @Test
-    void aLongNameIsTruncatedButTierAndQuantitySurviveAtTheNarrowestGuiScaledWidth() {
-        VaultApiClient.CanonicalItem fullyEnchanted = new VaultApiClient.CanonicalItem(
-            "a", "Weapon", "Sword", 10, "Netherite",
-            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
-        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
-            List.of(fullyEnchanted), List.of(verdict("a", true, null))).getFirst();
-        int maxWidth = CheckoutTab.rowMaxWidth(320);
-
-        String label = CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth);
-
-        assertTrue(label.endsWith(" (T10) x1"), "the tier/quantity suffix must survive whole: " + label);
-        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
-        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
-            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
-    }
-
-    /** The eligibility reason is the other field that must never be the one that gets clipped. */
-    @Test
-    void anIneligibleRowsReasonSurvivesTruncationAtTheNarrowestGuiScaledWidth() {
-        VaultApiClient.CanonicalItem fullyEnchanted = new VaultApiClient.CanonicalItem(
-            "a", "Weapon", "Sword", 10, "Netherite",
-            List.of("enchant:sharpness:5", "enchant:unbreaking:3"), 1, "Stored");
-        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
-            List.of(fullyEnchanted), List.of(verdict("a", false, "tier too high"))).getFirst();
-        int maxWidth = CheckoutTab.rowMaxWidth(320);
-
-        String label = CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth);
-
-        assertTrue(label.endsWith(" (T10) x1 — tier too high"), "the reason must survive whole: " + label);
-        assertTrue(label.contains("..."), "the long name must actually have been truncated: " + label);
-        assertTrue(label.length() * CHAR_WIDTH <= maxWidth,
-            () -> label + " (" + label.length() * CHAR_WIDTH + "px) must fit in " + maxWidth + "px");
-    }
-
-    /** A name short enough to already fit must render exactly as it always has — truncation is a fallback, not a rewrite. */
-    @Test
-    void aShortNameIsUntouchedEvenAtTheNarrowestGuiScaledWidth() {
-        CheckoutTab.CheckoutRow row = CheckoutTab.joinRows(
-            List.of(vaultItem("a", "Stored")), List.of(verdict("a", true, null))).getFirst();
-        int maxWidth = CheckoutTab.rowMaxWidth(320);
-
-        assertEquals(CheckoutTab.rowLabel(row), CheckoutTab.rowLabel(row, FIXED_WIDTH_SPLITTER, maxWidth));
-    }
-
-    /**
-     * {@code Checkbox} never applies {@code AbstractWidget.WithInactiveMessage}'s
-     * disabled re-styling to its label — it overrides {@code extractContents} and
-     * renders its {@code textWidget} straight from the raw constructor message,
-     * never calling {@code getMessage()} — so an ineligible row has to be styled
-     * grey by hand, on the {@link Component} itself, or it renders identically to
-     * an eligible one. Pins {@link CheckoutTab#rowLabelComponent} doing exactly
-     * that, and doing it only for ineligible rows.
-     */
-    @Test
-    void anIneligibleRowsLabelIsStyledGrey() {
-        List<CheckoutTab.CheckoutRow> rows = CheckoutTab.joinRows(
-            List.of(vaultItem("a", "Stored"), vaultItem("b", "Stored")),
-            List.of(verdict("a", true, null), verdict("b", false, "tier too high")));
-
-        Component eligibleLabel = CheckoutTab.rowLabelComponent(rows.get(0));
-        Component ineligibleLabel = CheckoutTab.rowLabelComponent(rows.get(1));
-
-        assertNull(eligibleLabel.getStyle().getColor(), "an eligible row keeps the default (unstyled) colour");
-        assertNotNull(ineligibleLabel.getStyle().getColor(), "an ineligible row's label must carry an explicit colour");
-        assertEquals(0xA0A0A0, ineligibleLabel.getStyle().getColor().getValue(),
-            "must match vanilla's own AbstractWidget.WithInactiveMessage.defaultInactiveMessage grey");
-    }
 
     /**
      * The two fetches are separate requests, so a state change landing between
@@ -2537,50 +2419,6 @@ class CheckoutTabTest {
     // ------------------------------------------------------------------
     // Layout budget
     // ------------------------------------------------------------------
-
-    /**
-     * Rows have to fit between the control line and the strip reserved for
-     * "Back to Game", with room left for the status line — which on this tab
-     * carries whole {@code VaultApiException} messages and so wraps.
-     */
-    @Test
-    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 64 (first row) + 6*20 (rows) + 34 (reserved) = 218 -> 6 rows fit, 4 offered.
-        assertEquals(4, CheckoutTab.rowCapacity(218));
-        assertEquals(0, CheckoutTab.rowCapacity(100), "a window too short offers no rows");
-        assertEquals(0, CheckoutTab.rowCapacity(0), "and a degenerate height must not go negative");
-    }
-
-    /**
-     * The control line sits in the gap between the tab bar (bottom edge y=40)
-     * and the first row, and must clear the scrollbar gutter on the narrowest
-     * window Minecraft's GUI scaling produces. Collisions here are only visible
-     * while playing, which is exactly what makes them worth pinning.
-     */
-    @Test
-    void theStartButtonFitsBetweenTheTabBarAndTheRows() {
-        assertTrue(CheckoutTab.controlLineTop() >= 40, "the control line must clear the tab bar");
-        assertTrue(CheckoutTab.controlLineBottom() <= CheckoutTab.rowStartY(),
-            "and must sit entirely above the first row");
-        assertTrue(CheckoutTab.startButtonRight() <= ScrollWindow.left(320),
-            "the start button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-    }
-
-    /**
-     * The tier explanation shares that line, so it has to clear the start button
-     * on one side and the scrollbar gutter on the other — a collision only
-     * visible while playing, on the narrowest window Minecraft's GUI scaling
-     * produces.
-     */
-    @Test
-    void theTierExplanationSitsBesideTheStartButtonWithoutCollidingWithEither() {
-        assertTrue(CheckoutTab.tierHelpLeft() >= CheckoutTab.startButtonRight(),
-            "the tier button must start after the start button ends");
-        assertTrue(CheckoutTab.tierHelpRight() <= ScrollWindow.left(320),
-            "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-        assertEquals(CheckoutTab.controlLineBottom(), CheckoutTab.controlLineTop() + TierHelp.HEIGHT,
-            "and shares the control line's height, so it cannot overhang the first row");
-    }
 
     @Test
     void onAServerThatDoesTheVaultWorkNothingIsClaimedOrGiven() {

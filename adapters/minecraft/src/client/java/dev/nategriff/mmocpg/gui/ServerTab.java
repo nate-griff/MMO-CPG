@@ -12,6 +12,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.network.chat.Style;
+import net.minecraft.world.item.ItemStack;
 
 import java.lang.reflect.Type;
 import java.util.ArrayList;
@@ -19,22 +20,14 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * A tab for a server that does the vault work itself. It shows a list the server
- * sent, or, first of all, what became of the player's last action: every line of
- * it, and nothing else to press while it may still go through.
+ * A tab for a server that does the vault work itself. It shows a grid of what the
+ * server sent, or, first of all, what became of the player's last action: every
+ * line of it, and nothing else to press while it may still go through.
  */
 abstract class ServerTab implements VaultTab {
-    static final int ROW_X = 20;
-    static final int CONTROL_Y = 42;
-    static final int CONTROL_HEIGHT = 16;
-    static final int COLOR_TEXT = 0xFFFFFFFF;
-    static final int COLOR_MUTED = 0xFFAAAAAA;
-    private static final int TEXT_TOP = 64;
     private static final int TEXT_HEIGHT = 12;
-    private static final int NOTE_HEIGHT = 24;
-    private static final int BOTTOM_RESERVED = 34;
     private static final int REPORT_BUTTON_WIDTH = 140;
-    /** Longest single line that is shown beside the list instead of before it. */
+    /** Longest single line that is shown under the grid instead of before it. */
     private static final int BRIEF_LENGTH = 90;
 
     static final String LOADING = "Asking the server...";
@@ -46,12 +39,15 @@ abstract class ServerTab implements VaultTab {
     final ServerGateway gateway;
     VaultScreen screen;
     private int generation;
-    /** Shown in place of the rows, already wrapped, or null while there are rows. */
+    /** Shown in place of the grid, already wrapped, or null while there is a grid. */
     private List<String> text = List.of();
     private final List<AbstractWidget> rowWidgets = new ArrayList<>();
+    private final List<SlotButton> slots = new ArrayList<>();
     private int textScroll;
     /** Kept when the tab is built again. */
     private int rowScroll;
+    /** The item whose details are shown: the last one hovered or clicked. */
+    int focus;
 
     ServerTab(ServerGateway gateway) {
         this.gateway = gateway;
@@ -62,24 +58,26 @@ abstract class ServerTab implements VaultTab {
 
     abstract int rowCount();
 
-    /** Adds the widgets of one row with {@link #addToRow}. */
-    abstract void buildRow(int index, int y);
+    /** The slot for one item of the list, placed at {@code x, y}. */
+    abstract SlotButton slot(int index, int x, int y);
 
-    void drawRow(GuiGraphicsExtractor graphics, int index, int y) {}
+    /** What the box beside the grid says about one item. */
+    abstract void drawDetail(GuiGraphicsExtractor graphics, Chest chest, int index);
 
-    int rowTop() {
-        return TEXT_TOP;
+    /** Adds the widgets that go with the chosen item, with {@link #addToRow}. */
+    void addDetailWidgets(Chest chest) {}
+
+    /** Whether hovering over a slot shows its details, or only clicking it does. */
+    boolean followsHover() {
+        return true;
     }
 
-    int rowHeight() {
-        return 20;
-    }
-
-    /** Drawn under the rows. */
+    /** A line under the grid. */
     String note() {
         return "";
     }
 
+    /** Leaves what the tab is still waiting for without an effect on the screen. */
     @Override
     public void discard() {
         ++generation;
@@ -90,6 +88,7 @@ abstract class ServerTab implements VaultTab {
         this.screen = screen;
         ++generation;
         rowWidgets.clear();
+        slots.clear();
         if (gateway.outOfDate()) {
             showText(ServerGateway.UPDATE_THE_MOD);
         } else if (gateway.acting() != null) {
@@ -97,8 +96,8 @@ abstract class ServerTab implements VaultTab {
         } else if (!gateway.report().isEmpty() && !isBrief(gateway)) {
             showText(gateway.report());
             screen.addRenderableWidget(gateway.unresolved()
-                ? control("Check again", ROW_X, REPORT_BUTTON_WIDTH, b -> gateway.checkAgain())
-                : control("Continue", ROW_X, REPORT_BUTTON_WIDTH, b -> gateway.dismissReport()));
+                ? control("Check again", 0, REPORT_BUTTON_WIDTH, b -> gateway.checkAgain())
+                : control("Continue", 0, REPORT_BUTTON_WIDTH, b -> gateway.dismissReport()));
         } else if (gateway.status() != null && !gateway.status().linked()) {
             showText(gateway.status().problem().isEmpty() ? LINK_FIRST : gateway.status().problem());
         } else {
@@ -107,17 +106,21 @@ abstract class ServerTab implements VaultTab {
         }
     }
 
-    /** Whether the last action's outcome fits under the list. One that is open never does. */
+    /** A short outcome, such as a trade's, is shown under the grid and does not take its place. */
     static boolean isBrief(ServerGateway gateway) {
         return !gateway.unresolved() && gateway.report().size() == 1
             && gateway.report().get(0).length() <= BRIEF_LENGTH;
     }
 
-    static Button control(String label, int x, int width, Button.OnPress onPress) {
-        return Button.builder(Component.literal(label), onPress).bounds(x, CONTROL_Y, width, CONTROL_HEIGHT).build();
+    /** A button on the line above the grid, {@code offset} from the panel's left edge. */
+    Button control(String label, int offset, int width, Button.OnPress onPress) {
+        Chest chest = screen.chest();
+        return Button.builder(Component.literal(label), onPress)
+            .bounds(chest.innerLeft() + offset, chest.controlsY(), width, Chest.BUTTON_HEIGHT)
+            .build();
     }
 
-    /** Asks for something to show. {@code then} runs only while the tab still waits for it. */
+    /** Sends a read and hands its JSON to {@code then}, unless the tab has been built again. */
     void ask(Op op, Object args, Consumer<String> then) {
         int mine = generation;
         gateway.send(op, args).thenAccept(response -> {
@@ -132,13 +135,14 @@ abstract class ServerTab implements VaultTab {
         });
     }
 
+    /** Why a read did not come back with anything. */
     static String refusal(Payloads.Response response) {
-        // A read changes nothing, so there is nothing to check first.
+        // Not the action's wording: nothing was changed, and there is nothing to check again.
         return response.requestId() == 0 && response.result() == Result.UNRESOLVED
             ? "The server has not answered. Open this tab again to retry." : response.message();
     }
 
-    /** The vault's answer, or null after saying that it made no sense. */
+    /** The answer's JSON as {@code type}, or null with that shown instead. */
     <T> T read(String json, Type type) {
         try {
             T value = GSON.fromJson(json, type);
@@ -146,7 +150,7 @@ abstract class ServerTab implements VaultTab {
                 return value;
             }
         } catch (JsonParseException e) {
-            // Falls through.
+            // Falls through: the server's side of the mod and this one disagree.
         }
         showText("The server sent something this mod cannot read.");
         return null;
@@ -157,9 +161,10 @@ abstract class ServerTab implements VaultTab {
     }
 
     private void showText(List<String> lines) {
+        Chest chest = screen.chest();
         List<String> wrapped = new ArrayList<>();
         for (String line : lines) {
-            for (FormattedText part : screen.font().getSplitter().splitLines(line, textWidth(), Style.EMPTY)) {
+            for (FormattedText part : screen.font().getSplitter().splitLines(line, chest.innerWidth() - 12, Style.EMPTY)) {
                 wrapped.add(part.getString());
             }
         }
@@ -169,16 +174,23 @@ abstract class ServerTab implements VaultTab {
 
     void showRows() {
         text = null;
-        rowScroll = ScrollWindow.clamp(rowScroll, rowCount(), visible());
         rebuildRows();
     }
 
+    /** Takes the grid's widgets off the screen and puts the current ones on. */
     void rebuildRows() {
         rowWidgets.forEach(screen::removeWidget);
         rowWidgets.clear();
-        for (int i = 0; i < visible(); i++) {
-            buildRow(rowScroll + i, rowTop() + i * rowHeight());
+        slots.clear();
+        Chest chest = screen.chest();
+        rowScroll = Chest.clampOffset(rowScroll, rowCount(), chest.cells(), Chest.COLUMNS);
+        focus = Math.max(0, Math.min(focus, rowCount() - 1));
+        for (int cell = 0; cell < Chest.shown(rowScroll, rowCount(), chest.cells()); cell++) {
+            SlotButton slot = slot(rowScroll + cell, chest.cellX(cell), chest.cellY(cell));
+            slots.add(slot);
+            addToRow(slot);
         }
+        addDetailWidgets(chest);
     }
 
     void addToRow(AbstractWidget widget) {
@@ -186,17 +198,9 @@ abstract class ServerTab implements VaultTab {
         screen.addRenderableWidget(widget);
     }
 
-    int textWidth() {
-        return ScrollWindow.left(screen.width) - ROW_X - 4;
-    }
-
-    private int total() {
-        return text != null ? text.size() : rowCount();
-    }
-
-    private int visible() {
-        int room = screen.height - BOTTOM_RESERVED - (text != null ? TEXT_TOP : rowTop() + NOTE_HEIGHT);
-        return Math.min(total(), Math.max(1, room / (text != null ? TEXT_HEIGHT : rowHeight())));
+    private int textLines() {
+        Chest chest = screen.chest();
+        return Math.min(text.size(), Math.max(1, (chest.bottomRowY() - 4 - chest.gridY()) / TEXT_HEIGHT));
     }
 
     @Override
@@ -204,17 +208,22 @@ abstract class ServerTab implements VaultTab {
         if (screen == null || scrollY == 0) {
             return false;
         }
-        int offset = text != null ? textScroll : rowScroll;
-        int target = ScrollWindow.clamp(offset + (scrollY > 0 ? -1 : 1), total(), visible());
-        if (target == offset) {
+        int step = scrollY > 0 ? -1 : 1;
+        if (text != null) {
+            int target = ScrollWindow.clamp(textScroll + step, text.size(), textLines());
+            if (target == textScroll) {
+                return false;
+            }
+            textScroll = target;
+            return true;
+        }
+        int target = Chest.clampOffset(rowScroll + step * Chest.COLUMNS, rowCount(), screen.chest().cells(),
+            Chest.COLUMNS);
+        if (target == rowScroll) {
             return false;
         }
-        if (text != null) {
-            textScroll = target;
-        } else {
-            rowScroll = target;
-            rebuildRows();
-        }
+        rowScroll = target;
+        rebuildRows();
         return true;
     }
 
@@ -223,24 +232,51 @@ abstract class ServerTab implements VaultTab {
         if (screen == null) {
             return;
         }
-        int visible = visible();
+        Chest chest = screen.chest();
         if (text != null) {
-            for (int i = 0; i < visible; i++) {
-                graphics.text(screen.font(), Component.literal(text.get(textScroll + i)), ROW_X, TEXT_TOP + i * TEXT_HEIGHT,
-                    COLOR_TEXT);
+            int lines = textLines();
+            for (int i = 0; i < lines; i++) {
+                Chest.drawText(graphics, screen.font(), text.get(textScroll + i), chest.innerLeft() + 2,
+                    chest.gridY() + i * TEXT_HEIGHT, Chest.TEXT);
             }
-            ScrollWindow.draw(graphics, screen.width, TEXT_TOP, visible * TEXT_HEIGHT, textScroll, visible, total());
+            ScrollWindow.drawAt(graphics, chest.innerLeft() + chest.innerWidth() - 4, chest.gridY(),
+                lines * TEXT_HEIGHT, textScroll, lines, text.size());
             return;
         }
-        for (int i = 0; i < visible; i++) {
-            drawRow(graphics, rowScroll + i, rowTop() + i * rowHeight());
+        chest.drawEmptySlots(graphics, slots.size());
+        chest.drawScrollbar(graphics, rowScroll, chest.cells(), rowCount(), Chest.COLUMNS);
+        for (int i = 0; followsHover() && i < slots.size(); i++) {
+            if (slots.get(i).isHovered()) {
+                focus = rowScroll + i;
+            }
         }
-        ScrollWindow.draw(graphics, screen.width, rowTop(), visible * rowHeight(), rowScroll, visible, total());
+        if (focus < rowCount()) {
+            drawDetail(graphics, chest, focus);
+        } else {
+            chest.drawDetail(graphics, screen.font(), null, "");
+        }
         boolean outcome = isBrief(gateway);
         String note = outcome ? gateway.report().get(0) : note();
-        if (!note.isEmpty()) {
-            graphics.textWithWordWrap(screen.font(), Component.literal(note), ROW_X,
-                screen.height - BOTTOM_RESERVED - NOTE_HEIGHT + 4, textWidth(), outcome ? COLOR_TEXT : COLOR_MUTED);
+        chest.drawStatus(graphics, screen.font(), List.of(new Chest.Status(note, outcome ? Chest.TEXT : Chest.MUTED)));
+    }
+
+    /** The usual details box: the picture, the name and a line for each fact. */
+    static void drawLines(
+        GuiGraphicsExtractor graphics, VaultScreen screen, Chest chest, ItemStack icon, String name, List<String> lines
+    ) {
+        drawLines(graphics, screen, chest, icon, name, lines, 0);
+    }
+
+    /** The same box for a tab with that many buttons under it. */
+    static void drawLines(
+        GuiGraphicsExtractor graphics, VaultScreen screen, Chest chest, ItemStack icon, String name, List<String> lines,
+        int buttons
+    ) {
+        int y = chest.drawDetail(graphics, screen.font(), icon, name, buttons);
+        for (String line : lines) {
+            int drawn = Chest.drawWrapped(graphics, screen.font(), line, chest.detailX() + 4, y,
+                chest.detailWidth() - 8, (chest.detailBottom(buttons) - y) / Chest.LINE, Chest.TEXT);
+            y += drawn * Chest.LINE;
         }
     }
 }

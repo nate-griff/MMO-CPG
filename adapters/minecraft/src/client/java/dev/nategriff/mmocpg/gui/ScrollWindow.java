@@ -35,8 +35,8 @@ final class ScrollWindow {
     private static final int RIGHT_MARGIN = 6;
     /** Floor on the thumb so a very long list still leaves something visible to grab. */
     private static final int MIN_THUMB = 8;
-    private static final int COLOR_TRACK = 0xFF202020;
-    private static final int COLOR_THUMB = 0xFFC6C6C6;
+    private static final int COLOR_TRACK = 0xFF8B8B8B;
+    private static final int COLOR_THUMB = 0xFF373737;
 
     private ScrollWindow() {}
 
@@ -89,10 +89,22 @@ final class ScrollWindow {
         int visible,
         int total
     ) {
+        drawAt(graphics, left(screenWidth), top, trackHeight, offset, visible, total);
+    }
+
+    /** The same bar at a given place, for the grid inside the vault screen's panel. */
+    static void drawAt(
+        GuiGraphicsExtractor graphics,
+        int left,
+        int top,
+        int trackHeight,
+        int offset,
+        int visible,
+        int total
+    ) {
         if (visible <= 0 || total <= visible) {
             return;
         }
-        int left = left(screenWidth);
         int right = left + WIDTH;
         graphics.fill(left, top, right, top + trackHeight, COLOR_TRACK);
 

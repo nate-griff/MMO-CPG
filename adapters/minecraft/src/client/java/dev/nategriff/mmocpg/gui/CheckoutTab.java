@@ -7,11 +7,8 @@ import dev.nategriff.mmocpg.PendingReconcileTracker;
 import dev.nategriff.mmocpg.ServerGateway;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.StringSplitter;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.Holder;
@@ -53,7 +50,7 @@ import java.util.function.Supplier;
  *       session's items to the player and closes the session out. Everything
  *       below this section is about that path, which is the older and by far the
  *       more dangerous of the two.</li>
- *   <li><b>No session (a 404)</b> — the selection view: one checkbox per
+ *   <li><b>No session (a 404)</b> — the selection view: one ticking slot per
  *       {@code Stored} vault item, ticked by the player, and a button that calls
  *       {@code POST /api/sessions} with what they ticked. On success this hands
  *       straight over to the Claim view in place (see {@link #startCheckout}), so
@@ -74,49 +71,12 @@ import java.util.function.Supplier;
  * into a physical, loseable {@link ItemStack}. Only what the player explicitly
  * asked for leaves the vault.
  *
- * <p>The rows themselves are real {@link Checkbox} widgets over a shared
- * {@link ScrollWindow}, the same construction {@link ImportTab} uses, including
- * the reason the tick state lives in {@link #selectedIds} rather than on the
- * widgets: {@code Checkbox} has no setter for its own tick, and a row scrolled
- * out of view has its widget destroyed. An ineligible row still gets a checkbox,
- * built with {@code active = false} — verified against 26.2 rather than assumed:
- * {@code AbstractWidget.mouseClicked} returns false before anything else when
- * {@code !isActive()}, so the click really is blocked, and nothing more is
- * needed for that half. The visual half is not free, though, despite {@code
- * Checkbox} descending from {@code AbstractWidget.WithInactiveMessage}: {@code
- * Checkbox} overrides {@code extractContents} entirely and renders {@code
- * this.textWidget} — a {@code MultiLineTextWidget} built once, in the
- * constructor, straight from the raw {@code message} passed to {@code
- * Checkbox.builder} — instead of going through {@code AbstractButton.
- * extractDefaultLabel}, so {@code getMessage()}, the one place {@code
- * WithInactiveMessage}'s grey re-styling would apply, is never called for the
- * label. The same override also picks its sprite from {@code selected}/{@code
- * isFocused()} alone, so there is no disabled sprite either. So the label is
- * styled grey here, by hand, in {@link #rowLabelComponent}: {@code 0xA0A0A0},
- * the same colour {@code WithInactiveMessage.defaultInactiveMessage} paints a
- * genuinely-disabled vanilla widget with, read out of 26.2's decompiled source
- * rather than picked arbitrarily. That works because {@code MultiLineTextWidget}
- * honours a {@link Component}'s own style regardless of the path that got it
- * there — it just never reaches vanilla's own disabled-label path to apply one
- * automatically. {@link #setSelected} refuses ineligible ids anyway: the
- * selection, not the widget, is what {@link #startCheckout} reads, so the rule
- * is enforced where it is load-bearing rather than only where it is visible.
- *
- * <p>Left uncapped, a {@code Checkbox.builder} call sizes itself to the label's
- * full natural width — {@code Checkbox.Builder}'s own {@code maxWidth} field
- * defaults to {@code getDefaultWidth(message, font)}, read out of 26.2's
- * decompiled bytecode — which is exactly wrong once {@link ItemDisplay#name}
- * (issue #24) can hand a row a name far longer than the {@code subcategory}
- * this used to print: the row would simply grow past the edge of the screen,
- * taking the trailing {@code (T<n>) x<qty>} and eligibility reason with it.
- * {@link #buildRows} bounds both the label text and the widget itself to the
- * row's real available width — see {@link #labelMaxWidth} and the
- * {@code .maxWidth(rowWidth)} call there for why it needs both: {@code
- * Checkbox} wraps an over-width label onto a second line rather than clipping
- * or ellipsising it (its {@code textWidget} is a two-row {@code
- * MultiLineTextWidget}), so a {@code maxWidth} bound on its own would still
- * risk pushing the trailing fields onto a line the player has to notice is
- * there rather than keeping them visible on the first.
+ * <p>Each item is a ticking {@link SlotButton} in the grid. The ticks live in
+ * {@link #selectedIds}, not on the widgets, because a slot scrolled out of view
+ * has its widget destroyed. An ineligible item's slot is dimmed and inactive,
+ * with the vault's reason in its tooltip. {@link #setSelected} refuses
+ * ineligible ids anyway: the selection, not the widget, is what {@link
+ * #startCheckout} reads.
  *
  * <h2>Why the claim issues a {@code /give} command instead of building an ItemStack</h2>
  *
@@ -385,13 +345,6 @@ public class CheckoutTab implements VaultTab {
     private static final String GAME_ID = "minecraft";
 
     private static final int BUTTON_WIDTH = 200;
-    private static final int BUTTON_HEIGHT = 20;
-    private static final int BUTTON_Y_OFFSET = -10;
-    private static final int STATUS_Y_OFFSET = 16;
-    private static final int STATUS_MAX_WIDTH = 280;
-    private static final int STATUS_SIDE_MARGIN = 20;
-    private static final int STATUS_MIN_WIDTH = 80;
-    private static final int OPAQUE_WHITE = 0xFFFFFFFF;
 
     // ------------------------------------------------------------------
     // Selection-view layout. Deliberately the same numbers ImportTab uses:
@@ -399,51 +352,12 @@ public class CheckoutTab implements VaultTab {
     // them should not have the rows jump.
     // ------------------------------------------------------------------
 
-    /** Rows start below the control line — see {@link #CONTROL_Y}. */
-    private static final int ROW_START_Y = 64;
-    /**
-     * A checkbox is {@code Checkbox.getBoxSize(font)} = 17px tall for a
-     * single-line label on the standard 9px font, so this leaves 3px between
-     * rows.
-     */
-    private static final int ROW_HEIGHT = 20;
-    private static final int ROW_X = 20;
-    /**
-     * Pixel gap {@code Checkbox} leaves between its box sprite and the start of
-     * its label — {@code Checkbox.SPACING}, a private constant, read as {@code
-     * 4} out of 26.2's decompiled bytecode ({@code getDefaultWidth} computes
-     * {@code getBoxSize(font) + 4 + font.width(message)}). Needed here because
-     * {@link #labelMaxWidth} has to reserve the same box-plus-gap space
-     * {@code Checkbox} itself will, or a label truncated to the row's full
-     * available width would still make the checkbox wider than the row.
-     */
-    private static final int CHECKBOX_LABEL_SPACING = 4;
 
-    /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
-    private static final int CONTROL_Y = 42;
-    private static final int CONTROL_HEIGHT = 16;
     /** Wide enough for the longest label this button wears ({@link #STARTED_LABEL}). */
     private static final int START_BUTTON_WIDTH = 170;
     /** Gap between the start button and {@link TierHelp}'s button beside it. */
     private static final int TIER_HELP_GAP = 8;
 
-    /**
-     * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
-     * Game" button, whose top edge sits at {@code height - 26}. Same budget
-     * {@link ImportTab}, {@link ShopTab} and {@link MyVaultTab} use, and it
-     * matters here for {@code ImportTab}'s reason: these rows are clickable
-     * widgets, so a row drawn past the bottom would sit on top of the close
-     * button and steal its clicks.
-     */
-    private static final int BOTTOM_RESERVED = 34;
-    /**
-     * Rows held back from {@link #rowCapacity} for the status line. Two,
-     * matching {@code ImportTab}: the failure branches put a whole
-     * {@code VaultApiException} message ("vault API error 400: <body>") in
-     * there, which wraps.
-     */
-    private static final int STATUS_RESERVED_ROWS = 2;
-    private static final int STATUS_TOP_GAP = 4;
 
     /** Label the start button wears once a session has actually been created. */
     private static final String STARTED_LABEL = "Checkout started";
@@ -461,17 +375,6 @@ public class CheckoutTab implements VaultTab {
     private static final String NO_REASON_GIVEN = "not eligible";
     private static final String NO_VERDICT = "not offered for checkout right now";
 
-    /**
-     * The grey an ineligible row's label is painted, matching the colour vanilla's
-     * own {@code AbstractWidget.WithInactiveMessage.defaultInactiveMessage} paints
-     * a genuinely-disabled widget with: {@code Style.EMPTY.withColor(-6250336)},
-     * read out of 26.2's decompiled source, which is {@code 0xA0A0A0} in RGB (the
-     * leading {@code 0xFF} above is full alpha, harmless to keep since {@code
-     * Style.withColor(int)} only reads the low 24 bits). {@code Checkbox} does not
-     * apply that colour on its own — see the class javadoc — so {@link
-     * #rowLabelComponent} applies it directly to the label {@link Component}.
-     */
-    private static final int INELIGIBLE_LABEL_COLOR = 0xFFA0A0A0;
 
     /** {@code GiveCommand} registers {@code count} as {@code IntegerArgumentType.integer(1)}. */
     private static final int MIN_GIVE_COUNT = 1;
@@ -652,7 +555,9 @@ public class CheckoutTab implements VaultTab {
     private int scrollOffset;
 
     /** How many rows the window is wide; {@code min(row count, row capacity)}. */
-    private int visibleCount;
+    private int capacity;
+    /** Slots in a row: 1 until {@link #build}, so that the window moves one item at a time. */
+    private int columns = 1;
 
     /**
      * Set the moment {@code POST /api/sessions} returns successfully, cleared
@@ -668,7 +573,9 @@ public class CheckoutTab implements VaultTab {
     private boolean startInFlight;
 
     /** The row checkboxes currently on screen, so a scroll can take them off it again. */
-    private final List<Checkbox> rowCheckboxes = new ArrayList<>();
+    private final List<SlotButton> rowSlots = new ArrayList<>();
+    /** The item whose details are shown: the last one hovered or clicked. */
+    private String focusId;
 
     /**
      * The current start button. Held rather than passed through
@@ -774,7 +681,9 @@ public class CheckoutTab implements VaultTab {
         // a rebuild that turns out to need refreshStartButton (once the fetch
         // below lands and, if it lands on the selection view, buildControls
         // creates a fresh startButton) is never confused by a stale one.
-        rowCheckboxes.clear();
+        rowSlots.clear();
+        focusId = null;
+        columns = Chest.COLUMNS;
         startButton = null;
         tierHelpButton = null;
         refreshSession(screen.client());
@@ -966,12 +875,12 @@ public class CheckoutTab implements VaultTab {
                 layoutSelection(List.of(), 0);
                 return;
             }
-            // rowCapacity needs a real screen's height; a test that calls
+            // The grid needs a real screen's size; a test that calls
             // refreshSession directly (screen still null) gets "show
             // everything" instead, the same test-mode fallback ShopTab's own
             // layoutForTests uses in place of a live screen's dimensions.
-            int capacity = currentScreen != null ? rowCapacity(currentScreen.height) : fetchedRows.size();
-            layoutSelection(fetchedRows, capacity);
+            int cells = currentScreen != null ? currentScreen.chest().cells() : fetchedRows.size();
+            layoutSelection(fetchedRows, cells);
             if (currentScreen != null) {
                 buildControls(currentScreen);
                 buildRows(currentScreen);
@@ -981,6 +890,11 @@ public class CheckoutTab implements VaultTab {
 
         showingSelection = false;
         sessionDetail = outcome.sessionDetail();
+        scrollOffset = 0;
+        if (currentScreen != null) {
+            capacity = currentScreen.chest().cells();
+            buildSessionSlots(currentScreen);
+        }
         if (outcome.claimable() && currentScreen != null) {
             addClaimButton(currentScreen);
         }
@@ -1018,12 +932,7 @@ public class CheckoutTab implements VaultTab {
             return;
         }
         Button button = Button.builder(Component.literal("Claim"), this::claim)
-            .bounds(
-                screen.width / 2 - BUTTON_WIDTH / 2,
-                screen.height / 2 + BUTTON_Y_OFFSET,
-                BUTTON_WIDTH,
-                BUTTON_HEIGHT
-            )
+            .bounds(screen.chest().innerLeft(), screen.chest().controlsY(), BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build();
         // Issue #83: a rebuild while an earlier claim's confirmation is still
         // pending (the session is still Active -- the reconcile that would
@@ -1049,12 +958,7 @@ public class CheckoutTab implements VaultTab {
      */
     private void addRetryReconcileButton(VaultScreen screen) {
         screen.addRenderableWidget(Button.builder(Component.literal(RETRY_LABEL), this::retryReconcile)
-            .bounds(
-                screen.width / 2 - BUTTON_WIDTH / 2,
-                screen.height / 2 + BUTTON_Y_OFFSET,
-                BUTTON_WIDTH,
-                BUTTON_HEIGHT
-            )
+            .bounds(screen.chest().innerLeft(), screen.chest().controlsY(), BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build());
     }
 
@@ -1080,12 +984,7 @@ public class CheckoutTab implements VaultTab {
         statusMessage = "A claim for this session is already in progress — please wait a moment and try "
             + "reopening this screen.";
         Button button = Button.builder(Component.literal("Claim in progress..."), b -> { })
-            .bounds(
-                screen.width / 2 - BUTTON_WIDTH / 2,
-                screen.height / 2 + BUTTON_Y_OFFSET,
-                BUTTON_WIDTH,
-                BUTTON_HEIGHT
-            )
+            .bounds(screen.chest().innerLeft(), screen.chest().controlsY(), BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build();
         button.active = false;
         screen.addRenderableWidget(button);
@@ -1195,193 +1094,82 @@ public class CheckoutTab implements VaultTab {
     void layoutSelection(List<CheckoutRow> rows, int rowCapacity) {
         this.rows = List.copyOf(rows);
         this.selectedIds.clear();
-        this.visibleCount = Math.min(this.rows.size(), Math.max(0, rowCapacity));
+        this.capacity = Math.max(0, rowCapacity);
         this.scrollOffset = 0;
         this.checkoutStarted = false;
         this.showingSelection = true;
         this.sessionDetail = null;
     }
 
-    /**
-     * The control line: the start button, and {@link TierHelp}'s explanation
-     * beside it.
-     *
-     * <p>No Select All/None to go with them, unlike {@link ImportTab}. Those two
-     * exist there to make the everything-ticked default undoable in one click;
-     * here the default is nothing ticked, so the only thing a Select All would
-     * add is a single click that empties the vault into the world — the exact
-     * direction this tab should make deliberate rather than easy. It would also
-     * have to quietly skip every ineligible row, which is not what "all" reads
-     * as.
-     *
-     * <p>Only the selection view gets the tier explanation, because only the
-     * selection view prints a tier: the claim view is one button and a status
-     * line.
-     */
     private void buildControls(VaultScreen screen) {
+        Chest chest = screen.chest();
         startButton = Button.builder(Component.literal(""), this::onStartPressed)
-            .bounds(ROW_X, CONTROL_Y, START_BUTTON_WIDTH, CONTROL_HEIGHT)
+            .bounds(chest.innerLeft(), chest.controlsY(), START_BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
             .build();
         screen.addRenderableWidget(startButton);
-        tierHelpButton = TierHelp.button(tierHelpLeft(), CONTROL_Y);
+        tierHelpButton = TierHelp.button(chest.innerLeft() + START_BUTTON_WIDTH + TIER_HELP_GAP, chest.controlsY());
         screen.addRenderableWidget(tierHelpButton);
         refreshStartButton();
     }
 
-    /**
-     * Replaces the row checkboxes with the ones the current {@link #scrollOffset}
-     * calls for. Called from {@link #applyOutcome} — where the removals are
-     * usually no-ops, since the screen cleared its widget set before {@link
-     * #build} kicked off the fetch that led here — and from every scroll,
-     * where they are not.
-     *
-     * <p>Rebuilt rather than relabelled or re-ticked for {@link ImportTab}'s two
-     * reasons: a checkbox <em>is</em> its item, since the item id is baked into
-     * its {@code onValueChange} handler, and {@code Checkbox} has no setter for
-     * its own tick anyway.
-     */
+    /** Takes the window's slots off the screen and puts the current ones on. */
     private void buildRows(VaultScreen screen) {
-        for (Checkbox stale : rowCheckboxes) {
-            screen.removeWidget(stale);
-        }
-        rowCheckboxes.clear();
+        removeSlots(screen);
 
-        // Bounds both the label text (truncated with an ellipsis, so the
-        // trailing tier/quantity/reason survive) and the checkbox widget itself
-        // (.maxWidth below) to the row's actual available width — see the
-        // class javadoc's note on why a bare Checkbox.builder call with no
-        // width bound is exactly the bug this fixes. Computed once per build
-        // rather than per row: neither the font nor the screen width changes
-        // between rows.
-        Font font = screen.font();
-        StringSplitter splitter = font.getSplitter();
-        int rowWidth = rowMaxWidth(screen.width);
-        int labelWidth = labelMaxWidth(screen.width, font);
-
-        int y = ROW_START_Y;
+        Chest chest = screen.chest();
+        int cell = 0;
         for (CheckoutRow row : visibleRows()) {
             String itemId = row.item().id();
-            Checkbox box = Checkbox.builder(rowLabelComponent(row, splitter, labelWidth), font)
-                .pos(ROW_X, y)
-                // A pre-truncated label already fits within labelWidth, so this
-                // is a backstop against Checkbox's own default sizing (which,
-                // uncapped, grows to the label's full natural width — see the
-                // class javadoc) rather than the thing doing the truncating:
-                // Checkbox wraps an over-width label across up to two lines
-                // instead of clipping or ellipsising it, which would push the
-                // trailing fields onto a second line the player may never
-                // scroll to, not keep them visible the way an ellipsis does.
-                .maxWidth(rowWidth)
-                .selected(selectedIds.contains(itemId))
-                // Checkbox.onPress flips its own state first and hands the new
-                // value here, so this only has to record it.
-                .onValueChange((checkbox, selected) -> setSelected(itemId, selected))
-                .build();
-            // Blocks the click. Does NOT grey the label — that's rowLabelComponent's
-            // job, above — see the class javadoc for why active alone can't do it.
-            box.active = row.eligible();
-            rowCheckboxes.add(box);
-            screen.addRenderableWidget(box);
-            y += ROW_HEIGHT;
+            VaultApiClient.CanonicalItem item = row.item();
+            SlotButton slot = new SlotButton(chest.cellX(cell), chest.cellY(cell), ItemDisplay.name(item),
+                ItemIcons.of(item.nativeItemId(), item.tags()), item.quantity(), true, selectedIds.contains(itemId),
+                details(row), pressed -> {
+                    focusId = itemId;
+                    setSelected(itemId, pressed.selected());
+                });
+            slot.active = row.eligible();
+            rowSlots.add(slot);
+            screen.addRenderableWidget(slot);
+            cell++;
         }
     }
 
-    /**
-     * What a row says: {@link MyVaultTab}'s existing wording, minus the
-     * {@code [state]} suffix — every row here is {@code Stored} by construction,
-     * so printing it would be noise — plus the vault's rejection reason when
-     * there is one, mirroring {@code CheckoutView.tsx}'s
-     * {@code {!r.eligible && <span> ({r.reason})</span>}}.
-     *
-     * <p>The name is {@link ItemDisplay}'s (issue #24), not the bare
-     * {@code subcategory} this used to print. It matters more here than on any
-     * other tab: this is the list a player ticks items out of, and three
-     * identical {@code Sword (T10) x1} rows are not something anyone can choose
-     * between — which is exactly the complaint issue #24 opened with. The tier
-     * stays out of the name and keeps its own {@code (T<n>)}; {@link TierHelp}'s
-     * button on the control line is where what it means lives.
-     */
-    static String rowLabel(CheckoutRow row) {
-        VaultApiClient.CanonicalItem item = row.item();
-        String base = String.format("%s (T%d) x%d", ItemDisplay.name(item), item.tier(), item.quantity());
-        return row.eligible() ? base : base + " — " + row.reason();
+    /** What is checked out, to look at: the Claim button gives all of it. */
+    private void buildSessionSlots(VaultScreen screen) {
+        removeSlots(screen);
+
+        Chest chest = screen.chest();
+        List<VaultApiClient.SessionItem> items = sessionItems();
+        for (int cell = 0; cell < Chest.shown(scrollOffset, items.size(), capacity); cell++) {
+            VaultApiClient.SessionItem sessionItem = items.get(scrollOffset + cell);
+            VaultApiClient.CanonicalItem item = sessionItem.item();
+            if (item == null) {
+                continue;
+            }
+            SlotButton slot = new SlotButton(chest.cellX(cell), chest.cellY(cell), ItemDisplay.name(item),
+                ItemIcons.of(sessionItem.nativeItemId(), item.tags()), item.quantity(), false, false,
+                List.of("Tier " + item.tier(), "Quantity " + item.quantity()), pressed -> { });
+            rowSlots.add(slot);
+            screen.addRenderableWidget(slot);
+        }
     }
 
-    /**
-     * {@link #rowLabel(CheckoutRow)}, with the name truncated (ellipsised, via
-     * {@link RowText#truncate}) when the full row would not fit in {@code
-     * maxWidth} pixels — so {@code (T<n>) x<qty>} and, on an ineligible row,
-     * the trailing {@code — <reason>}, never get pushed off screen by a long
-     * {@link ItemDisplay#name} (issue #24 made those far longer than the bare
-     * {@code subcategory} this used to print). Matters more here than on
-     * {@link MyVaultTab}: the trailing text is a checkbox {@link Component}
-     * label, not hand-drawn text with nothing else claiming the row, and
-     * {@code Checkbox} wraps rather than clips an over-length label (see
-     * {@link #buildRows}) — a label this method leaves too wide can push the
-     * suffix onto a second, invisible line instead of merely running off the
-     * right edge.
-     *
-     * <p>The suffix is built and measured first and never itself truncated,
-     * the same split {@link MyVaultTab#rowLabel(
-     * dev.nategriff.mmocpg.VaultApiClient.CanonicalItem, StringSplitter, int)}
-     * makes: it is short, fixed-shape, and the one part of the row that must
-     * survive; what is left over after it is the name's budget.
-     *
-     * <p>Package-private so {@code CheckoutTabTest} can assert truncation
-     * against a hand-built {@link StringSplitter} without a live game.
-     */
-    static String rowLabel(CheckoutRow row, StringSplitter splitter, int maxWidth) {
-        VaultApiClient.CanonicalItem item = row.item();
-        String suffix = String.format(" (T%d) x%d", item.tier(), item.quantity())
-            + (row.eligible() ? "" : " — " + row.reason());
-        int nameBudget = maxWidth - (int) Math.ceil(splitter.stringWidth(suffix));
-        return RowText.truncate(splitter, ItemDisplay.name(item), nameBudget) + suffix;
+    private void removeSlots(VaultScreen screen) {
+        for (SlotButton stale : rowSlots) {
+            screen.removeWidget(stale);
+        }
+        rowSlots.clear();
     }
 
-    /**
-     * The {@link Component} a row's checkbox is actually built with: {@link
-     * #rowLabel}, painted {@link #INELIGIBLE_LABEL_COLOR} when the row is
-     * ineligible. Split out from {@link #rowLabel} — which stays a plain
-     * {@link String} for {@code CheckoutTabTest}'s existing assertions — because
-     * {@code Checkbox} will not grey the label on its own; see the class javadoc
-     * for why that assumption doesn't hold in 26.2 and this method is what
-     * actually produces the disabled look.
-     */
-    static Component rowLabelComponent(CheckoutRow row) {
-        return row.eligible()
-            ? Component.literal(rowLabel(row))
-            : Component.literal(rowLabel(row)).withColor(INELIGIBLE_LABEL_COLOR);
-    }
-
-    /** {@link #rowLabelComponent(CheckoutRow)}, built from the width-bounded {@link #rowLabel(CheckoutRow, StringSplitter, int)}. */
-    static Component rowLabelComponent(CheckoutRow row, StringSplitter splitter, int maxWidth) {
-        String label = rowLabel(row, splitter, maxWidth);
-        return row.eligible() ? Component.literal(label) : Component.literal(label).withColor(INELIGIBLE_LABEL_COLOR);
-    }
-
-    /**
-     * Pixel budget available for a whole row — checkbox box, gap and label —
-     * before it reaches whatever sits at the right edge of the screen. Bounded
-     * by {@link ScrollWindow#left}, the same scrollbar-gutter reference point
-     * {@link #startButtonRight()} and {@link #tierHelpRight()} below are
-     * already measured against, and the one {@code CheckoutTabTest} polices
-     * for those widgets at the narrowest GUI-scaled width.
-     */
-    static int rowMaxWidth(int screenWidth) {
-        return ScrollWindow.left(screenWidth) - ROW_X;
-    }
-
-    /**
-     * Pixel budget left for the label {@link Component} itself once {@link
-     * #rowMaxWidth}'s row budget has paid for the checkbox's own box sprite
-     * and the gap {@link #CHECKBOX_LABEL_SPACING} leaves before the label
-     * starts — see {@link Checkbox#getBoxSize} and this class's own
-     * {@link #CHECKBOX_LABEL_SPACING}, both read out of 26.2's decompiled
-     * {@code Checkbox.getDefaultWidth}, which computes a checkbox's natural
-     * width as exactly {@code getBoxSize(font) + 4 + font.width(message)}.
-     */
-    static int labelMaxWidth(int screenWidth, Font font) {
-        return rowMaxWidth(screenWidth) - Checkbox.getBoxSize(font) - CHECKBOX_LABEL_SPACING;
+    /** What a slot's tooltip and the details box say about an item. */
+    static List<String> details(CheckoutRow row) {
+        List<String> details = new ArrayList<>();
+        details.add("Tier " + row.item().tier());
+        details.add("Quantity " + row.item().quantity());
+        if (!row.eligible()) {
+            details.add("Cannot check out: " + row.reason());
+        }
+        return details;
     }
 
     /**
@@ -1430,7 +1218,7 @@ public class CheckoutTab implements VaultTab {
 
     /** The rows the window currently puts on screen. */
     List<CheckoutRow> visibleRows() {
-        return rows.subList(scrollOffset, scrollOffset + visibleCount);
+        return rows.subList(scrollOffset, scrollOffset + Chest.shown(scrollOffset, rows.size(), capacity));
     }
 
     /**
@@ -1449,40 +1237,30 @@ public class CheckoutTab implements VaultTab {
     }
 
     /**
-     * Rows that fit between the first row and the strip reserved for "Back to
-     * Game", less the ones held back for the status line.
-     *
-     * <p>Takes the height rather than the screen so {@code CheckoutTabTest} can
-     * check the budget without a live game.
-     */
-    static int rowCapacity(int screenHeight) {
-        int fits = (screenHeight - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
-        return Math.max(0, fits - STATUS_RESERVED_ROWS);
-    }
-
-    /**
-     * Moves the window by whole rows on a wheel turn. Returns whether the event
-     * was consumed, so a vault that fits on screen — and the Claim view, which
-     * has no rows at all — leaves the wheel to whatever else might want it.
+     * The wheel moves the grid a line at a time.
      *
      * <p>Only the sign of {@code scrollY} is used: a mouse reports ±1 per notch
-     * but a trackpad reports arbitrary fractions, and a fractional row has no
-     * meaning when a row is a checkbox.
+     * but a trackpad reports arbitrary fractions.
      */
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (scrollY == 0) {
             return false;
         }
-        int delta = scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH;
-        int target = ScrollWindow.clamp(scrollOffset + delta, rows.size(), visibleCount);
+        int delta = (scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH) * columns;
+        int total = showingSelection ? rows.size() : sessionItems().size();
+        int target = Chest.clampOffset(scrollOffset + delta, total, capacity, columns);
         if (target == scrollOffset) {
             return false;
         }
         scrollOffset = target;
         VaultScreen currentScreen = this.screen;
         if (currentScreen != null) {
-            buildRows(currentScreen);
+            if (showingSelection) {
+                buildRows(currentScreen);
+            } else {
+                buildSessionSlots(currentScreen);
+            }
         }
         return true;
     }
@@ -1589,6 +1367,8 @@ public class CheckoutTab implements VaultTab {
         VaultScreen currentScreen = this.screen;
         if (currentScreen != null) {
             clearSelectionWidgets(currentScreen);
+            capacity = currentScreen.chest().cells();
+            buildSessionSlots(currentScreen);
             addClaimButton(currentScreen);
         }
     }
@@ -1600,10 +1380,7 @@ public class CheckoutTab implements VaultTab {
      * selection left worth preserving.
      */
     private void clearSelectionWidgets(VaultScreen screen) {
-        for (Checkbox stale : rowCheckboxes) {
-            screen.removeWidget(stale);
-        }
-        rowCheckboxes.clear();
+        removeSlots(screen);
         if (startButton != null) {
             screen.removeWidget(startButton);
             startButton = null;
@@ -1614,7 +1391,7 @@ public class CheckoutTab implements VaultTab {
         }
         rows = List.of();
         selectedIds.clear();
-        visibleCount = 0;
+        capacity = 0;
         scrollOffset = 0;
     }
 
@@ -1624,30 +1401,6 @@ public class CheckoutTab implements VaultTab {
     // above, the first row below, the scrollbar gutter to the right on the
     // narrowest window) are only visible while playing.
     // ------------------------------------------------------------------
-
-    static int controlLineTop() {
-        return CONTROL_Y;
-    }
-
-    static int controlLineBottom() {
-        return CONTROL_Y + CONTROL_HEIGHT;
-    }
-
-    static int rowStartY() {
-        return ROW_START_Y;
-    }
-
-    static int startButtonRight() {
-        return ROW_X + START_BUTTON_WIDTH;
-    }
-
-    static int tierHelpLeft() {
-        return startButtonRight() + TIER_HELP_GAP;
-    }
-
-    static int tierHelpRight() {
-        return tierHelpLeft() + TierHelp.WIDTH;
-    }
 
     // ------------------------------------------------------------------
     // Package-private accessors for CheckoutTabTest. renderExtra and the
@@ -3354,75 +3107,40 @@ public class CheckoutTab implements VaultTab {
         if (currentScreen == null) {
             return;
         }
-        if (loading) {
-            // Neither view is known yet, and on a rebuild (a tab switch away
-            // and back, a resize) showingSelection/rows may still hold the
-            // *previous* fetch's answer until applyOutcome overwrites them —
-            // rendering through either branch below during that window would
-            // show a stale, checkbox-less scrollbar or a claim view for a
-            // session that may no longer be the active one. The centred
-            // layout is reused here (rather than renderSelection's) since it
-            // is the more neutral of the two: the selection view's rows have
-            // nothing to scroll yet either way.
-            renderCenteredStatus(graphics, currentScreen);
-            return;
+        Chest chest = currentScreen.chest();
+        chest.drawEmptySlots(graphics, rowSlots.size());
+        if (!loading && showingSelection) {
+            chest.drawScrollbar(graphics, scrollOffset, capacity, rows.size(), columns);
+            drawFocus(graphics, currentScreen, chest);
+        } else if (!rowSlots.isEmpty()) {
+            chest.drawScrollbar(graphics, scrollOffset, capacity, sessionItems().size(), columns);
+            chest.drawDetail(graphics, currentScreen.font(), null, "Claim gives you everything shown here.");
         }
-        if (showingSelection) {
-            renderSelection(graphics, currentScreen);
-            return;
-        }
-        renderCenteredStatus(graphics, currentScreen);
+        chest.drawStatus(graphics, currentScreen.font(), List.of(new Chest.Status(statusMessage, Chest.TEXT)));
     }
 
-    /**
-     * The claim view's chrome, and — since issue #46's second pass — the
-     * loading state too: a status line centred under where the Claim button
-     * sits (or would sit). Word-wrapped for LinkTab/ImportTab's reason: the
-     * failure branches put a whole {@code VaultApiException} message
-     * ("vault API error 500: <body>") in here, which would otherwise run off
-     * both edges.
-     */
-    private void renderCenteredStatus(GuiGraphicsExtractor graphics, VaultScreen screen) {
-        if (statusMessage.isEmpty()) {
+    private void drawFocus(GuiGraphicsExtractor graphics, VaultScreen screen, Chest chest) {
+        List<CheckoutRow> visible = visibleRows();
+        for (int i = 0; i < rowSlots.size() && i < visible.size(); i++) {
+            if (rowSlots.get(i).isHovered()) {
+                focusId = visible.get(i).item().id();
+            }
+        }
+        for (CheckoutRow row : rows) {
+            if (focusId != null && !focusId.equals(row.item().id())) {
+                continue;
+            }
+            VaultApiClient.CanonicalItem item = row.item();
+            int y = chest.drawDetail(graphics, screen.font(),
+                ItemIcons.of(item.nativeItemId(), item.tags()), ItemDisplay.name(item));
+            for (String line : details(row)) {
+                int lines = Chest.drawWrapped(graphics, screen.font(), line, chest.detailX() + 4, y,
+                    chest.detailWidth() - 8, (chest.gridBottom() - y) / Chest.LINE, Chest.TEXT);
+                y += lines * Chest.LINE;
+            }
             return;
         }
-        int wrapWidth = statusWrapWidth(screen.width);
-        graphics.textWithWordWrap(
-            screen.font(),
-            Component.literal(statusMessage),
-            screen.width / 2 - wrapWidth / 2,
-            screen.height / 2 + STATUS_Y_OFFSET,
-            wrapWidth,
-            OPAQUE_WHITE
-        );
+        chest.drawDetail(graphics, screen.font(), null, "");
     }
 
-    /**
-     * The selection view's own chrome: the scroll indicator and a status line
-     * under the last row. Left-aligned with the rows rather than centred like the
-     * claim view's, since it annotates a list that starts at {@link #ROW_X}
-     * — the same placement {@link ImportTab} uses for the same reason.
-     *
-     * <p>The rows themselves are {@link Checkbox} widgets and draw themselves.
-     */
-    private void renderSelection(GuiGraphicsExtractor graphics, VaultScreen screen) {
-        ScrollWindow.draw(graphics, screen.width, ROW_START_Y,
-            visibleCount * ROW_HEIGHT, scrollOffset, visibleCount, rows.size());
-
-        if (statusMessage.isEmpty()) {
-            return;
-        }
-        graphics.textWithWordWrap(
-            screen.font(),
-            Component.literal(statusMessage),
-            ROW_X,
-            ROW_START_Y + visibleCount * ROW_HEIGHT + STATUS_TOP_GAP,
-            statusWrapWidth(screen.width),
-            OPAQUE_WHITE
-        );
-    }
-
-    private static int statusWrapWidth(int screenWidth) {
-        return Math.min(STATUS_MAX_WIDTH, Math.max(STATUS_MIN_WIDTH, screenWidth - 2 * STATUS_SIDE_MARGIN));
-    }
 }

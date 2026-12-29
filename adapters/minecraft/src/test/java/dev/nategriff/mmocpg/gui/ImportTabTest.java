@@ -1473,34 +1473,6 @@ class ImportTabTest {
     // Layout budget
     // ------------------------------------------------------------------
 
-    /**
-     * Rows have to fit between the control line and the strip reserved for
-     * "Back to Game", with room left for the status line — which on this tab
-     * routinely wraps to two lines, since it lists every rejection reason.
-     */
-    @Test
-    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 64 (first row) + 6*20 (rows) + 34 (reserved) = 218 -> 6 rows fit, 4 offered.
-        assertEquals(4, ImportTab.rowCapacity(218));
-        assertEquals(0, ImportTab.rowCapacity(100), "a window too short offers no rows");
-        assertEquals(0, ImportTab.rowCapacity(0), "and a degenerate height must not go negative");
-    }
-
-    /**
-     * The control line sits in the gap between the tab bar (bottom edge y=40)
-     * and the first row, and must clear the scrollbar gutter on the narrowest
-     * window Minecraft's GUI scaling produces. Collisions here are only visible
-     * while playing, which is exactly what makes them worth pinning.
-     */
-    @Test
-    void theControlLineFitsBetweenTheTabBarAndTheRows() {
-        assertTrue(ImportTab.controlLineTop() >= 40, "the control line must clear the tab bar");
-        assertTrue(ImportTab.controlLineBottom() <= ImportTab.rowStartY(),
-            "and must sit entirely above the first row");
-        assertTrue(ImportTab.sendButtonRight() <= ScrollWindow.left(320),
-            "the send button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-    }
-
     @Test
     void onAServerThatDoesTheVaultWorkNothingIsRemovedOrSent() {
         importServer(id -> 200);

@@ -246,15 +246,12 @@ import java.util.function.Consumer;
  *
  * <h2>Scrolling</h2>
  *
- * <p>Only {@link #rowCapacity} rows fit above the close button, and a shop with
- * more listings than that used to end in "...and N more (resize to see them)" —
- * useless advice in a fullscreen game. {@link #scrollOffset} is the index of the
- * listing drawn on the first row, so the rows are a moving window
- * ({@link #visibleListings}) over the listing set rather than its head, and the
- * wheel moves it via {@link #mouseScrolled}. The clamping and the scrollbar
- * geometry live in {@link ScrollWindow}, shared with {@link ImportTab}, which
- * grew the same kind of list for issue #33; the static seams below stay here so
- * {@code ShopTabTest} can keep asserting what <em>this</em> tab's window does.
+ * <p>Each listing is a slot in the grid, and the chosen one's prices, Buy and
+ * Sell are in the box beside it. A shop with more listings than the grid holds
+ * scrolls: {@link #scrollOffset} is the listing in the first slot, so the slots
+ * are a moving window ({@link #visibleListings}) over the set, and the wheel
+ * moves it via {@link #mouseScrolled}. The arithmetic is {@link Chest} and
+ * {@link ScrollWindow}.
  *
  * <p>Unlike everything above, {@code scrollOffset} is a plain instance field.
  * The static fields are static because a trade dispatched by one {@code ShopTab}
@@ -265,18 +262,15 @@ import java.util.function.Consumer;
  * the player's place — {@code build} re-clamps it, which is what stops a resize
  * that shrinks the window from leaving the view scrolled past the end.
  *
- * <p>Moving the window rebuilds the row buttons rather than relabelling them,
- * because a button <em>is</em> its listing here: the subcategory is baked into
- * its press handler and into the {@link #inFlight} / {@link #tradeButtons} key
- * it was registered under. Reusing a button for a different row would silently
- * re-point both. {@link #buildRows} is therefore the single place rows are
- * created, called from {@code build} and again from every scroll that changes
- * the offset, and it re-establishes exactly the invariant {@code build} always
- * did: {@code tradeButtons} maps each visible key to the button now showing it,
- * and a row whose request is still outstanding comes back disabled. A row that
- * scrolls out of view has its button removed from the screen, which is the case
- * {@link #finishTrade}'s fallback already covers — the widget it re-enables is
- * no longer in any render or input path.
+ * <p>Moving the window, or choosing another listing, rebuilds the slots and
+ * buttons rather than relabelling them, because a button <em>is</em> its
+ * listing: the subcategory is baked into its press handler and into the {@link
+ * #inFlight} / {@link #tradeButtons} key it was registered under. {@link
+ * #buildRows} is the single place they are created, and it keeps the invariant:
+ * {@code tradeButtons} maps each shown key to the button now showing it, and one
+ * whose request is still outstanding comes back disabled. A button that is
+ * replaced is taken off the screen, which is the case {@link #finishTrade}'s
+ * fallback already covers.
  *
  * <h2>Quantity selector</h2>
  *
@@ -293,7 +287,7 @@ import java.util.function.Consumer;
  *
  * <p>{@link #selectQuantity} is the single place the choice changes, and like
  * a scroll it never touches the vault: it only updates the field and rebuilds
- * the quantity buttons (for the new selection state) and the row buttons (for
+ * the quantity buttons (for the new selection state) and the trade buttons (for
  * their now-stale "Sell 1"/"Buy 1" labels), reusing {@link #buildRows} exactly
  * as {@link #mouseScrolled} does rather than re-fetching {@link #listings}.
  * The active quantity's button is disabled rather than relabelled — the same
@@ -353,21 +347,7 @@ import java.util.function.Consumer;
  *       rather than assuming it never could be.</li>
  * </ul>
  *
- * <p>The button shares the quantity selector's line rather than taking one of
- * its own, so nothing below it had to move: {@link #ROW_START_Y} and
- * {@link #rowCapacity} are untouched by this change. The placement clears the
- * tab bar above it (bottom edge y=40, versus this line's y=42), the first
- * listing row below it ({@link #quantitySelectorBottom} at 58, versus
- * {@link #ROW_START_Y}, then 64) and — the one that is not obvious by eye — the
- * scrollbar gutter to its right, with 14px to spare at the 320px minimum
- * width Minecraft's GUI scaling produces. {@code ShopTabTest} pins all three,
- * since a collision there is only visible while playing.
- *
- * <p>{@link #ROW_START_Y} itself later moved, from 64 to 82 — see the Sell
- * source section below — but that change added a whole new line between this
- * one and the rows rather than touching this button's own placement, so
- * every number in the paragraph above besides {@link #ROW_START_Y}'s is still
- * exactly as it reads.
+ * <p>The button is on the panel's bottom row, beside "Back to Game".
  *
  * <h2>Sell source</h2>
  *
@@ -400,25 +380,8 @@ import java.util.function.Consumer;
  * toggle is worth more than defaulting to the fix, especially since Vault
  * mode still works correctly for anything actually imported.
  *
- * <p>{@link #buildSellSourceSelector} is {@link #buildQuantitySelector}'s
- * sibling — same two-labelled-buttons-one-disabled shape — but it could not
- * share that method's line: {@link #inventorySellButtonRight} already sits
- * only 14px short of the scrollbar gutter at the 320px minimum width (see
- * the paragraph above), and a third control's minimum readable width does
- * not fit in what is left. So it takes a new line of its own, between the
- * quantity selector and the rows, which is what actually moved {@link
- * #ROW_START_Y} from 64 to 82 — 16px for the new line's buttons plus the same
- * 6px gap {@link #ROW_START_Y} already kept above the old first row. {@link
- * #rowCapacity} shrinks by one row on the narrowest windows as a result,
- * which {@code ShopTabTest}'s row-capacity test now pins at the new numbers.
- *
- * <p>The toggle's buttons are labelled with the bare option name ({@link
- * SellSource#label}: "Vault", "Inventory") rather than "Sell: Vault" / "Sell:
- * Inventory" — the terser pair is what actually fits both buttons plus their
- * gap inside the same 320px budget the line above already had to satisfy,
- * and it matches this tab's existing convention of unlabelled, self-
- * describing button text ({@link #QUANTITY_OPTIONS}'s "x1"/"x16"/"x64" carry
- * no separate "Quantity:" caption either).
+ * <p>The toggle shares the line above the grid with the quantity buttons, and
+ * its buttons carry the bare option name ({@link SellSource#label}).
  *
  * <p>Selling from Inventory needs one thing Vault mode never did: a native
  * item id to filter the inventory scan against, since a row only knows its
@@ -522,20 +485,6 @@ import java.util.function.Consumer;
  * was chosen over a finer-grained per-slot lock.
  */
 public class ShopTab implements VaultTab {
-    /**
-     * Rows start below the quantity selector and the sell-source toggle
-     * rather than right under the tab bar (whose buttons occupy y=20..40 in
-     * {@link VaultScreen}) now that both sit between the two — see {@link
-     * #QUANTITY_SELECTOR_Y} and {@link #SELL_SOURCE_SELECTOR_Y}, and the
-     * class javadoc's Sell source section for why this moved from 64 to 82.
-     */
-    private static final int ROW_START_Y = 82;
-    private static final int ROW_HEIGHT = 22;
-    private static final int SELL_BUTTON_X = 20;
-    private static final int BUY_BUTTON_X = 90;
-    private static final int TRADE_BUTTON_WIDTH = 60;
-    private static final int TRADE_BUTTON_HEIGHT = 18;
-    private static final int LABEL_X = 160;
 
     /**
      * Quantities offered by the toggle row; order fixes the buttons' left-to-
@@ -545,59 +494,13 @@ public class ShopTab implements VaultTab {
      * conversion on its way into a trade call.
      */
     private static final long[] QUANTITY_OPTIONS = {1L, 16L, 64L};
-    /** Sits in the gap between the tab bar (bottom edge y=40) and {@link #ROW_START_Y}. */
-    private static final int QUANTITY_SELECTOR_Y = 42;
-    private static final int QUANTITY_BUTTON_WIDTH = 40;
-    private static final int QUANTITY_BUTTON_HEIGHT = 16;
-    private static final int QUANTITY_BUTTON_GAP = 4;
 
-    /**
-     * Gap between the last quantity toggle and the sell-from-inventory button,
-     * which shares that line rather than claiming one of its own — see the
-     * class javadoc's Selling from inventory section for the pixel budget this
-     * placement is checked against.
-     */
-    private static final int INVENTORY_SELL_BUTTON_GAP = 8;
+
+
+    private static final int QUANTITY_BUTTON_WIDTH = 32;
+    private static final int QUANTITY_BUTTON_STEP = 34;
+    private static final int SELL_SOURCE_LEFT = 112;
     private static final int INVENTORY_SELL_BUTTON_WIDTH = 140;
-
-    /**
-     * The sell-source toggle (issue #57) sits on its own line below the
-     * quantity selector rather than squeezed onto its 42px line — see the
-     * class javadoc's Sell source section for why there was no room left
-     * there at the narrowest supported width. The 2px gap below the quantity
-     * selector's bottom edge matches the gap {@link #QUANTITY_SELECTOR_Y}
-     * itself leaves below the tab bar.
-     */
-    private static final int SELL_SOURCE_SELECTOR_Y = QUANTITY_SELECTOR_Y + QUANTITY_BUTTON_HEIGHT + 2;
-    /**
-     * Wide enough for {@link SellSource#label}'s longest value ("Inventory")
-     * with room to spare, at the same rough px-per-character budget {@link
-     * #INVENTORY_SELL_BUTTON_WIDTH} uses for "Sell inventory" — see the class
-     * javadoc's Sell source section for why the labels themselves are bare
-     * option names rather than "Sell: "-prefixed.
-     */
-    private static final int SELL_SOURCE_BUTTON_WIDTH = 90;
-    private static final int SELL_SOURCE_BUTTON_HEIGHT = 16;
-    private static final int SELL_SOURCE_BUTTON_GAP = 4;
-    /** Nudges the row label down to sit on the buttons' vertical centre. */
-    private static final int LABEL_Y_OFFSET = 5;
-    /**
-     * Baseline-to-baseline spacing for the stacked status lines under the rows.
-     * Minecraft's font is 9px tall, so this is that plus a pixel of leading.
-     */
-    private static final int STATUS_LINE_HEIGHT = 10;
-    /**
-     * Vertical space kept clear at the bottom for {@code VaultScreen}'s "Back to
-     * Game" button, whose top edge sits at {@code height - 26}. Same budget
-     * {@link MyVaultTab} uses, and it matters more here than there: these rows are
-     * clickable widgets, so a row drawn past the bottom would not merely look
-     * wrong, it would sit on top of the close button and steal its clicks.
-     */
-    private static final int BOTTOM_RESERVED = 34;
-    private static final int COLOR_TEXT = 0xFFFFFFFF;
-    private static final int COLOR_MUTED = 0xFFAAAAAA;
-    private static final int COLOR_SUCCESS = 0xFFAAFFAA;
-    private static final int COLOR_ERROR = 0xFFFF5555;
 
     private static final String GAME_ID = "minecraft";
 
@@ -722,14 +625,16 @@ public class ShopTab implements VaultTab {
      * InventorySellResult} already uses for the same reason.
      */
     enum SellSource {
-        VAULT("Vault"),
-        INVENTORY("Inventory");
+        VAULT("Vault", 50),
+        INVENTORY("Inventory", 66);
 
-        /** The toggle button's text for this option — see {@link #SELL_SOURCE_BUTTON_WIDTH}. */
+        /** The toggle button's text for this option. */
         final String label;
+        final int width;
 
-        SellSource(String label) {
+        SellSource(String label, int width) {
             this.label = label;
+            this.width = width;
         }
     }
 
@@ -876,6 +781,10 @@ public class ShopTab implements VaultTab {
      * step with the buttons they annotate.
      */
     private int visibleCount;
+    /** Slots in a row: 1 until {@link #build}, so that the window moves one listing at a time. */
+    private int columns = 1;
+    /** The listing whose details and buttons are shown, as an index into {@link #listings}. */
+    private int chosen;
 
     /**
      * Index into {@link #listings} of the row drawn first. Per-instance on
@@ -909,6 +818,7 @@ public class ShopTab implements VaultTab {
      * whether or not something later re-registers its key.
      */
     private final List<Button> rowButtons = new ArrayList<>();
+    private final List<SlotButton> rowSlots = new ArrayList<>();
 
     /** The quantity toggle buttons currently on screen, so {@link #selectQuantity} can rebuild them. */
     private final List<Button> quantityButtons = new ArrayList<>();
@@ -1012,6 +922,9 @@ public class ShopTab implements VaultTab {
         visibleCount = 0;
         scrollOffset = 0;
         rowButtons.clear();
+        rowSlots.clear();
+        columns = Chest.COLUMNS;
+        chosen = 0;
         tradeButtons.clear();
         statusMessage = "";
         statusIsError = false;
@@ -1095,15 +1008,14 @@ public class ShopTab implements VaultTab {
         }
 
         VaultScreen currentScreen = this.screen;
-        // rowCapacity needs a real screen's height; a test that calls
+        // The grid needs a real screen's size; a test that calls
         // fetchListing directly (screen still null) gets "show everything"
         // instead, so tests can assert against the fetched listings the same
         // way layoutForTests already lets them.
-        int capacity = currentScreen != null ? rowCapacity(currentScreen.height) : listings.size();
-        visibleCount = Math.min(listings.size(), capacity);
+        visibleCount = currentScreen != null ? currentScreen.chest().cells() : listings.size();
         // A re-layout that shrank the window (or a shop that came back shorter)
         // must not leave the view parked past the end of the list.
-        scrollOffset = clampScroll(scrollOffset, listings.size(), visibleCount);
+        scrollOffset = Chest.clampOffset(scrollOffset, listings.size(), visibleCount, columns);
         if (currentScreen != null) {
             buildRows(currentScreen);
         }
@@ -1131,12 +1043,8 @@ public class ShopTab implements VaultTab {
             // how runInventorySell disables it after a run that sold something,
             // the same way ImportTab's does.
             this::startInventorySell
-        ).bounds(
-            inventorySellButtonLeft(),
-            QUANTITY_SELECTOR_Y,
-            INVENTORY_SELL_BUTTON_WIDTH,
-            QUANTITY_BUTTON_HEIGHT
-        ).build();
+        ).bounds(screen.chest().innerLeft(), screen.chest().bottomRowY(), INVENTORY_SELL_BUTTON_WIDTH,
+            Chest.BUTTON_HEIGHT).build();
         // A run dispatched before this rebuild is still outstanding, so the
         // fresh button must come back disabled rather than clickable again —
         // see inventorySellInFlight.
@@ -1146,51 +1054,12 @@ public class ShopTab implements VaultTab {
     }
 
     /**
-     * Left edge of the sell-from-inventory button: clear of the quantity
-     * toggles it shares a line with.
-     *
-     * <p>This and the four helpers below exist so {@code ShopTabTest} can check
-     * the placement arithmetic without a live screen — the collisions that
-     * matter here (the scrollbar gutter on the narrowest window, the first
-     * listing row) are the kind that only show up when someone is actually
-     * playing, which is exactly the kind of thing worth pinning in a test.
-     */
-    static int inventorySellButtonLeft() {
-        return quantitySelectorRight() + INVENTORY_SELL_BUTTON_GAP;
-    }
-
-    static int inventorySellButtonRight() {
-        return inventorySellButtonLeft() + INVENTORY_SELL_BUTTON_WIDTH;
-    }
-
-    /**
      * Multiplies a per-unit price by the selected quantity.
      * Package-private so tests can verify the multiplication without a live screen.
      * Both operands are {@code long} to match the trade API and avoid narrowing.
      */
     static long totalPrice(long unitPrice, long quantity) {
         return unitPrice * quantity;
-    }
-
-    /** Right edge of the last quantity toggle. */
-    static int quantitySelectorRight() {
-        return SELL_BUTTON_X
-            + QUANTITY_OPTIONS.length * (QUANTITY_BUTTON_WIDTH + QUANTITY_BUTTON_GAP)
-            - QUANTITY_BUTTON_GAP;
-    }
-
-    /** Bottom edge of the selector line, which the inventory button shares. */
-    static int quantitySelectorBottom() {
-        return QUANTITY_SELECTOR_Y + QUANTITY_BUTTON_HEIGHT;
-    }
-
-    static int rowStartY() {
-        return ROW_START_Y;
-    }
-
-    /** Left edge of the scrollbar gutter for a given screen width. */
-    static int scrollbarLeft(int screenWidth) {
-        return ScrollWindow.left(screenWidth);
     }
 
     /**
@@ -1205,10 +1074,10 @@ public class ShopTab implements VaultTab {
         }
         quantityButtons.clear();
 
-        int x = SELL_BUTTON_X;
+        int x = screen.chest().innerLeft();
         for (long quantity : QUANTITY_OPTIONS) {
             Button button = Button.builder(Component.literal("x" + quantity), b -> selectQuantity(quantity))
-                .bounds(x, QUANTITY_SELECTOR_Y, QUANTITY_BUTTON_WIDTH, QUANTITY_BUTTON_HEIGHT)
+                .bounds(x, screen.chest().controlsY(), QUANTITY_BUTTON_WIDTH, Chest.BUTTON_HEIGHT)
                 .build();
             // The active quantity's button is disabled rather than relabelled —
             // the same "not a click that does anything right now" language the
@@ -1217,7 +1086,7 @@ public class ShopTab implements VaultTab {
             button.active = quantity != selectedQuantity;
             quantityButtons.add(button);
             screen.addRenderableWidget(button);
-            x += QUANTITY_BUTTON_WIDTH + QUANTITY_BUTTON_GAP;
+            x += QUANTITY_BUTTON_STEP;
         }
     }
 
@@ -1256,10 +1125,10 @@ public class ShopTab implements VaultTab {
         }
         sellSourceButtons.clear();
 
-        int x = SELL_BUTTON_X;
+        int x = screen.chest().innerLeft() + SELL_SOURCE_LEFT;
         for (SellSource option : SellSource.values()) {
             Button button = Button.builder(Component.literal(option.label), b -> selectSellSource(option))
-                .bounds(x, SELL_SOURCE_SELECTOR_Y, SELL_SOURCE_BUTTON_WIDTH, SELL_SOURCE_BUTTON_HEIGHT)
+                .bounds(x, screen.chest().controlsY(), option.width, Chest.BUTTON_HEIGHT)
                 .build();
             // Same "not a click that does anything right now" language as the
             // quantity selector: the active option is disabled, the other stays
@@ -1267,25 +1136,8 @@ public class ShopTab implements VaultTab {
             button.active = option != sellSource;
             sellSourceButtons.add(button);
             screen.addRenderableWidget(button);
-            x += SELL_SOURCE_BUTTON_WIDTH + SELL_SOURCE_BUTTON_GAP;
+            x += option.width + 2;
         }
-    }
-
-    /** Top edge of the sell-source toggle line. Package-private for {@code ShopTabTest}. */
-    static int sellSourceSelectorY() {
-        return SELL_SOURCE_SELECTOR_Y;
-    }
-
-    /** Right edge of the last sell-source toggle button. Package-private for {@code ShopTabTest}. */
-    static int sellSourceSelectorRight() {
-        return SELL_BUTTON_X
-            + SellSource.values().length * (SELL_SOURCE_BUTTON_WIDTH + SELL_SOURCE_BUTTON_GAP)
-            - SELL_SOURCE_BUTTON_GAP;
-    }
-
-    /** Bottom edge of the sell-source toggle line. Package-private for {@code ShopTabTest}. */
-    static int sellSourceSelectorBottom() {
-        return SELL_SOURCE_SELECTOR_Y + SELL_SOURCE_BUTTON_HEIGHT;
     }
 
     /**
@@ -1307,36 +1159,52 @@ public class ShopTab implements VaultTab {
         }
     }
 
-    /**
-     * Replaces the row buttons with the ones the current {@link #scrollOffset}
-     * calls for. Called from {@link #applyListing} — where the removals are
-     * usually no-ops, since the screen cleared its widget set before {@link
-     * #build} kicked off the fetch that led here — and from every scroll that
-     * moves the window, where they are not.
-     */
+    /** Takes the window's slots and the chosen listing's buttons off the screen and puts the current ones on. */
     private void buildRows(VaultScreen screen) {
         for (Button stale : rowButtons) {
             screen.removeWidget(stale);
         }
         rowButtons.clear();
-        // The buttons this map pointed at are no longer on the screen; only
-        // inFlight carries over.
+        rowSlots.forEach(screen::removeWidget);
+        rowSlots.clear();
+        // Cleared here as well as in build(): a choice or a scroll rebuilds the
+        // buttons without build() ever running, and the stale Buttons must not
+        // stay reachable through the map.
         tradeButtons.clear();
 
-        int y = ROW_START_Y;
-        for (VaultApiClient.ShopListing listing : visibleListings()) {
-            String subcategory = listing.subcategory();
-            addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell " + selectedQuantity, SELL_BUTTON_X, y,
-                b -> onSellPressed(subcategory, b));
-            addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy " + selectedQuantity, BUY_BUTTON_X, y,
-                b -> onBuyPressed(subcategory, b));
-            y += ROW_HEIGHT;
+        Chest chest = screen.chest();
+        List<VaultApiClient.ShopListing> visible = visibleListings();
+        for (int cell = 0; cell < visible.size(); cell++) {
+            VaultApiClient.ShopListing listing = visible.get(cell);
+            int index = scrollOffset + cell;
+            SlotButton slot = new SlotButton(chest.cellX(cell), chest.cellY(cell), listing.subcategory(),
+                ItemIcons.of(listing.nativeItemId()), 1, false, index == chosen, prices(listing), pressed -> {
+                    chosen = index;
+                    buildRows(screen);
+                });
+            rowSlots.add(slot);
+            screen.addRenderableWidget(slot);
         }
+
+        if (chosen >= listings.size()) {
+            return;
+        }
+        String subcategory = listings.get(chosen).subcategory();
+        addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy " + selectedQuantity, chest, chest.detailButtonY(0, 2),
+            b -> onBuyPressed(subcategory, b));
+        addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell " + selectedQuantity, chest, chest.detailButtonY(1, 2),
+            b -> onSellPressed(subcategory, b));
     }
 
-    private void addTradeButton(VaultScreen screen, String key, String label, int x, int y, Button.OnPress onPress) {
+    private List<String> prices(VaultApiClient.ShopListing listing) {
+        return List.of(
+            "Sell " + selectedQuantity + ": " + totalPrice(listing.sellPrice(), selectedQuantity),
+            "Buy " + selectedQuantity + ": " + totalPrice(listing.buyPrice(), selectedQuantity));
+    }
+
+    private void addTradeButton(VaultScreen screen, String key, String label, Chest chest, int y, Button.OnPress onPress) {
         Button button = Button.builder(Component.literal(label), onPress)
-            .bounds(x, y, TRADE_BUTTON_WIDTH, TRADE_BUTTON_HEIGHT)
+            .bounds(chest.detailX() + 4, y, chest.detailWidth() - 8, Chest.BUTTON_HEIGHT)
             .build();
         // A request dispatched before this rebuild is still running, so this row
         // must come back disabled rather than clickable again.
@@ -1354,24 +1222,7 @@ public class ShopTab implements VaultTab {
      * <p>Package-private for {@code ShopTabTest}.
      */
     List<VaultApiClient.ShopListing> visibleListings() {
-        return listings.subList(scrollOffset, scrollOffset + visibleCount);
-    }
-
-    /**
-     * Rows that fit above the close button, less one kept back for the status
-     * line so a full listing cannot push that text into the reserved strip.
-     *
-     * <p>Takes the height rather than the screen so {@code ShopTabTest} can check
-     * the budget without a live game.
-     */
-    static int rowCapacity(int screenHeight) {
-        int fits = (screenHeight - ROW_START_Y - BOTTOM_RESERVED) / ROW_HEIGHT;
-        return Math.max(0, fits - 1);
-    }
-
-    /** Keeps the window inside the list: never negative, never past the last full page. */
-    private static int clampScroll(int offset, int listingCount, int visibleCount) {
-        return ScrollWindow.clamp(offset, listingCount, visibleCount);
+        return listings.subList(scrollOffset, scrollOffset + Chest.shown(scrollOffset, listings.size(), visibleCount));
     }
 
     /**
@@ -1388,8 +1239,8 @@ public class ShopTab implements VaultTab {
         if (scrollY == 0) {
             return false;
         }
-        int rows = scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH;
-        int target = clampScroll(scrollOffset + rows, listings.size(), visibleCount);
+        int rows = (scrollY > 0 ? -ScrollWindow.ROWS_PER_NOTCH : ScrollWindow.ROWS_PER_NOTCH) * columns;
+        int target = Chest.clampOffset(scrollOffset + rows, listings.size(), visibleCount, columns);
         if (target == scrollOffset) {
             return false;
         }
@@ -2813,6 +2664,7 @@ public class ShopTab implements VaultTab {
         this.listings = listings;
         this.visibleCount = visibleCount;
         this.scrollOffset = 0;
+        this.chosen = 0;
         this.selectedQuantity = QUANTITY_OPTIONS[0];
         this.sellSource = SellSource.VAULT;
         this.listingsLoading = false;
@@ -2828,54 +2680,44 @@ public class ShopTab implements VaultTab {
         if (currentScreen == null) {
             return;
         }
+
+        Chest chest = currentScreen.chest();
+        chest.drawEmptySlots(graphics, rowSlots.size());
         if (listingsLoading) {
-            // listings/visibleCount are both reset to empty for the duration
-            // (see build()), so without this branch the loop and the "no
-            // listings" status line below would draw an empty shop rather
-            // than a loading one — indistinguishable from a genuinely empty
-            // shop, which is exactly the "looks stale/broken" state issue
-            // #46's second pass asks build() not to leave the player in.
-            graphics.text(currentScreen.font(), Component.literal(LOADING_MESSAGE), SELL_BUTTON_X, ROW_START_Y, COLOR_MUTED);
+            chest.drawDetail(graphics, currentScreen.font(), null, "");
+            chest.drawStatus(graphics, currentScreen.font(),
+                List.of(new Chest.Status(LOADING_MESSAGE, Chest.MUTED)));
             return;
         }
+        chest.drawScrollbar(graphics, scrollOffset, visibleCount, listings.size(), columns);
+        drawChosen(graphics, currentScreen, chest);
 
-        int y = ROW_START_Y;
-        for (VaultApiClient.ShopListing listing : visibleListings()) {
-            long totalSellPrice = totalPrice(listing.sellPrice(), selectedQuantity);
-            long totalBuyPrice = totalPrice(listing.buyPrice(), selectedQuantity);
-            String row = listing.subcategory()
-                + " — sell " + totalSellPrice
-                + " / buy " + totalBuyPrice;
-            graphics.text(currentScreen.font(), Component.literal(row), LABEL_X, y + LABEL_Y_OFFSET, COLOR_TEXT);
-            y += ROW_HEIGHT;
-        }
-
-        drawScrollbar(graphics, currentScreen);
-
-        // Two independent lines rather than one shared one: a row trade and an
-        // inventory run report on different things, and the run is long enough
-        // that overwriting a trade's result partway through it would read as
-        // the trade having been undone.
-        int statusY = y + LABEL_Y_OFFSET;
+        List<Chest.Status> messages = new ArrayList<>();
         if (!statusMessage.isEmpty()) {
-            graphics.text(currentScreen.font(), Component.literal(statusMessage),
-                SELL_BUTTON_X, statusY, statusIsError ? COLOR_ERROR : COLOR_SUCCESS);
-            statusY += STATUS_LINE_HEIGHT;
+            messages.add(new Chest.Status(statusMessage, statusIsError ? Chest.ERROR : Chest.SUCCESS));
         } else if (listings.isEmpty()) {
-            // An empty tab is indistinguishable from a broken one during the
-            // manual checkpoint, so say which this is.
-            graphics.text(currentScreen.font(), Component.literal("The shop has no listings."),
-                SELL_BUTTON_X, statusY, COLOR_MUTED);
-            statusY += STATUS_LINE_HEIGHT;
+            messages.add(new Chest.Status("The shop has no listings.", Chest.MUTED));
         }
-        if (!inventorySellStatus.isEmpty()) {
-            graphics.text(currentScreen.font(), Component.literal(inventorySellStatus),
-                SELL_BUTTON_X, statusY, inventorySellIsError ? COLOR_ERROR : COLOR_SUCCESS);
-        }
+        messages.add(new Chest.Status(inventorySellStatus, inventorySellIsError ? Chest.ERROR : Chest.SUCCESS));
+        chest.drawStatus(graphics, currentScreen.font(), messages);
     }
 
-    private void drawScrollbar(GuiGraphicsExtractor graphics, VaultScreen screen) {
-        ScrollWindow.draw(graphics, screen.width, ROW_START_Y, visibleCount * ROW_HEIGHT,
-            scrollOffset, visibleCount, listings.size());
+    private void drawChosen(GuiGraphicsExtractor graphics, VaultScreen currentScreen, Chest chest) {
+        if (chosen >= listings.size()) {
+            chest.drawDetail(graphics, currentScreen.font(), null, "");
+            return;
+        }
+        VaultApiClient.ShopListing listing = listings.get(chosen);
+        List<String> lines = new ArrayList<>(prices(listing));
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (sellSource == SellSource.INVENTORY && player != null) {
+            long carried = InventoryScanner.scanForImport(player).stream()
+                .filter(stack -> stack.item().nativeItemId().equals(listing.nativeItemId()))
+                .mapToLong(stack -> stack.item().quantity())
+                .sum();
+            lines.add("You carry " + carried);
+        }
+        ServerTab.drawLines(graphics, currentScreen, chest, ItemIcons.of(listing.nativeItemId()),
+            listing.subcategory(), lines, 2);
     }
 }
