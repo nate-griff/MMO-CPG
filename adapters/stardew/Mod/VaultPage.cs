@@ -376,14 +376,10 @@ internal sealed class VaultPage : IClickableMenu
     {
         this.Layout();
         this.DrawBalance(b);
-        foreach (var button in this.buttons)
-        {
-            DrawButton(b, button);
-        }
-
         if (this.adapter.Unavailable is { } reason)
         {
             this.DrawParagraphs(b, new[] { reason });
+            this.DrawButtons(b);
             return;
         }
         switch (this.view)
@@ -399,7 +395,17 @@ internal sealed class VaultPage : IClickableMenu
                 break;
         }
         this.DrawMessage(b);
+        // After the details box, which some of them sit on.
+        this.DrawButtons(b);
         this.DrawTooltip(b);
+    }
+
+    private void DrawButtons(SpriteBatch b)
+    {
+        foreach (var button in this.buttons)
+        {
+            DrawButton(b, button);
+        }
     }
 
     private void DrawBalance(SpriteBatch b)
