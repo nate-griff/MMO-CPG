@@ -95,12 +95,20 @@ internal sealed class VaultTabs
 
     private void Show(GameMenu menu, Added added)
     {
+        var target = menu.pages.IndexOf(added.Page);
+        // Ask before leaving a page, as the game's own tabs do. Crafting says no while a crafted item is on the
+        // pointer: the menu only tidies up the page it closes on, so switching then would lose the item.
+        if (menu.currentTab != target && menu.currentTab < menu.pages.Count
+            && (GameMenu.forcePreventClose || !menu.pages[menu.currentTab].readyToClose()))
+        {
+            return;
+        }
         // Leaving the map takes the game's own tab change, which gives the menu its size back.
         if (menu.currentTab == GameMenu.mapTab)
         {
             menu.changeTab(0, playSound: false);
         }
-        menu.currentTab = menu.pages.IndexOf(added.Page);
+        menu.currentTab = target;
         added.Page.Refresh();
         Game1.playSound("smallSelect");
     }
@@ -127,7 +135,7 @@ internal sealed class VaultTabs
         {
             Game1.activeClickableMenu = new GameMenu(playOpeningSound: false);
         }
-        if (Game1.activeClickableMenu is GameMenu menu && this.Attach(menu) is { } added)
+        if (Game1.activeClickableMenu is GameMenu menu && menu.GetChildMenu() is null && this.Attach(menu) is { } added)
         {
             this.Show(menu, added);
         }

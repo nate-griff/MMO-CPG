@@ -138,7 +138,7 @@ public sealed partial class StardewAdapter
         while (current.Delivery.TryTakeNews(out var news))
         {
             this.game.Tell(news == DeliveryNews.Arrived
-                ? "Your parcel arrived. Open it from the MMO CPG menu."
+                ? "Your parcel arrived. Open it from the Vault tab in the game menu."
                 : "A delivery was called off. Its goods are back in the vault, or held there for its admin.");
         }
     }
