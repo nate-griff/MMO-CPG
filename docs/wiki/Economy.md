@@ -19,7 +19,7 @@ A shared currency sidesteps that for the common case: sell something in one game
 A player has one coin balance (`Wallet`, see [Architecture](Architecture)), shared across every game — not a separate balance per game. Two ways to spend or acquire coins, and a given game adapter can support either, both, or neither depending on what makes sense for it:
 
 1. **Ratio conversion to/from a game's native currency** — e.g. convert vault coins to Fallout caps at a set ratio, or convert caps earned in-game back to coins. Makes sense for games with their own meaningful in-game currency (Fallout's caps). Stardew gold is the exception: it has no exchange with coins ([Decisions](Decisions) #35).
-2. **Direct coin-for-item spend** — buy an allowlisted resource item (e.g. ammo) straight with coins, no native-currency detour. Makes sense for games without a strong native currency of their own (Minecraft, Rust), and is how Stardew will work.
+2. **Direct coin-for-item spend** — buy an allowlisted resource item (e.g. ammo) straight with coins, no native-currency detour. Makes sense for games without a strong native currency of their own (Minecraft, Rust), and is how Stardew works.
 
 Coins are earned by selling allowlisted resources through the [resource shop](#resource-shop) below — there's no other minting path (no faucet, and no buying coins with real money). Coins have no monetary value. The only thing that may ever be paid for is access to the maintainer's own servers, to cover hosting ([Decisions](Decisions) #26).
 
@@ -54,7 +54,7 @@ Each item's `tier` (its 1–10 rarity band, see [Architecture](Architecture)'s `
 
 ### Stardew Valley's default table
 
-Seven crops, normal quality only. The shop lists them, but **no released mod can deliver them yet, so don't spend coins on them.** An operator can change the prices on the admin page.
+Seven crops, normal quality only. The [Stardew mod](Stardew-Adapter) in `v0.3.0` sells and delivers them. It is an early test build, and nobody has yet spent coins across the two games. An operator can change the prices on the admin page.
 
 Since `v0.2.1`, crops are priced by how long they take to grow ([method](https://github.com/nate-griff/MMO-CPG/blob/main/docs/economy/crop-pricing.md)). Each pair is sell / buy.
 

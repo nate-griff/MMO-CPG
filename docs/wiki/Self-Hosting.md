@@ -47,6 +47,10 @@ Players install the mod from the [Releases page](https://github.com/nate-griff/M
 
 Since `v0.2.0`, the same jar can also go on a dedicated Fabric server, so that players need no operator rights. Add the server under **Game servers** on the [Admin Dashboard](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
 
+## Connecting the Stardew mod
+
+Players install the early test build from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and put your vault's address in its `config.json` ([Stardew Adapter](Stardew-Adapter#installing)). It works in singleplayer only.
+
 ## Putting it on the internet
 
 The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudflare Tunnel, …) in front of it that terminates HTTPS and forwards to the vault's `PORT`. Two things to know:
@@ -87,6 +91,8 @@ Then add your Discord user ID to `ADMIN_DISCORD_IDS` and restart. See [Admin Das
 Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<version>` for every tagged release; the `latest` tag only moves on full releases, never on alpha, beta, or release-candidate tags. The default `docker-compose.yml` builds from source rather than pulling the image.
 
 ### Upgrade notes
+
+**Upgrading from `v0.2.1` to `v0.3.0`:** back up, then update the vault. The migration applies on start and keeps your items, coins and links. Update the Minecraft jar on your server and for your players when you like: the `v0.2.1` jar works with this vault. The new screens need the `v0.3.0` vault to show pictures of items waiting in the vault, and on a server, the `v0.3.0` jar there too. Coming from `v0.2.0` or earlier, follow the paragraphs below as well, using the `v0.3.0` files.
 
 **Upgrading from `v0.2.0` to `v0.2.1`:** back up, then update the vault. Updating the mod is optional. Migration `00014` reprices crops by how long they take to grow ([Economy](Economy#stardew-valleys-default-table)); a crop you have edited, added or removed in any game keeps its old prices in every game. Coming from `v0.1.2`, follow the next paragraph with the `v0.2.1` files.
 

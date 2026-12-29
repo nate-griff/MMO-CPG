@@ -2,7 +2,7 @@
 
 The admin dashboard is the operator-only web page for tuning a vault instance's economy and item catalog — vault-slot pricing, what the shop sells and for how much, and which items players can import — without a code change or a redeploy. It's for whoever runs the vault, not for players.
 
-It lives on its own origin with its own Discord login, deliberately separate from the player dashboard, and it's **off unless you've set it up** (see [Self-Hosting](Self-Hosting#exposing-the-admin-surface)). The design and the reasons are in [Architecture](Architecture#admin-backend) and [Decisions](Decisions) #18. A **Game** picker chooses Minecraft or Stardew Valley for the shop listings and item catalog. No released mod can deliver Stardew goods yet.
+It lives on its own origin with its own Discord login, deliberately separate from the player dashboard, and it's **off unless you've set it up** (see [Self-Hosting](Self-Hosting#exposing-the-admin-surface)). The design and the reasons are in [Architecture](Architecture#admin-backend) and [Decisions](Decisions) #18. A **Game** picker chooses Minecraft or Stardew Valley for the shop listings and item catalog. The Stardew mod that delivers its goods is an [early test build](Stardew-Adapter).
 
 ## Getting in
 
@@ -55,6 +55,14 @@ New in `v0.2.0`. This is where you add a Minecraft server that runs the mod, so 
 - A server you add can use the vault of every player who links to it, even while they are offline, and the vault believes what it reports. **Add only servers run by people you trust.**
 - The secret is shown once. **Change secret** replaces it and keeps players linked.
 - **Revoke** ends the server and every player's approval of it for good.
+
+## Refused Stardew Valley mods
+
+New in `v0.3.0`. The [Stardew mod](Stardew-Adapter) turns itself off beside mods that save during the day. This panel lists them, says why each is refused, and lets you **Unblock** one or **Block again**.
+
+- **Unblocking is at your players' risk.** A mid-day save can make items or coins count wrongly, for example leaving a player with both an item and the coins for it.
+- A change applies to every player of your vault, the next time they load their farm. A player whose game cannot reach the vault keeps the last setting it got.
+- This list has not yet been viewed in a browser.
 
 ## Editing safely
 

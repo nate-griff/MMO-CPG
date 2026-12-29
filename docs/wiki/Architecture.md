@@ -234,7 +234,7 @@ Practical implications for "not a weekend project to set up":
 
 ## 6. API sketch (vault service, REST)
 
-As shipped in `v0.2.0`. Everything under `/api` other than the three unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds), or a game server's credential for a player who approved it. Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused. A token works for one game only: another game's routes and sessions answer `403`, while whole-vault reads stay open and the dashboard is not limited.
+As shipped in `v0.2.0`, with the `v0.3.0` additions marked. Everything under `/api` other than the unauthenticated exceptions is guarded: it accepts either a dashboard session cookie or an adapter token (the credential a linked mod holds), or a game server's credential for a player who approved it. Managing the account is the exception: confirming a link, unlinking games and buying vault slots need a dashboard sign-in. An adapter token stops working when it is revoked or after 90 days unused. A token works for one game only: another game's routes and sessions answer `403`, while whole-vault reads stay open and the dashboard is not limited.
 
 ```
 GET    /healthz                                  # liveness
@@ -250,12 +250,13 @@ POST   /api/adapter/link/start                   # mod requests a one-time code 
 POST   /api/adapter/link/poll                    # mod polls until the code is confirmed; code travels
                                                  #   in the body, never the URL
 GET    /api/shop/{gameId}                        # public price list for a game
+GET    /api/mods/{gameId}                        # public: which mods are refused (v0.3.0)
 
 # Guarded (session cookie or adapter token)
 POST   /api/players/me/link-device               # dashboard confirms a mod's code (dashboard sign-in only)
 POST   /api/players/me/adapter-tokens/revoke     # unlink all games (dashboard sign-in only)
 GET    /api/players/me                           # current player profile
-GET    /api/players/me/items                     # owned CanonicalItems
+GET    /api/players/me/items                     # owned CanonicalItems; ?gameId= adds the native item id (v0.3.0)
 POST   /api/players/me/items/import              # adapter reports native items; vault mints CanonicalItems
 POST   /api/players/me/items/import/preview      # which stacks the vault would accept, before any are removed
 GET    /api/players/me/wallet                    # coin balance
@@ -307,6 +308,9 @@ GET  /admin/servers                              # game servers
 POST /admin/servers                              # add one; the secret is returned once
 POST /admin/servers/{id}/rotate                  # new secret, players stay linked
 POST /admin/servers/{id}/revoke                  # end the server and its approvals
+GET  /admin/mods/{gameId}                        # mods the game's mod refuses (v0.3.0)
+POST /admin/mods/{gameId}/{modId}/unblock        # unblock one, at the players' risk
+POST /admin/mods/{gameId}/{modId}/block          # block it again
 ```
 
 Served only on the admin listener, behind the admin origin's own Discord login and the `ADMIN_DISCORD_IDS` allowlist (see [Admin Backend](#admin-backend)). The two `PUT`s that take a list are **full replaces**: the whole submitted set is validated first (a tier outside 1–10, a negative price, or a sell price at or above its buy price rejects the entire request untouched) and then swapped in one transaction. A save built on an older copy of the list is refused with `409` (`ETag` and `If-Match`; the economy config too); a `PUT` without `If-Match` still overwrites. See [Admin Dashboard](Admin-Dashboard#editing-safely).
