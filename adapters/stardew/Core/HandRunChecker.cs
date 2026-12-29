@@ -497,7 +497,8 @@ public sealed class HandRunChecker
 
         public bool SupportsRequestKeys => this.inner.SupportsRequestKeys;
 
-        public Task<VaultResult<LinkCode>> LinkStart(CancellationToken cancel = default) => this.inner.LinkStart(cancel);
+        public Task<VaultResult<LinkCode>> LinkStart(LinkSubject subject, CancellationToken cancel = default) =>
+            this.inner.LinkStart(subject, cancel);
 
         public async Task<VaultResult<LinkGrant>> LinkPoll(string code, CancellationToken cancel = default)
         {

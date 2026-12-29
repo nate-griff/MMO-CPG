@@ -3,6 +3,7 @@ package dev.nategriff.mmocpg.gui;
 import dev.nategriff.mmocpg.LinkManager;
 import dev.nategriff.mmocpg.VaultAddress;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.User;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.ConfirmLinkScreen;
@@ -179,7 +180,10 @@ public class LinkTab implements VaultTab {
             statusMessage = "Requesting a code...";
             code = null;
             copyFeedback = "";
+            User account = Minecraft.getInstance().getUser();
             linkManager.startLinking(
+                account.getProfileId(),
+                account.getName(),
                 c -> {
                     requesting = false;
                     code = c;

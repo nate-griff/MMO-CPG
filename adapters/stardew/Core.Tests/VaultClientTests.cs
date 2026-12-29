@@ -191,14 +191,14 @@ public class VaultClientTests
     }
 
     [Fact]
-    public async Task LinkingNamesTheGameAndRecordsTheAddress()
+    public async Task LinkingNamesTheGameAndTheFarmerAndRecordsTheAddress()
     {
         this.vault.Body = "{\"code\":\"abc\",\"expiresAt\":\"2026-12-28T00:00:00Z\"}";
-        await this.client.LinkStart();
+        await this.client.LinkStart(new LinkSubject("-42", "Robin"));
         this.vault.Body = "{\"token\":\"new\",\"playerId\":\"player-2\"}";
         var poll = await this.client.LinkPoll("abc");
 
-        Assert.Equal("{\"gameId\":\"stardew\"}", this.vault.Requests[0].Text);
+        Assert.Equal("{\"gameId\":\"stardew\",\"subjectId\":\"-42\",\"subjectName\":\"Robin\"}", this.vault.Requests[0].Text);
         Assert.Null(this.vault.Requests[0].Authorization);
         Assert.Equal(new LinkGrant("new", "player-2", "https://vault.example"), poll.Value);
     }

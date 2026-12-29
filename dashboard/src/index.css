@@ -266,3 +266,40 @@ code {
   font-size: 14px;
   color: var(--text);
 }
+
+/* ── Admin players tab ───────────────────────────────────────────────── */
+
+.players-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.players-table th,
+.players-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  /* Names come from Discord and from games, so any length is possible. */
+  overflow-wrap: anywhere;
+}
+
+.player-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-h);
+}
+
+.player-name img {
+  flex: none;
+  border-radius: 50%;
+}
+
+.player-links {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

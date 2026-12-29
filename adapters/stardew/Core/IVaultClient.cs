@@ -12,7 +12,7 @@ public interface IVaultClient
     /// </summary>
     bool SupportsRequestKeys { get; }
 
-    Task<VaultResult<LinkCode>> LinkStart(CancellationToken cancel = default);
+    Task<VaultResult<LinkCode>> LinkStart(LinkSubject subject, CancellationToken cancel = default);
     Task<VaultResult<LinkGrant>> LinkPoll(string code, CancellationToken cancel = default);
     Task<VaultResult<IReadOnlyList<ShopListing>>> GetShop(CancellationToken cancel = default);
 

@@ -5,6 +5,9 @@ namespace MmoCpg.Stardew.Core;
 /// <summary>An answer that carries nothing but success.</summary>
 public record VaultAck;
 
+/// <summary>Who is linking, for the vault to show: this save's player id and the farmer's name.</summary>
+public record LinkSubject(string Id, string Name);
+
 public record LinkCode(string Code, string ExpiresAt);
 
 /// <summary>A token, the account it is for, and the address that issued it.</summary>

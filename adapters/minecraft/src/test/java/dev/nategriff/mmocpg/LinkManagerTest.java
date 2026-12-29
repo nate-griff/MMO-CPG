@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,6 +21,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LinkManagerTest {
+    private static final UUID ACCOUNT = UUID.fromString("0f0e0d0c-0b0a-4908-8706-050403020100");
+
     private HttpServer server;
     private HttpServer server2;
 
@@ -119,6 +122,7 @@ class LinkManagerTest {
         AtomicReference<String> receivedCode = new AtomicReference<>();
 
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> { receivedCode.set(code); codeLatch.countDown(); },
             () -> fail("onLinked should not fire while poll keeps returning pending"),
             e -> fail("onError should not fire for a pending poll: " + e)
@@ -132,6 +136,29 @@ class LinkManagerTest {
     }
 
     @Test
+    void startLinkingNamesTheGameAccount(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        AtomicReference<String> sent = new AtomicReference<>();
+        server.createContext("/api/adapter/link/start", exchange -> {
+            sent.set(new String(exchange.getRequestBody().readAllBytes()));
+            byte[] body = "{\"code\":\"NAMED001\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}".getBytes();
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
+        CountDownLatch codeLatch = new CountDownLatch(1);
+
+        manager.startLinking(ACCOUNT, "alex", code -> codeLatch.countDown(), () -> { }, e -> { });
+
+        assertTrue(codeLatch.await(5, TimeUnit.SECONDS), "onCodeReady did not fire in time");
+        assertTrue(sent.get().contains("\"subjectId\":\"" + ACCOUNT + "\""), sent.get());
+        assertTrue(sent.get().contains("\"subjectName\":\"alex\""), sent.get());
+        manager.unlink();
+    }
+
+    @Test
     void startLinkingPersistsTokenAndSignalsOnLinkedWhenPollConfirms(@TempDir Path configDir) throws Exception {
         server = startServer();
         respond(server, "/api/adapter/link/start", 200, "{\"code\":\"WXYZ5678\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
@@ -141,6 +168,7 @@ class LinkManagerTest {
         CountDownLatch linkedLatch = new CountDownLatch(1);
 
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> { },
             linkedLatch::countDown,
             e -> fail("onError should not fire when poll confirms: " + e)
@@ -175,6 +203,7 @@ class LinkManagerTest {
         AtomicReference<Exception> receivedError = new AtomicReference<>();
 
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> { },
             () -> fail("onLinked should not fire on a 410"),
             e -> { receivedError.set(e); errorLatch.countDown(); }
@@ -207,6 +236,7 @@ class LinkManagerTest {
         AtomicReference<Exception> receivedError = new AtomicReference<>();
 
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> { },
             () -> fail("onLinked should not fire on a 404"),
             e -> { receivedError.set(e); errorLatch.countDown(); }
@@ -244,7 +274,7 @@ class LinkManagerTest {
 
         LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
         CountDownLatch firstCodeLatch = new CountDownLatch(1);
-        manager.startLinking(code -> firstCodeLatch.countDown(), () -> { }, e -> { });
+        manager.startLinking(ACCOUNT, "alex", code -> firstCodeLatch.countDown(), () -> { }, e -> { });
         assertTrue(firstCodeLatch.await(5, TimeUnit.SECONDS));
 
         // Let the first poll loop fire at least once so we know its thread is alive.
@@ -256,7 +286,7 @@ class LinkManagerTest {
         server.removeContext("/api/adapter/link/start");
         respond(server, "/api/adapter/link/start", 200, "{\"code\":\"SECOND02\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
         CountDownLatch secondCodeLatch = new CountDownLatch(1);
-        manager.startLinking(code -> secondCodeLatch.countDown(), () -> { }, e -> { });
+        manager.startLinking(ACCOUNT, "alex", code -> secondCodeLatch.countDown(), () -> { }, e -> { });
         assertTrue(secondCodeLatch.await(5, TimeUnit.SECONDS));
 
         int firstCountAtSwitch = firstCodePolls.get();
@@ -332,6 +362,7 @@ class LinkManagerTest {
         LinkManager manager = new LinkManager(configDir, "http://localhost:" + server.getAddress().getPort());
         CountDownLatch firstCodeLatch = new CountDownLatch(1);
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> firstCodeLatch.countDown(),
             () -> fail("first flow's onLinked must not fire once its generation has been superseded"),
             e -> fail("first flow's onError must not fire once its generation has been superseded: " + e)
@@ -346,7 +377,7 @@ class LinkManagerTest {
         server.removeContext("/api/adapter/link/start");
         respond(server, "/api/adapter/link/start", 200, "{\"code\":\"RACE0002\",\"expiresAt\":\"2026-08-04T12:00:00Z\"}");
         CountDownLatch secondCodeLatch = new CountDownLatch(1);
-        manager.startLinking(code -> secondCodeLatch.countDown(), () -> { }, e -> { });
+        manager.startLinking(ACCOUNT, "alex", code -> secondCodeLatch.countDown(), () -> { }, e -> { });
         assertTrue(secondCodeLatch.await(5, TimeUnit.SECONDS));
         assertEquals(LinkManager.State.LINKING, manager.getState());
 
@@ -382,6 +413,7 @@ class LinkManagerTest {
         CountDownLatch codeLatch = new CountDownLatch(1);
 
         manager.startLinking(
+            ACCOUNT, "alex",
             code -> codeLatch.countDown(),
             () -> fail("onLinked must not fire once this flow's generation has been superseded"),
             e -> fail("onError should not fire for a successful poll: " + e)
@@ -543,7 +575,7 @@ class LinkManagerTest {
         CountDownLatch codeLatch = new CountDownLatch(1);
 
         long started = System.nanoTime();
-        manager.startLinking(code -> codeLatch.countDown(), () -> { }, e -> { });
+        manager.startLinking(ACCOUNT, "alex", code -> codeLatch.countDown(), () -> { }, e -> { });
         long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
 
         assertTrue(waited < 2000, "startLinking waited " + waited + "ms for the vault");

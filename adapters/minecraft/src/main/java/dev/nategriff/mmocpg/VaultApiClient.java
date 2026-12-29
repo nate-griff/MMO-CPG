@@ -463,8 +463,11 @@ public class VaultApiClient {
         }
     }
 
-    public LinkStartResponse linkStart() throws IOException, InterruptedException {
-        return request("POST", "/api/adapter/link/start", null, LinkStartResponse.class);
+    /** The game account is only for the vault to show. A vault that does not know the fields ignores them. */
+    public LinkStartResponse linkStart(String subjectId, String subjectName)
+            throws IOException, InterruptedException {
+        return request("POST", "/api/adapter/link/start", Map.of("subjectId", subjectId, "subjectName", subjectName),
+            LinkStartResponse.class);
     }
 
     /**

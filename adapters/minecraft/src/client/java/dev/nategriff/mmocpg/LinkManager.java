@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -286,8 +287,14 @@ public class LinkManager {
      *
      * <p>If a previous call's flow is still running (e.g. the linking screen
      * was closed and reopened), it is shut down before this one starts.
+     *
+     * @param subject     the game account's id, which the vault shows beside the link
+     * @param subjectName the game account's name, shown the same way
      */
-    public void startLinking(Consumer<String> onCodeReady, Runnable onLinked, Consumer<Exception> onError) {
+    public void startLinking(
+        UUID subject, String subjectName,
+        Consumer<String> onCodeReady, Runnable onLinked, Consumer<Exception> onError
+    ) {
         stopPolling();
         // Captured after stopPolling() just bumped the counter above, so
         // this is the generation for the flow being started here.
@@ -306,7 +313,8 @@ public class LinkManager {
 
         executor.execute(() -> {
             try {
-                VaultApiClient.LinkStartResponse started = unauthenticatedClient.linkStart();
+                VaultApiClient.LinkStartResponse started =
+                    unauthenticatedClient.linkStart(subject.toString(), subjectName);
                 if (myGeneration != generation) {
                     executor.shutdown();
                     return;

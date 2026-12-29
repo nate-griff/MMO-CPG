@@ -313,8 +313,9 @@ public sealed partial class StardewAdapter
     /// Links to the player's account with a one-time code (AUTH-1). Returns when
     /// the code is used or expires. While one is open, shows that one again.
     /// </summary>
+    /// <param name="subject">Read on the game thread before this runs off it.</param>
     /// <param name="wait">Waits between polls.</param>
-    public async Task LinkAsync(Func<CancellationToken, Task> wait, CancellationToken cancel = default)
+    public async Task LinkAsync(LinkSubject subject, Func<CancellationToken, Task> wait, CancellationToken cancel = default)
     {
         if (Interlocked.Exchange(ref this.linking, 1) == 1)
         {
@@ -331,7 +332,7 @@ public sealed partial class StardewAdapter
         }
         try
         {
-            var start = await this.vault.LinkStart(cancel).ConfigureAwait(false);
+            var start = await this.vault.LinkStart(subject, cancel).ConfigureAwait(false);
             if (start.Value is not { } link)
             {
                 this.messages.Enqueue("Could not reach the vault to start linking.");
