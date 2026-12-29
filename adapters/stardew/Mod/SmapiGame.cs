@@ -40,6 +40,20 @@ internal sealed class SmapiGame : IGameWorld
         return !Game1.player.Items.Contains(item);
     }
 
+    public SellCandidate? At(int slot) =>
+        slot >= 0 && slot < Game1.player.Items.Count && Game1.player.Items[slot] is { } item ? Describe(item) : null;
+
+    public bool TryTake(int slot, SellCandidate expected)
+    {
+        if (this.At(slot) != expected)
+        {
+            return false;
+        }
+        var item = Game1.player.Items[slot];
+        Game1.player.removeItemFromInventory(item);
+        return !Game1.player.Items.Contains(item);
+    }
+
     public int Give(string nativeItemId, int quantity)
     {
         if (!ItemRegistry.Exists(nativeItemId))
@@ -85,8 +99,12 @@ internal sealed class SmapiGame : IGameWorld
 
     public void ShowLinkCode(string code) => this.LinkCode = code;
 
+    /// <summary>The last message, for the menu to show: the game's own pop-ups are hidden under it.</summary>
+    public (string Text, DateTime At)? LastTold { get; private set; }
+
     public void Tell(string message)
     {
+        this.LastTold = (message, DateTime.UtcNow);
         this.monitor.Log(message, LogLevel.Info);
         if (Context.IsWorldReady)
         {

@@ -62,7 +62,7 @@ public sealed class VaultClient : IVaultClient, IDisposable
                 : null, cancel);
 
     public Task<VaultResult<IReadOnlyList<VaultItem>>> GetItems(CancellationToken cancel = default) =>
-        this.Send(HttpMethod.Get, "/api/players/me/items", null, true, null, (text, _) =>
+        this.Send(HttpMethod.Get, "/api/players/me/items?gameId=stardew", null, true, null, (text, _) =>
             Read<List<VaultItem>>(text) is { } list && list.All(Complete)
                 ? (IReadOnlyList<VaultItem>)list
                 : null, cancel);

@@ -448,6 +448,19 @@ public sealed class HandRunChecker
             return taken;
         }
 
+        public SellCandidate? At(int slot) => this.inner.At(slot);
+
+        public bool TryTake(int slot, SellCandidate expected)
+        {
+            var before = this.inner.CountOf(expected.NativeItemId);
+            var taken = this.inner.TryTake(slot, expected);
+            if (taken)
+            {
+                this.checker.Boxed(expected, before, this.inner.CountOf(expected.NativeItemId));
+            }
+            return taken;
+        }
+
         public int Give(string nativeItemId, int quantity)
         {
             var before = this.inner.CountOf(nativeItemId);

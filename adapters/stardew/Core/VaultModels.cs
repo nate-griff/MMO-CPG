@@ -12,7 +12,13 @@ public record LinkGrant(string Token, string PlayerId, string BaseUrl);
 
 public record ShopListing(string Category, string Subcategory, long SellPrice, long BuyPrice, string? NativeItemId);
 
-public record VaultItem(string Id, string Category, string Subcategory, long Quantity, string OriginGame, string VaultState);
+/// <summary>
+/// One stack in the vault. <see cref="NativeItemId"/> is this game's name for it,
+/// for the menu's picture, and is null from a vault that does not send one.
+/// </summary>
+public record VaultItem(
+    string Id, string Category, string Subcategory, long Quantity, string OriginGame, string VaultState,
+    string? NativeItemId = null);
 
 public record Wallet(long Balance);
 
