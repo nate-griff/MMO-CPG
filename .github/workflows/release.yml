@@ -155,6 +155,19 @@ jobs:
     needs: version-guard
     uses: ./.github/workflows/ci-dashboard.yml
 
+  worker-tests:
+    name: Worker vault tests
+    needs: version-guard
+    uses: ./.github/workflows/ci-worker.yml
+
+  # Deploys the Cloudflare Workers vault. Its settings are in the repository's
+  # `production` environment (see vault-worker/README.md).
+  deploy-worker:
+    name: Deploy the Worker vault
+    needs: [version-guard, worker-tests, dashboard-tests]
+    uses: ./.github/workflows/deploy-worker.yml
+    secrets: inherit
+
   docker-image:
     name: Build and publish vault Docker image
     needs: [version-guard, vault-tests, dashboard-tests]
