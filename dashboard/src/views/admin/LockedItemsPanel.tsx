@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { getLockedItems, resolveLockedItem, type LockedItem, type LockedItemAction } from "../../adminApi";
+import { spaceWords } from "../../itemDisplay";
 
 function describe(item: LockedItem): string {
-  return `${item.quantity} x ${[item.material, item.subcategory].filter(Boolean).join(" ")} (${item.ownerUsername})`;
+  return `${item.quantity} x ${spaceWords([item.material, item.subcategory].filter(Boolean).join(" "))} (${item.ownerUsername})`;
 }
 
 // Neither action can be undone, and only a person can find out whether the
@@ -84,8 +85,8 @@ export default function LockedItemsPanel() {
                 <tr key={item.id}>
                   <td title={item.ownerId}>{item.ownerUsername}</td>
                   <td>{item.category}</td>
-                  <td>{item.subcategory}</td>
-                  <td>{item.material}</td>
+                  <td>{spaceWords(item.subcategory)}</td>
+                  <td>{spaceWords(item.material ?? "")}</td>
                   <td>{item.quantity}</td>
                   <td>{item.originGame}</td>
                   <td>{item.sessionId}</td>

@@ -259,7 +259,7 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
       </button>
       {status && <p className="notice">{status}</p>}
       {conflict && (
-        <button type="button" onClick={handleReload} disabled={saving}>
+        <button type="button" className="danger" onClick={handleReload} disabled={saving}>
           Discard my changes and reload
         </button>
       )}

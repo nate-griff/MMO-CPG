@@ -1,9 +1,21 @@
 import { describe, it, expect } from "vitest";
-import { formatItemName, type DisplayableItem } from "./itemDisplay";
+import { formatItemName, spaceWords, type DisplayableItem } from "./itemDisplay";
 
 function item(overrides: Partial<DisplayableItem> = {}): DisplayableItem {
   return { subcategory: "Sword", tags: [], ...overrides };
 }
+
+describe("spaceWords", () => {
+  it("splits a stored name into words", () => {
+    expect(spaceWords("AcaciaLog")).toBe("Acacia Log");
+    expect(spaceWords("PaleOakPlanks")).toBe("Pale Oak Planks");
+  });
+
+  it("leaves a single word and an already spaced name alone", () => {
+    expect(spaceWords("Coal")).toBe("Coal");
+    expect(spaceWords("Netherite Sword")).toBe("Netherite Sword");
+  });
+});
 
 describe("formatItemName", () => {
   it("uses the bare subcategory when the item has no material", () => {

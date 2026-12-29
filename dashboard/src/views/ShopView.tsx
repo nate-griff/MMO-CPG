@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { spaceWords } from "../itemDisplay";
 import { getShopListing, buyShopItem, sellShopItem, type ShopListing } from "../api";
 import { GamePicker, gameName, useGame, type GameId } from "../games";
 
@@ -44,7 +45,7 @@ export default function ShopView({
     setSubmitting(true);
     try {
       const { balance } = await sellShopItem(gameId, subcategory, 1);
-      setStatus(`Sold 1 ${subcategory}`);
+      setStatus(`Sold 1 ${spaceWords(subcategory)}`);
       onBalanceChange?.(balance);
       onItemsChanged?.();
     } catch (err) {
@@ -58,7 +59,7 @@ export default function ShopView({
     setSubmitting(true);
     try {
       const { balance } = await buyShopItem(gameId, subcategory, 1);
-      setStatus(`Bought 1 ${subcategory}`);
+      setStatus(`Bought 1 ${spaceWords(subcategory)}`);
       onBalanceChange?.(balance);
       onItemsChanged?.();
     } catch (err) {
@@ -78,16 +79,16 @@ export default function ShopView({
         {listings.map((l) => (
           <li key={l.subcategory} className="shop-row">
             <span className="shop-item">
-              <strong>{l.subcategory}</strong>
+              <strong>{spaceWords(l.subcategory)}</strong>
               <span className="shop-price">
                 — sell {l.sellPrice} / buy {l.buyPrice}
               </span>
             </span>{" "}
             <button onClick={() => handleSell(l.subcategory)} disabled={submitting}>
-              Sell 1 {l.subcategory}
+              Sell 1 {spaceWords(l.subcategory)}
             </button>{" "}
             <button onClick={() => handleBuy(l.subcategory)} disabled={submitting}>
-              Buy 1 {l.subcategory}
+              Buy 1 {spaceWords(l.subcategory)}
             </button>
           </li>
         ))}
