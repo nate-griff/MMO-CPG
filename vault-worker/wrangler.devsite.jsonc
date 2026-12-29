@@ -1,0 +1,23 @@
+// The dev site: main as it is, on workers.dev, with its own Worker and data.
+// wrangler.jsonc is production; keep the two alike apart from the name and
+// workers_dev. The deploy job passes the settings (see README.md).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mmo-cpg-vault-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "build": { "command": "node scripts/gen-schema.mjs" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "VaultDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VaultDO"] }],
+  "observability": { "enabled": true }
+}
