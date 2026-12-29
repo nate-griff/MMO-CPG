@@ -1,19 +1,20 @@
 package dev.nategriff.mmocpg.server;
 
 import com.google.gson.JsonParseException;
+import dev.nategriff.mmocpg.Log;
 import dev.nategriff.mmocpg.VaultApiClient;
 import dev.nategriff.mmocpg.net.Protocol;
 
 import java.io.IOException;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Buys into the vault and sells out of it. Nothing changes in the game, so
- * nothing is written down there. A trade the vault has not answered is kept in
- * memory with its key, so that checking again asks about that same trade, and no
- * other trade starts until it is answered. A restart forgets it.
+ * nothing is written down there. A trade is saved with its key before it is sent
+ * and until the vault answers for good, so that checking again asks about that
+ * same trade, and no other trade starts until it is answered, also after a
+ * restart.
  */
 final class TradeFlow {
     /** A trade the vault has not answered. */
@@ -26,10 +27,10 @@ final class TradeFlow {
     private final VaultApiClient client;
     private final String playerId;
     private final UUID subject;
-    /** At most one for each player here, whose actions run one at a time. */
-    private final Map<UUID, Open> open;
+    /** A player's actions run one at a time. */
+    private final TradeFile open;
 
-    TradeFlow(VaultApiClient client, String playerId, UUID subject, Map<UUID, Open> open) {
+    TradeFlow(VaultApiClient client, String playerId, UUID subject, TradeFile open) {
         this.client = client;
         this.playerId = playerId;
         this.subject = subject;
@@ -48,7 +49,7 @@ final class TradeFlow {
         if (subcategory == null || subcategory.isBlank() || quantity < 1) {
             return FlowResult.refused("That request makes no sense to this server.");
         }
-        Open earlier = open.get(subject);
+        Open earlier = open.get(subject).orElse(null);
         if (earlier != null && earlier.playerId().equals(playerId)) {
             // Unresolved, so that the screen offers to check again.
             return FlowResult.of(Protocol.Result.UNRESOLVED,
@@ -62,12 +63,19 @@ final class TradeFlow {
         } catch (IOException | JsonParseException e) {
             return FlowResult.refused(Text.NO_VAULT);
         }
-        return send(new Open(VaultApiClient.newRequestKey(), playerId, subcategory, quantity, buying));
+        Open trade = new Open(VaultApiClient.newRequestKey(), playerId, subcategory, quantity, buying);
+        try {
+            open.put(subject, trade);
+        } catch (IOException e) {
+            Log.LOGGER.error("could not save a trade", e);
+            return FlowResult.refused("This server cannot save trades right now.");
+        }
+        return send(trade);
     }
 
     /** Asks again, under the same key, about the trade left open. Empty if there is none. */
     Optional<FlowResult> settle() throws InterruptedException {
-        Open earlier = open.get(subject);
+        Open earlier = open.get(subject).orElse(null);
         if (earlier == null) {
             return Optional.empty();
         }
@@ -81,7 +89,7 @@ final class TradeFlow {
     }
 
     boolean isOpen() {
-        return open.containsKey(subject);
+        return open.get(subject).isPresent();
     }
 
     private FlowResult send(Open trade) throws InterruptedException {
@@ -107,7 +115,7 @@ final class TradeFlow {
         } catch (IOException | JsonParseException e) {
             // Falls through: it may have happened.
         }
-        open.put(subject, trade);
+        // Still saved, as it was before it was sent.
         return FlowResult.of(Protocol.Result.UNRESOLVED,
             "The vault has not answered for " + what + ". Check again before you trade.");
     }

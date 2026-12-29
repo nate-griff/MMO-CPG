@@ -70,8 +70,8 @@ final class ServerHandlers {
     private final ClaimFlow claimFlow;
     private final LinkFlow linkFlow;
     private final RequestGate gate = new RequestGate();
-    /** Kept across a disconnect, so that a player who comes back cannot repeat one unawares. */
-    private final Map<UUID, TradeFlow.Open> openTrades = new ConcurrentHashMap<>();
+    /** Kept on disk, so that a player who comes back, also after a restart, cannot repeat one unawares. */
+    private final TradeFile openTrades;
     private final ExecutorService vaultPool = Executors.newFixedThreadPool(VAULT_THREADS, daemon("mmocpg-vault"));
     private final ScheduledExecutorService settling = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-settle"));
     private final ScheduledExecutorService statuses = Executors.newSingleThreadScheduledExecutor(daemon("mmocpg-status"));
@@ -84,9 +84,10 @@ final class ServerHandlers {
     private final Map<UUID, Payloads.LinkCode> linkCodes = new ConcurrentHashMap<>();
     private static final Payloads.LinkCode ASKING = new Payloads.LinkCode("", "", 0);
 
-    ServerHandlers(MinecraftServer server, ServerConfig config, ClaimFile claims) {
+    ServerHandlers(MinecraftServer server, ServerConfig config, ClaimFile claims, TradeFile trades) {
         this.server = server;
         this.config = config;
+        this.openTrades = trades;
         this.sender = new PendingSender(config.vaultUrl(), this::clientFor);
         this.claimFlow = new ClaimFlow(config.vaultUrl(), this::clientFor, claims, System::currentTimeMillis);
         this.linkFlow = new LinkFlow(clientFor(null), config.dashboardUrl());

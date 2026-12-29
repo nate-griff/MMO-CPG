@@ -4,31 +4,46 @@ import dev.nategriff.mmocpg.net.Protocol.Result;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TradeFlowTest {
     private static final String BUY = "/api/shop/minecraft/buy";
     private static final String SELL = "/api/shop/minecraft/sell";
     private static final UUID SUBJECT = UUID.fromString("00000000-0000-0000-0000-000000000001");
-    private final Map<UUID, TradeFlow.Open> open = new HashMap<>();
+    private static final String VAULT_URL = "https://vault.example";
+    @TempDir
+    Path dir;
+    private TradeFile open;
     private FakeVault vault;
     private TradeFlow flow;
 
     @BeforeEach
     void setUp() throws IOException {
         vault = new FakeVault(new ArrayList<>());
+        open = new TradeFile(path(), VAULT_URL);
         flow = flowFor(FakeVault.PLAYER);
+    }
+
+    private Path path() {
+        return dir.resolve("mmocpg").resolve("trades.json");
+    }
+
+    /** As a server that has just started again finds it. */
+    private void restart() throws IOException {
+        open = new TradeFile(path(), VAULT_URL);
     }
 
     /** The server builds a new flow for every request, over the same open trades. */
@@ -130,5 +145,65 @@ class TradeFlowTest {
         assertEquals(Result.REFUSED, other.settle().orElseThrow().result());
         assertFalse(other.isOpen());
         assertEquals(calls, vault.calls.size());
+    }
+
+    @Test
+    void anUnansweredTradeIsStillOpenAfterARestart() throws InterruptedException, IOException {
+        vault.on(BUY, 503, "busy");
+        flow.buy("Coal", 2);
+        int calls = vault.calls.size();
+        restart();
+
+        TradeFlow next = flowFor(FakeVault.PLAYER);
+        assertEquals(Result.UNRESOLVED, next.buy("Coal", 2).result());
+        assertEquals(calls, vault.calls.size());
+        vault.on(BUY, 200, "{\"balance\":5}");
+        assertEquals(Result.OK, next.settle().orElseThrow().result());
+        assertEquals(1, vault.to(BUY).stream().map(FakeVault.Call::key).distinct().count());
+
+        restart();
+        assertFalse(flowFor(FakeVault.PLAYER).isOpen());
+    }
+
+    @Test
+    void aTradeIsOnDiskBeforeItIsSent() throws InterruptedException {
+        List<Boolean> saved = new ArrayList<>();
+        vault.on(BUY, call -> {
+            try {
+                saved.add(new TradeFile(path(), VAULT_URL).get(SUBJECT).isPresent());
+            } catch (IOException e) {
+                saved.add(false);
+            }
+            return new FakeVault.Answer(200, "{\"balance\":5}");
+        });
+        flow.buy("Coal", 2);
+        assertEquals(List.of(true), saved);
+        assertFalse(flow.isOpen());
+    }
+
+    @Test
+    void aTradeThatCannotBeSavedIsNotSent() throws InterruptedException, IOException {
+        // A directory in the way of the temporary file.
+        Files.createDirectories(path().resolveSibling("trades.json.tmp").resolve("in-the-way"));
+        assertEquals(Result.REFUSED, flow.buy("Coal", 2).result());
+        assertTrue(vault.to(BUY).isEmpty());
+        assertFalse(flow.isOpen());
+    }
+
+    @Test
+    void aTradeSavedForAnotherVaultIsNotSentToThisOne() throws InterruptedException, IOException {
+        vault.on(BUY, 503, "busy");
+        flow.buy("Coal", 2);
+        assertTrue(new TradeFile(path(), "https://other.example").get(SUBJECT).isEmpty());
+        assertTrue(new TradeFile(path(), VAULT_URL).get(SUBJECT).isPresent());
+    }
+
+    @Test
+    void aDamagedFileIsNotTakenForAnEmptyOne() throws IOException {
+        Files.createDirectories(path().getParent());
+        for (String damaged : new String[] {"", "{", "{\"trades\":[null]}", "{\"trades\":[{}]}"}) {
+            Files.writeString(path(), damaged);
+            assertThrows(IOException.class, () -> new TradeFile(path(), VAULT_URL), damaged);
+        }
     }
 }

@@ -34,7 +34,8 @@ import java.util.function.BooleanSupplier;
 /**
  * A player without operator rights on a dedicated server: links, imports, checks
  * out, claims, buys and sells, all through the screens. Then the server is killed
- * in the middle of an import and of a claim, and nothing may be lost or doubled.
+ * in the middle of an import, of a claim and of a buy, and nothing may be lost or
+ * doubled.
  *
  * <p>The server is the built jar in its own process, and the vault is a real one.
  * CI starts both behind scripts/servertest/harness.py and sets MMOCPG_SERVER_TEST.
@@ -68,6 +69,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
             step("the server dies after giving, before the vault hears of it", this::killedBeforeReconcile);
             step("the server dies while the vault answers a claim", this::killedWhileClaiming);
             step("the server dies while the vault answers an import", this::killedWhileImporting);
+            step("the server dies while the vault answers a buy", this::killedWhileBuying);
             check(vault().contains("bearer=0"), "the client made vault calls of its own");
             check(!Files.exists(FabricLoader.getInstance().getConfigDir().resolve("mmocpg").resolve("adapter-token.json")),
                 "the client got a token of its own");
@@ -183,6 +185,30 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
         settle();
         checkEquals(0, count(DIAMOND), "diamonds carried");
         checkEquals(List.of("item=minecraft:diamond,3,Stored,server:test-server"), items(), "the vault");
+    }
+
+    /** The vault has bought, the player has not heard. The restarted server must still know. */
+    private void killedWhileBuying() {
+        openVault();
+        press("Shop");
+        long before = wallet();
+        harness("hold?buy");
+        press("Buy 1");
+        await("the buy to be held", this::held);
+        long bought = wallet();
+        check(bought < before, "nothing was bought");
+        restartServer();
+        openVault();
+        press("Shop");
+        press("Buy 1");
+        await("the server to remember the buy",
+            () -> context.computeOnClient(mc -> ServerGateway.get().unresolved()));
+        checkEquals(bought, wallet(), "the wallet after a second Buy");
+        press("Check again");
+        finishReport();
+        settle();
+        checkEquals(bought, wallet(), "the wallet after checking again");
+        closeScreen();
     }
 
     // ---- The server ----

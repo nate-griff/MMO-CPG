@@ -36,7 +36,17 @@ public class MmoCpgServer implements DedicatedServerModInitializer {
                 + "or remove it: an admin of the vault then has to settle the items of any claim it held.", e);
             return;
         }
-        ServerHandlers handlers = new ServerHandlers(server, config, claims);
+        TradeFile trades;
+        try {
+            trades = new TradeFile(
+                server.getWorldPath(LevelResource.ROOT).resolve(Log.MOD_ID).resolve("trades.json"), config.vaultUrl());
+        } catch (IOException e) {
+            // Going on as if it were empty could let a trade be made twice.
+            Log.LOGGER.error("Could not read this server's open trades, so it offers no vault. Repair the file, "
+                + "or remove it: players then have to check their balance for a trade it held.", e);
+            return;
+        }
+        ServerHandlers handlers = new ServerHandlers(server, config, claims, trades);
         ServerPlayNetworking.registerGlobalReceiver(Payloads.Hello.TYPE,
             (payload, context) -> handlers.hello(context.player(), payload));
         ServerPlayNetworking.registerGlobalReceiver(Payloads.Link.TYPE,
