@@ -12,7 +12,7 @@ See [Games](Games) for where Minecraft stands against the citizenship-tier frame
 - **Buy and sell** an allowlisted set of resources through an in-game shop, for vault coins.
 - See your coin balance at a glance, always, without opening any menu.
 
-Everything happens in a single in-game screen (default keybind **V**, or type **`/vault`** in chat).
+Everything happens in a single in-game screen. Open it with the **Open vault** button on your inventory screen (new in `v0.3.0`), the **V** key, or **`/vault`** in chat.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ Everything happens in a single in-game screen (default keybind **V**, or type **
 3. Download the latest `mmo-cpg-minecraft-*.jar` from this repo's [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and drop it in the same `mods` folder. (Every tagged release — including betas and release candidates — publishes this jar automatically; see [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md) if you're building from source instead.)
 4. Launch Minecraft with the Fabric profile. Since `v0.2.0`, the same jar can also be installed on a dedicated server — see [Multiplayer and server-side caveats](#multiplayer-and-server-side-caveats) below.
 
-The newest release is [v0.2.1](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.1) (2026-12-28). The mod works as it did in `v0.2.0`, and a `v0.2.0` mod works with a `v0.2.1` vault. A dedicated server needs the same jar and Fabric API.
+The newest release is [v0.3.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.3.0) (2026-12-29). A `v0.2.1` mod works with a `v0.3.0` vault. The new screens need a `v0.3.0` vault to show pictures of items waiting in the vault, and on a server, the `v0.3.0` mod on the server too. A dedicated server needs the same jar and Fabric API.
 
 ### Pointing it at a non-default vault
 
@@ -56,10 +56,10 @@ Use an `https://` address for any vault that isn't on your own machine — the v
 
 ## First-time setup: linking your account
 
-1. In a Minecraft world, press **V** (or type `/vault`) to open the vault screen.
+1. In a Minecraft world, press **V** (or use the **Open vault** button on your inventory, or type `/vault`) to open the vault screen.
 2. If you haven't linked yet, you'll land on the **Link** tab. Click **Link this game to your vault** — it shows you a short code. **Copy code** puts it on your clipboard, and **Open in browser** (after a confirmation prompt) opens the web dashboard for you.
 3. Log into the web dashboard (Discord login) and enter that code where prompted. Codes expire after 10 minutes; if yours does, just start linking again. Starting a link is rate-limited (a handful of quick attempts, then one every 10 seconds), so don't mash the button.
-4. Once confirmed, reopen the vault screen in Minecraft (press V again). You should now see the full tab set: **My Vault**, **Import**, **Checkout**, and **Shop**.
+4. Once confirmed, reopen the vault screen in Minecraft (press V again). You should now see the full tab set: **My Vault**, **Import**, **Checkout**, **Shop** and **Link**.
 
 Linking only needs to happen once per Minecraft installation/profile — the mod saves its link in its config folder, not in any one world, so it carries across all your worlds.
 
@@ -69,23 +69,25 @@ Since `v0.2.0`, the dashboard shows what you are linking before you confirm it, 
 
 ## Using it in-game
 
+Since `v0.3.0` the screen is laid out like a chest: item pictures in a scrolling grid, a details box for the chosen item, your coin balance in the top right corner and a **?** help page. It has so far only been seen in screenshots from automated tests, not used by a person.
+
 ### My Vault
 
-A read-only list of everything currently in your vault: name (including material and enchantments, where they apply), tier, quantity, and whether it's stored, checked out, or locked. A **"What's a tier?"** button explains the 1–10 tier scale — every item's tier is what lets it move between games fairly, so a legendary weapon in one game doesn't become a trivial pickup in another. See [Economy](Economy) for the full tier/value model.
+A read-only grid of everything currently in your vault. Choose an item to see its details: name (including material and enchantments, where they apply), tier, quantity, and whether it's stored, checked out, or locked. A **"What's a tier?"** button explains the 1–10 tier scale — every item's tier is what lets it move between games fairly, so a legendary weapon in one game doesn't become a trivial pickup in another. See [Economy](Economy) for the full tier/value model.
 
 A **Locked** item is one the vault deliberately took out of circulation because it couldn't be sure what happened to it (see [Crashes and Locked items](#crashes-and-locked-items) below).
 
 ### Import
 
-Sends items from your Minecraft inventory into the vault. Opening the tab scans your inventory and shows one row per stack, each with a checkbox — everything is selected by default, but you can deselect anything you'd rather keep in-world. Click **Send Selected** to import just what's checked. Stacks are sent one at a time, and the game stays responsive while they go.
+Sends items from your Minecraft inventory into the vault. Opening the tab scans your inventory and shows one slot per stack, which you can tick — everything is selected by default, but you can deselect anything you'd rather keep in-world. Click **Send Selected** to import just what's checked. Stacks are sent one at a time, and the game stays responsive while they go.
 
-> The vault is asked what it will accept before anything is removed, and refused stacks stay in your inventory. A stack carrying something the vault does not store (a custom name, armor trim, contents and so on) is greyed out and left alone. Only damage and vanilla enchantments are kept.
+> The vault is asked what it will accept before anything is removed, and refused stacks stay in your inventory. A stack carrying something the vault does not store (a custom name, armor trim, contents and so on) is dimmed and left alone. Only damage and vanilla enchantments are kept.
 
 ### Checkout
 
 Two things happen on this tab, depending on whether you already have an active checkout session:
 
-- **No active session:** pick which vault items you want to bring into this world (checkboxes again, same pattern as Import — ineligible items are shown greyed out with the reason why), then **Start Checkout**. This calls the same session-creation flow the web dashboard uses — you don't need to visit the dashboard at all for a normal checkout.
+- **No active session:** tick the vault items you want to bring into this world (same pattern as Import — ineligible items are dimmed, and hovering one shows why), then **Start Checkout**. This calls the same session-creation flow the web dashboard uses — you don't need to visit the dashboard at all for a normal checkout.
 - **Active session:** a **Claim** button appears. Clicking it spawns the session's items directly into your inventory via a server-side `/give`, then closes the checkout out on the vault side ("Claimed — vault session closed").
 
 Claim gives only what fits in your inventory. A stack too big even for an empty inventory is given in part, and the rest stays in your vault. Since `v0.2.0`, an item with an enchantment your game version does not have stays in your vault (the status line names it), and items can only be checked out into the game they came from. An item that is sent but does not show up within about 16 seconds is Locked until an admin returns or discards it.
@@ -103,14 +105,15 @@ You can also start a checkout from the web dashboard and claim it in-game (or vi
 
 Buy and sell an allowlisted set of resources for vault coins. The default list is about 160 resources — ores and ingots, crops and food, mob drops, common building blocks, and a set of rare items — priced from a table the maintainer tuned (see [Economy](Economy)). A vault operator can retune every price and the list itself from the [Admin Dashboard](Admin-Dashboard).
 
-- A quantity toggle (**x1 / x16 / x64**) applies to every Buy/Sell button on the list.
-- **Sell from Inventory** sells the stacks in your inventory that the shop buys. It leaves worn armor, anything the shop does not buy, and any stack with a name, trim or other data the vault does not store. Since `v0.2.0`, it keeps enchanted stacks too, including from a single row's inventory sale.
-- The listing scrolls (mouse wheel) if there are more resources than fit on screen at once.
+- Choose an item to see its details, with **Buy** and **Sell** buttons. A quantity toggle (**x1 / x16 / x64**) sets how many.
+- **Vault** or **Inventory** says where **Sell** takes items from.
+- **Sell inventory** sells the stacks in your inventory that the shop buys. It leaves worn armor, anything the shop does not buy, and any stack with a name, trim or other data the vault does not store. Since `v0.2.0`, it keeps enchanted stacks too, including from a single row's inventory sale.
+- The grid scrolls (mouse wheel) if there are more resources than fit on screen at once.
 - Buying needs a free vault slot for each new stack, and enough coins; selling needs the item to be in your vault (or, in Inventory mode, in your inventory). Since `v0.2.0`, a vault item can only be sold in the game it came from.
 
 ### Your coin balance
 
-Shown in the bottom-right corner during normal gameplay — no need to open the vault screen just to check your balance. It updates on its own every few seconds, so a purchase made from the web dashboard shows up here too, not just trades made in-game.
+Shown in the bottom-right corner during normal gameplay and in the top right corner of the vault screen. It updates on its own every few seconds, so a purchase made from the web dashboard shows up here too, not just trades made in-game.
 
 ## Multiplayer and server-side caveats
 
@@ -133,6 +136,8 @@ New in `v0.2.0`. With the mod on a dedicated Fabric server, the server moves ite
 - From your inventory, the shop buys whole stacks only. Players in creative or spectator mode cannot import, claim or sell from their inventory.
 - A checkout cannot be cancelled in the game. Claiming it closes it, and what does not fit goes back to the vault.
 - If the server has not answered in 30 seconds, the screen says the action may still go through, and offers **Check again** instead of repeating it.
+- Since `v0.3.0`, the server keeps a buy or sell the vault has not answered across a restart or crash. You are asked to **Check again**, so the trade happens once.
+- A server operator can optionally let an idle server sleep with [lazymc](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md#optional-sleeping-when-nobody-is-on-lazymc). The mod does not need it.
 - The server has to run in online mode, unless it sits behind a proxy that checks accounts.
 
 ## Crashes and Locked items
@@ -147,15 +152,15 @@ Items are also Locked when the mod sends them into the game and never sees them 
 
 Phase 1 is a working, tested round trip, but these are real edges — worth knowing before you trust it with items you'd be upset to lose:
 
-- **A failed vault call can still lose items.** Import and Sell from Inventory remove the items first, then call the vault. Since `v0.2.0`, with both the mod and the vault updated, the mod retries without acting twice, and in a world it saves itself it keeps an unanswered import or sale on disk and sends it again. On a server you don't host, retries are brief and items can still be lost. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104), [PR #133](https://github.com/nate-griff/MMO-CPG/pull/133))
+- **A failed vault call can still lose items.** Import and **Sell inventory** remove the items first, then call the vault. Since `v0.2.0`, with both the mod and the vault updated, the mod retries without acting twice, and in a world it saves itself it keeps an unanswered import or sale on disk and sends it again. On a server you don't host, retries are brief and items can still be lost. ([#104](https://github.com/nate-griff/MMO-CPG/issues/104), [PR #133](https://github.com/nate-griff/MMO-CPG/pull/133))
 - **Locked items need a vault admin** to release (above).
-- **Only one inventory action runs at a time.** Import, Sell from Inventory and Claim wait for each other.
+- **Only one inventory action runs at a time.** Import, selling from your inventory and Claim wait for each other.
 - **Update every install.** A mod older than the claim step does not take part in the claim lock.
 - **A crash or quit while an item is being removed can still lose that stack.**
-- **A server restart forgets an unanswered trade.** If the vault never answered a buy or sell on a server, check your balance before repeating it.
+- **A server trade saved just before a crash may never have reached the vault.** **Check again** then makes it at the current price.
 - **Restoring a world or player backup** can bring back items that are in the vault by now.
 - **Keep your `config/mmocpg` folder private**, as you would a password.
-- **Not tried yet with `v0.2.0`:** a server with real Minecraft accounts, a vault over real HTTPS, several players at once, and the new screens looked at by a person.
+- **Not tried yet, as of `v0.3.0`:** a server with real Minecraft accounts, a vault over real HTTPS, several players at once, the new vault screen and inventory button used by a person, and the server-mode screens looked at by a person. Discord login and singleplayer claim were last tried by hand before `v0.1.2`.
 - **It isn't cheat-proof.** A player can still cheat through their own client, as the trust model above describes, and a server that runs the mod does not change what a vault accepts from a player's own game. The vault lets only one game client claim a session ([#89](https://github.com/nate-griff/MMO-CPG/issues/89)), which stops a second game window giving the same items, but it still assumes an honest client.
 
 The item custody rules list [other places where the code doesn't meet them yet](https://github.com/nate-griff/MMO-CPG/blob/main/docs/superpowers/specs/2026-12-28-item-custody-rules-design.md#where-the-code-does-not-meet-these-yet).

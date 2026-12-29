@@ -23,6 +23,7 @@ This wiki is the canonical home for the project's design. Read in this order:
 **Using and running it:**
 
 - **[Minecraft Adapter](Minecraft-Adapter)** — the first adapter: installing the mod, linking your account, what each in-game tab does, and its known limitations.
+- **[Stardew Adapter](Stardew-Adapter)** — the second adapter, an early test build: installing it, what the Vault tab does, and what has not been tried.
 - **[Self-Hosting](Self-Hosting)** — running your own vault: setup, Discord login, exposing it safely, upgrading.
 - **[Admin Dashboard](Admin-Dashboard)** — how an operator retunes the item catalog, shop prices, and vault-slot economy.
 

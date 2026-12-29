@@ -46,13 +46,14 @@ None yet. The first entries land once a Phase 1+ adapter actually ships against 
 
 ## Games in Development
 
-**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and released, most recently as [v0.2.1](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.2.1); see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, so that players on a server need no `op` and the server, not each player's game, moves their items) is released in `v0.2.0`.
+**Minecraft** — Phase 1's client mod round-trip (link → import → checkout → claim, plus a resource shop) is implemented and released, most recently as [v0.3.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.3.0); see the [Minecraft Adapter](Minecraft-Adapter) page for install/usage instructions, and [Roadmap](Roadmap)'s Phase 1 entry for exactly what's in and out of scope at this stage. Phase 1.5 (a server-side deployment, so that players on a server need no `op` and the server, not each player's game, moves their items) is released in `v0.2.0`.
 
-**Stardew Valley** — an early SMAPI mod that sells crops and buys goods is [on `main`](https://github.com/nate-griff/MMO-CPG/tree/main/adapters/stardew). It has not been run in the game and is not part of any release; see [Roadmap](Roadmap) Phase 2.
+**Stardew Valley** — an early test build of a SMAPI mod that sells crops and buys them back is released in [v0.3.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.3.0); see the [Stardew Adapter](Stardew-Adapter) page and [Roadmap](Roadmap) Phase 2. Much of it has not been tried in the game, and nobody has yet spent coins across the two games.
 
 | Game | Roadmap phase | Control model | Session model | Item/inventory depth | Target citizenship |
 |---|---|---|---|---|---|
 | **[Minecraft](Minecraft-Adapter)** | Phase 1 → 1.5 (anchor game) | Full control (Forge/Fabric) | Singleplayer or dedicated server, both native | Deep, block+item based | First-class |
+| **[Stardew Valley](Stardew-Adapter)** | Phase 2 | Full control (SMAPI) | Singleplayer only so far | Moderate (seven crops so far) | First-class |
 
 ## Planned Games
 
