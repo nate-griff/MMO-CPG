@@ -86,7 +86,7 @@ public class SellOutboxTests
         box.CompleteSave();
         var report = await this.Flush(box);
 
-        Assert.Equal(new SellReport(1, 10, 0), report);
+        Assert.Equal(new SellReport(1, 0), report);
         Assert.Empty(box.Entries);
     }
 

@@ -14,11 +14,14 @@ internal sealed partial class Menus
 
     private readonly StardewAdapter adapter;
     private readonly Action<Func<CancellationToken, Task>> run;
+    private readonly Action<string> tell;
     private Action? next;
 
     /// <param name="run">Runs vault work off the game thread.</param>
-    public Menus(StardewAdapter adapter, Action<Func<CancellationToken, Task>> run)
+    /// <param name="tell">Shows the player a short message, which is also logged.</param>
+    public Menus(StardewAdapter adapter, Action<Func<CancellationToken, Task>> run, Action<string> tell)
     {
+        this.tell = tell;
         this.adapter = adapter;
         this.run = run;
     }
@@ -46,6 +49,8 @@ internal sealed partial class Menus
             Game1.drawObjectDialogue(reason);
             return;
         }
+        // For the screens after this one: this one shows what the last sync brought.
+        this.run(this.adapter.RefreshBalanceAsync);
         var choices = new List<(string Label, Action Chosen)>
         {
             ("Box the stack I'm holding (sells after sleep)", this.adapter.SellHeld),
@@ -53,10 +58,12 @@ internal sealed partial class Menus
             ("Buy", () => this.ShowShop(0)),
             ("Order delivery of what I bought", this.Order),
             ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)} ready, {this.adapter.Parcels.Count(x => x.Sealed)} sealed)", this.adapter.OpenParcels),
-            ("Link to my vault", this.Link),
+            (this.adapter.HasOpenLinkCode ? "Show my link code again" : "Link to my vault", this.Link),
         };
-        this.Ask("MMO CPG", choices);
+        this.Ask($"MMO CPG. {this.Coins()}", choices);
     }
+
+    private string Coins() => this.adapter.Balance is { } coins ? $"Vault balance: {coins} coins." : "Vault balance not known yet.";
 
     private void ShowSellBox(int from)
     {
@@ -88,7 +95,7 @@ internal sealed partial class Menus
         {
             choices.Add(("More", () => this.ShowShop(from + PerPage)));
         }
-        this.Ask(listings.Count == 0 ? "The price list has not arrived yet." : "Buy what?", choices);
+        this.Ask(listings.Count == 0 ? "The price list has not arrived yet." : $"Buy what? {this.Coins()}", choices);
     }
 
     private void ShowQuantities(ShopListing listing)
@@ -96,7 +103,7 @@ internal sealed partial class Menus
         var choices = new[] { 1, 5, 25, 100 }
             .Select(n => ($"{n} for {n * listing.BuyPrice} coins", (Action)(() => this.Buy(listing.Subcategory, n))))
             .ToList();
-        this.Ask($"How many {SmapiGame.NameOf(listing.NativeItemId!)}?", choices);
+        this.Ask($"How many {SmapiGame.NameOf(listing.NativeItemId!)}? {this.Coins()}", choices);
     }
 
     private void Buy(string subcategory, int quantity)
@@ -113,6 +120,25 @@ internal sealed partial class Menus
     }
 
     private void Link() => this.run(cancel => this.adapter.LinkAsync(c => Task.Delay(TimeSpan.FromSeconds(3), c), cancel));
+
+    /// <summary>Shows a link code until the player closes it. The menu can show it again.</summary>
+    public void ShowLinkCode(string code) =>
+        this.Ask($"Enter this code on your vault's dashboard: {code}", new() { ("Copy code", () => this.CopyLinkCode(code)) });
+
+    private void CopyLinkCode(string code)
+    {
+        var copied = false;
+        try
+        {
+            copied = DesktopClipboard.SetText(code);
+        }
+        catch (Exception)
+        {
+            // No clipboard on this system. The code can still be read and typed.
+        }
+        // Never the code itself: this is logged (AUTH-2).
+        this.tell(copied ? "Link code copied." : "The code could not be copied. Open the menu to see it again.");
+    }
 
     private void Ask(string question, List<(string Label, Action Chosen)> choices)
     {
