@@ -285,6 +285,35 @@ public sealed class AdapterSellTests : IDisposable
         Assert.NotNull(this.game.Adapter.Unavailable);
     }
 
+    [Theory]
+    [InlineData("DLX.QuickSave")]
+    [InlineData("tbonehunter.QuickSaveAutomated")]
+    [InlineData("NoobSama101.MultiSaveCheckpoint")]
+    [InlineData("NoobSama101.MultiSaveCheckpointQuickSaveEdition")]
+    [InlineData("omegasis.saveanywhere")]
+    public async Task KnownMidDaySaveModsAreRefusedWithNothingInTheConfig(string id)
+    {
+        this.game.Mods.Add(id);
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+
+        this.game.Adapter!.SellHeld();
+
+        Assert.Equal(5, this.game.CountOf(Parsnip));
+        Assert.Contains(id, this.game.Adapter.Unavailable);
+    }
+
+    [Theory]
+    [InlineData("SMAPI.SaveBackup")]
+    [InlineData("aedenthorn.MultiSave")]
+    [InlineData("recon88.MultiSave")]
+    public async Task ModsThatOnlyCopyTheOvernightSaveAreNotRefused(string id)
+    {
+        this.game.Mods.Add(id);
+        await this.game.CreateFarm("Farm_1");
+
+        Assert.Null(this.game.Adapter!.Unavailable);
+    }
+
     [Fact]
     public async Task LinkingShowsTheCodeAndKeepsTheTokenOutOfTheSave()
     {

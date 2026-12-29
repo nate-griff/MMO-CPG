@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-**Status:** the maintainer made the [decisions](#decisions) on 2026-12-28. The rest is a proposal for review. Nothing here is built.
+**Status (2026-12-29):** the maintainer made the [decisions](#decisions) on 2026-12-28, and version one is built: the [adapter](../../../adapters/stardew) and the [vault and dashboard work](#vault-and-dashboard-work) it needs. Selling and buying have worked in a real game, tried by hand. Quitting before sleep, a crash, opening a parcel with a full inventory and the co-op refusal have not been tried there. No release includes the mod yet.
 
 Read with the [adapter requirements](2026-12-28-adapter-requirements-design.md), the [item custody rules](2026-12-28-item-custody-rules-design.md) and the [translation notes](2026-12-28-cross-game-translation-design.md). Rule ids such as CON-1 come from the requirements.
 
@@ -51,7 +51,7 @@ The design settles everything at the save.
 3. After the `Saved` event, the mod calls `sell-direct` once per entry with its key.
 4. Success removes the entry. A refusal (400) returns the stack to the player. No answer keeps the entry, to retry with the same key.
 
-**This needs the request key ([#104](https://github.com/nate-griff/MMO-CPG/issues/104)).** A removed entry is only saved at the next sleep. If the player quits first, the reload still holds it and sends it again. The vault must recognise the key and pay once.
+**This needs the request key ([#104](https://github.com/nate-griff/MMO-CPG/issues/104)), which the vault now has.** A removed entry is only saved at the next sleep. If the player quits first, the reload still holds it and sends it again. The vault must recognise the key and pay once.
 
 The box is checked against `GET /api/shop/stardew` when a stack goes in, since `sell-direct` has no preview.
 
@@ -121,13 +121,13 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | CON-1 | Sales remove, confirm, save, then call. No gear import in v1 |
 | CON-2, 3, 6, 7 | Claim before the parcel; report every item; heartbeat only an open claim; report quantity 0 only to an `Active` session; unseal only once that report is in, and drop the delivery on a final refusal |
 | CON-4, 5 | The parcel is mod data with no size limit, so there is nothing sent but unseen |
-| CON-8 | Request keys on sell and buy (needs #104) |
+| CON-8 | Request keys on sell and buy (#104) |
 | CON-9 to 12 | Vault ids only; no equipment, so no wear or enchantments to restore yet |
 | NET-1 to 5 | Vault address in settings; `HttpClient` with 3 s connect and 10 s total timeouts; HTTP/2 over `https://` |
 | SAFE-1 to 5 | As above |
 | THR-1 to 4 | Async calls; results applied on the game thread in `UpdateTicked`; one action at a time |
 | AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder. Steam or GOG cloud sync may copy it to the player's own cloud |
-| AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. Tying a token to one game waits on the vault |
+| AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. The vault ties each token to one game |
 | PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption |
 | PLAT-2, 4 | No permission system; singleplayer only |
 | PLAT-3, 6 | Read the inventory back after each move; never take equipped items |
@@ -137,7 +137,7 @@ Client trust: a player can edit a save or restore an old one and sell the same c
 
 ## Vault and dashboard work
 
-In build order:
+All of these are built. In the order planned:
 
 1. Request keys on `sell-direct` and `buy` (#104). Keys must be kept long term, since a restored save can resend one months later.
 2. Refuse to check an item out to any game but its origin, until item transfer is designed. Today a purchase in one game's shop can be checked out to another that has the same type, at whatever price was lower.
@@ -153,8 +153,10 @@ In build order:
 |---|---|---|
 | 1 | `Core` unit tests: outbox, delivery states, every crash row above, vault client | Public CI, every PR |
 | 2 | Contract tests against a real vault | Public CI, every PR |
-| 3 | Compile the mod against [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies), with no secrets | Public CI, every PR (not yet proven to work) |
+| 3 | Compile the mod against [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies), with no secrets | Public CI, every PR |
 | 4 | Real game: a test mod loads a throwaway save, sells, sleeps, reloads, takes delivery, and writes pass/fail | A private machine with the maintainer's own copy, on demand |
+
+Layers 1 to 3 run in CI. Layer 4 is not built: real-game testing so far is by hand, with the mod's [checker](../../../adapters/stardew/README.md#checking-it-in-the-game).
 
 Before layer 4 is automated, check the terms of the store the copy came from: Steam's agreement limits bots and scripts.
 
@@ -168,13 +170,15 @@ Cloud runners cannot do layer 4: the game is paid and its files must not reach a
 4. Sell box, then delivery, then the shop screen.
 5. Check the store's terms on automated play, then run the layer 4 test, then a hand play-through.
 
+Steps 1 to 4 are done. Of step 5, only the hand play-through has started.
+
 ## Before publishing the mod
 
 Check the current terms of the store the game was bought from and of any mod site, including its rules on mods that connect to a server, paid access and AI-written code.
 
 ## Decisions
 
-Made by the maintainer on 2026-12-28. None is built yet.
+Made by the maintainer on 2026-12-28. Decisions 1 to 7 are built. For 8, real-game testing is still by hand.
 
 | # | Question | Decision |
 |---|---|---|
@@ -187,4 +191,4 @@ Made by the maintainer on 2026-12-28. None is built yet.
 | 7 | Which crop quality sells? | Normal quality only at first |
 | 8 | Where do real-game tests run? | A private machine with the maintainer's own copy, after checking the store's terms before automating |
 
-Per `AGENTS.md`, a new adapter starts with a design issue. None has been filed for this one yet.
+Per `AGENTS.md`, a new adapter starts with a design issue. This one's is [#151](https://github.com/nate-griff/MMO-CPG/issues/151).

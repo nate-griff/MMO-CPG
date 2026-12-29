@@ -20,7 +20,9 @@ The mod adds a Vault tab to the game menu, just before Options. F8 opens the men
 
 The tab is built for the mouse. It has not been tried with a controller.
 
-`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of mod ids beside which the mod turns itself off. The list is empty: which mods save during the day is still to be decided.
+`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of extra mod ids beside which the mod turns itself off.
+
+The mod does not work beside mods that save during the day, because it relies on quitting to undo the day. It turns itself off beside Quick Save, QuickSave Automated, both editions of Multi Save Checkpoint, and Save Anywhere (including Redux). The ids are in [`Core/MidDaySaveMods.cs`](Core/MidDaySaveMods.cs). If you use another mod that saves during the day, add its id to `RefuseBesideMods`.
 
 ## Checking it in the game
 
@@ -59,6 +61,12 @@ MMO_VAULT_BIN=/tmp/vault dotnet test adapters/stardew
 
 ```sh
 dotnet build adapters/stardew/Mod -p:GamePath=/path/to/game -p:EnableModDeploy=false -p:EnableModZip=false
+```
+
+A tagged release attaches the mod as `mmo-cpg-stardew-<version>.zip`; unzip it into the game's `Mods` folder. To build the same zip yourself:
+
+```sh
+adapters/stardew/package.sh /path/to/game /path/to/output
 ```
 
 No game, SMAPI or MonoGame files are committed, cached or published.

@@ -1,6 +1,6 @@
 # Releasing
 
-This project publishes two artifacts per tagged release: the Minecraft mod's distributable jar (as a GitHub Release asset) and the vault service's Docker image (to GHCR). Both are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
+This project publishes three artifacts per tagged release: the Minecraft mod's distributable jar and the Stardew Valley mod's zip (as GitHub Release assets), and the vault service's Docker image (to GHCR). All are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
 
 ## Version scheme
 
@@ -34,6 +34,7 @@ The workflow's first job checks that `mod_version` matches the version encoded i
 For any tag matching `v*`:
 
 - A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
+- The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
 - A **Docker image** for the vault service, pushed to `ghcr.io/nate-griff/mmo-cpg-vault`, tagged with the exact version string from the tag (leading `v` stripped) — e.g. `ghcr.io/nate-griff/mmo-cpg-vault:0.2.0-beta`.
 
 Only a full release (no pre-release suffix) additionally moves the `ghcr.io/nate-griff/mmo-cpg-vault:latest` tag. Alpha, beta, and rc tags publish their version-tagged image but never touch `latest`.
