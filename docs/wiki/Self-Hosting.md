@@ -27,7 +27,7 @@ Running your own vault: what you need, the one `.env` file that configures it, h
    | `BASE_URL` | The public address players use to reach the vault, exactly as they type it — e.g. `http://localhost:8080` locally, `https://vault.example.com` in production. It's baked into the Discord login's redirect address, so it has to match what you register in step 3. |
    | `ADMIN_BASE_URL` | The admin dashboard's own address, e.g. `http://localhost:8081`. **Required even if you never use the admin dashboard**, because it's baked into that login's redirect address at startup. |
 
-   Optional: `PORT` (default `8080`), `ADMIN_PORT` (default `8081`), `DB_PATH` (default `vault.db`, which is `/data/vault.db` inside the container), and `ADMIN_DISCORD_IDS` (see [below](#exposing-the-admin-surface)).
+   Optional: `PORT` (default `8080`), `ADMIN_PORT` (default `8081`), `DB_PATH` (default `vault.db`, which is `/data/vault.db` inside the container), `ADMIN_DISCORD_IDS` (see [below](#exposing-the-admin-surface)), and the two [proxy settings](#putting-it-on-the-internet).
 
 3. **Register the login address with Discord.** In your Discord application's OAuth2 settings, add this exact redirect: `<BASE_URL>/auth/discord/callback` (for example `http://localhost:8080/auth/discord/callback`). Discord rejects any redirect that isn't pre-registered, and a mismatch shows up as a "redirect_uri" error on login.
 
@@ -45,6 +45,8 @@ Your data lives in a Docker volume (`vault-data`, mounted at `/data`) that survi
 
 Players install the mod from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) (see [Minecraft Adapter](Minecraft-Adapter)) and point it at your vault with the **Vault Settings** button on the Minecraft title screen. Use your `BASE_URL`; for anything on the internet that means an `https://` address.
 
+Since `v0.2.0`, the same jar can also go on a dedicated Fabric server, so that players need no operator rights. Add the server under **Game servers** on the [Admin Dashboard](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
+
 ## Putting it on the internet
 
 The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudflare Tunnel, …) in front of it that terminates HTTPS and forwards to the vault's `PORT`. Two things to know:
@@ -52,7 +54,18 @@ The vault never speaks TLS itself. Put a reverse proxy (Caddy, nginx, a Cloudfla
 - Set `BASE_URL` to the **public HTTPS address**, and register `<BASE_URL>/auth/discord/callback` with Discord.
 - The mod talks HTTP/2 to `https://` addresses and HTTP/1.1 to `http://` ones. HTTP/2 is negotiated between the mod and *your proxy*; the proxy can speak plain HTTP/1.1 to the vault. The vault doesn't need to see HTTP/2 at all.
 
+Since `v0.2.0`, browser writes from any address other than `BASE_URL` or `ADMIN_BASE_URL` (or the `Host` the vault receives) are refused with `403`. If your proxy rewrites `Host`, set those two to the addresses you actually use.
+
+Behind a proxy or tunnel on the same machine, two optional settings help. Set them together:
+
+- `PLAYER_PUBLISH=127.0.0.1:8080` (Docker Compose only) keeps the player port off the network, so the proxy is the only way in.
+- `CLIENT_IP_HEADER` names the header your proxy puts the player's address in, such as `CF-Connecting-IP` for Cloudflare. It is only safe when nothing can reach the vault except through the proxy.
+
+With the proxy on another machine, use a firewall instead, and note that [ports published by Docker bypass ufw](https://docs.docker.com/engine/network/packet-filtering-firewalls/). The details are in [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#self-hosting-behind-a-reverse-proxy-or-tunnel). Neither setting has been tried with a real tunnel yet.
+
 By default only port `8080` is published to the network. The admin port is published on the host's loopback interface only (`127.0.0.1:8081`).
+
+Before running a public server, read [#120](https://github.com/nate-griff/MMO-CPG/issues/120): questions about Mojang's usage terms are still open.
 
 ## Exposing the admin surface
 
@@ -75,7 +88,11 @@ Published images are also available at `ghcr.io/nate-griff/mmo-cpg-vault:<versio
 
 ### Upgrade notes
 
-**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it.
+**Upgrading from `v0.2.0` to `v0.2.1`:** back up, then update the vault. Updating the mod is optional. Migration `00014` reprices crops by how long they take to grow ([Economy](Economy#stardew-valleys-default-table)); a crop you have edited, added or removed in any game keeps its old prices in every game. Coming from `v0.1.2`, follow the next paragraph with the `v0.2.1` files.
+
+**Upgrading to `v0.2.0`: update the vault first, then servers and players.** At startup the vault applies migrations `00009` to `00013`. Older mods keep working against the new vault, and existing links become Minecraft links, so nobody has to link again. Players need the new mod to use a server's vault, and a server with the new mod needs the new vault. Stacks may take more slots, because items vouched for by different callers no longer join. A dedicated server now loads the mod's jar, so it needs Fabric API there too. If you changed the shop price of potatoes, beetroot, carrots, wheat or pumpkins, saving the Minecraft shop may now be refused because of the new Stardew Valley prices: pick Stardew Valley on the admin page, change that crop there, and save the Minecraft shop again. See [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
+
+**Upgrading past `v0.1.2-rc.2`: update the vault before the mod**, and update every Minecraft install that uses it. At startup the newer vault applies migrations `00007` and `00008`; `00008` lowers the firework rocket's sell price from 44 to 31 if it is still at the shipped default. Existing game links carry over; one unused for 90 days has to be made again (on an older mod, delete `config/mmocpg/adapter-token.json` first, or update).
 
 **Going to `v0.1.2-rc.2` or later: the vault fails to start with `CHECK constraint failed`.** Migration `00005` adds non-negativity constraints to the shop table by rebuilding it, and the rebuild aborts — rolling back cleanly and leaving the database untouched — if any existing row already violates them. If the vault won't start and its log shows something like `CHECK constraint failed: sell_price >= 0` (or `buy_price >= 0`), a shop listing has a negative price. That could only have been saved through the admin panel before `v0.1.2-rc.2`, which is when it started rejecting negative prices, so it's a narrow window — but possible on an instance that ran `v0.1.2-beta` or `v0.1.2-rc.1`. Stop the vault and find the offending row(s) in the database file:
 
