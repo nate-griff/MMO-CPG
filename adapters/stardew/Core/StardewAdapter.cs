@@ -289,6 +289,8 @@ public sealed partial class StardewAdapter
                     this.lastWarning = null;
                     this.lastSealedWarning = null;
                     this.messages.Enqueue("Linked to your vault.");
+                    // Fetches the prices now, so that buying works without waiting for the timer.
+                    await this.SyncAsync(cancel).ConfigureAwait(false);
                     return;
                 }
                 if (poll.Outcome == VaultOutcome.NotFound)

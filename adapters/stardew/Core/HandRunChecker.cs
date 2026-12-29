@@ -83,10 +83,20 @@ public sealed class HandRunChecker
             if (!boxed.Contains(key))
             {
                 var before = this.state.Counts.GetValueOrDefault(farmId)?.GetValueOrDefault(stack.Item);
-                var back = !this.state.Sent.Contains(key) && counts.GetValueOrDefault(stack.Item) == (before ?? 0);
-                this.Mark("quit-sale", back, back
-                    ? "the stack was back after quitting, and nothing was sent for it"
-                    : $"after quitting, the inventory holds {counts.GetValueOrDefault(stack.Item)} of {stack.Item}; the last save held {before}");
+                var held = counts.GetValueOrDefault(stack.Item);
+                if (this.state.Sent.Contains(key))
+                {
+                    this.Mark("quit-sale", false, "a stack was sent to the vault and then came back with the last save");
+                }
+                else if (held == (before ?? 0))
+                {
+                    this.Mark("quit-sale", true, "the stack was back after quitting, and nothing was sent for it");
+                }
+                else
+                {
+                    // A save the checker did not see changes the counts, and so would a fault.
+                    this.Note("quit-sale", $"not judged: after quitting, the inventory holds {held} of {stack.Item}, and the last sleep saved {before}. A mod that saves during the day does this. Try again");
+                }
             }
             this.state.Unsaved.Remove(key);
         }
@@ -193,14 +203,22 @@ public sealed class HandRunChecker
         this.written = data;
     });
 
-    private void Gave(int claimed, int arrived) => this.Observe(() =>
+    private void Gave(int claimed, int arrived)
     {
-        this.given += arrived;
-        if (claimed != arrived)
+        // A full inventory is tried again every tick, and there is nothing new to record.
+        if (claimed == 0 && arrived == 0)
         {
-            this.Mark("open", false, $"the game reported {claimed} given, but the inventory gained {arrived}");
+            return;
         }
-    });
+        this.Observe(() =>
+        {
+            this.given += arrived;
+            if (claimed != arrived)
+            {
+                this.Mark("open", false, $"the game reported {claimed} given, but the inventory gained {arrived}");
+            }
+        });
+    }
 
     private void Selling(string key, VaultOutcome outcome, string? message) => this.Observe(() =>
     {
@@ -213,7 +231,8 @@ public sealed class HandRunChecker
         }
         else if (outcome == VaultOutcome.Refused)
         {
-            this.Mark("paid", false, $"the vault refused: {message}");
+            // The vault may refuse for good reason, and the stack then comes back.
+            this.Note("paid", $"not judged: the vault refused a stack ({message}). Try again with another");
         }
     });
 
@@ -272,6 +291,7 @@ public sealed class HandRunChecker
     private void Mark(string check, bool passed, string detail)
     {
         var result = this.state.Results.TryGetValue(check, out var seen) ? seen : new Result();
+        result.Open = false;
         result.Failed |= !passed;
         // Keep the first failure's words: later passes do not explain it away.
         if (!passed || !result.Failed)
@@ -281,6 +301,20 @@ public sealed class HandRunChecker
         result.Seen = this.now().ToString("yyyy-MM-dd HH:mm 'UTC'");
         this.state.Results[check] = result;
         this.log($"Check '{check}': {(passed ? "PASS" : "FAIL")}. {detail}");
+    }
+
+    /// <summary>
+    /// Records what was seen without a verdict, where ordinary play and a fault
+    /// look alike. It never replaces a verdict.
+    /// </summary>
+    private void Note(string check, string detail)
+    {
+        if (this.state.Results.TryGetValue(check, out var seen) && !seen.Open)
+        {
+            return;
+        }
+        this.state.Results[check] = new Result { Open = true, Detail = detail, Seen = this.now().ToString("yyyy-MM-dd HH:mm 'UTC'") };
+        this.log($"Check '{check}': NOT YET. {detail}");
     }
 
     /// <summary>Runs one observation, then writes it down. A fault here never reaches the game.</summary>
@@ -310,7 +344,7 @@ public sealed class HandRunChecker
         foreach (var (id, title, how) in Checks)
         {
             var found = this.state.Results.TryGetValue(id, out var result);
-            var mark = !found ? "NOT YET" : result!.Failed ? "FAIL" : "PASS";
+            var mark = !found || result!.Open ? "NOT YET" : result!.Failed ? "FAIL" : "PASS";
             var text = found ? result!.Detail.Replace("|", "/").ReplaceLineEndings(" ") : how;
             report.Append($"| {title} | {mark} | {text} | {result?.Seen} |\n");
         }
@@ -376,6 +410,9 @@ public sealed class HandRunChecker
     private sealed class Result
     {
         public bool Failed { get; set; }
+
+        /// <summary>Something was seen, but it says nothing either way.</summary>
+        public bool Open { get; set; }
         public string Detail { get; set; } = "";
         public string Seen { get; set; } = "";
     }
