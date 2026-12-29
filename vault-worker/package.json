@@ -1,0 +1,20 @@
+{
+  "name": "mmo-cpg-vault",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "schema": "node scripts/gen-schema.mjs",
+    "typecheck": "npm run schema && tsc",
+    "assets": "sh scripts/build-assets.sh",
+    "test": "node test/run.mjs",
+    "test:go": "node test/run.mjs --target=go",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261225.1",
+    "@types/node": "^24.19.5",
+    "typescript": "5.9.3",
+    "wrangler": "4.177.0"
+  }
+}

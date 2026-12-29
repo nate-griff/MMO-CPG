@@ -1,16 +1,18 @@
 package dev.nategriff.mmocpg.playtest;
 
+import dev.nategriff.mmocpg.gui.SlotButton;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
@@ -54,11 +56,15 @@ public class VaultPlaytest implements FabricClientGameTest {
     private volatile long lastProgress = System.nanoTime();
     private volatile boolean finished;
     private ClientGameTestContext context;
+    /** Armed by a scenario: what the server does in the tick the first hotbar slot empties. */
+    private volatile String whenSlotEmpties;
+    private ItemStack lastInSlot = ItemStack.EMPTY;
 
     @Override
     public void runTest(ClientGameTestContext context) {
         this.context = context;
         startWatchdog();
+        watchFirstSlot();
         harness("seed");
         try {
             try (TestSingleplayerContext world = context.worldBuilder()
@@ -76,6 +82,9 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("#118 an item the vault rejects must survive import", () -> rejectedItemSurvives(command));
                 scenario("Sell inventory leaves what the shop does not buy", () -> sellInventory(command));
                 scenario("names, trims and contents survive Import and Sell", () -> extraDataStays(command));
+                scenario("#104 a lost import answer is retried and imports once", () -> lostImportAnswer(command));
+                scenario("#104 a sale whose answers are all lost is paid once", () -> lostSaleAnswers(command));
+                scenario("#104 an import the vault never got is sent later", () -> unsentImport(command));
             }
 
             // A dedicated server in the same JVM: the multiplayer path, where the
@@ -99,6 +108,13 @@ public class VaultPlaytest implements FabricClientGameTest {
                 scenario("unlinking from the dashboard offers a fresh link", () -> unlinkAndRelink());
                 scenario("an unconfirmed claim gives nothing", () -> blankClaim(command));
                 scenario("dying stops an import run", () -> deathStopsImport(command));
+                scenario("an import the total does not show is held, not credited", () -> heldImport(command));
+                scenario("a sale the total does not show is held and pays nothing", () -> heldSale(command));
+                scenario("dying during the removal check holds the item", () -> heldDeath(command));
+                scenario("a refused removal command holds and credits nothing", () -> refusedRemoval(command));
+                scenario("#137 an unknown enchantment keeps the item in the vault", () -> unknownEnchantment(command));
+                scenario("#137 Sell inventory keeps an enchanted stack", () -> sellKeepsEnchanted(command));
+                scenario("#137 a shop row sale from inventory keeps an enchanted stack", () -> rowSellKeepsEnchanted(command));
                 // Last: it leaves the mod holding an unclosed session.
                 scenario("#119 a crash right after claiming must not duplicate items", () -> crashAfterClaim(command));
             }
@@ -193,6 +209,65 @@ public class VaultPlaytest implements FabricClientGameTest {
             count("minecraft:compass") == 4);
     }
 
+    private void lostImportAnswer(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:coal 12");
+        harness("lose/1");
+        importEverything("lost-import");
+        settle(8); // the retry
+        closeScreen();
+        check("12 coal in the vault, once " + vaultState(), stored("minecraft:coal", 12));
+        check("nothing left waiting: " + waiting(), waiting().isEmpty());
+    }
+
+    private void lostSaleAnswers(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        long before = wallet();
+        harness("lose/3");
+        openVault();
+        press("Shop");
+        settle(4);
+        press("Sell inventory");
+        await("the sale to be kept", 30, () -> waiting().contains("minecraft:diamond"));
+        settle(10); // past the last retry
+        shot("lost-sale");
+        closeScreen();
+        long paid = wallet();
+        check("the diamonds left the inventory", count("minecraft:diamond") == 0);
+        check("the vault paid (" + before + " -> " + paid + ")", paid > before);
+        await("the kept sale to be settled", 100, () -> waiting().isEmpty());
+        check("sending it again did not pay twice (" + paid + " -> " + wallet() + ")", wallet() == paid);
+    }
+
+    private void unsentImport(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:coal 7");
+        harness("refuse/3");
+        openVault();
+        press("Import");
+        context.waitTicks(10);
+        press("Send Selected (");
+        await("the import to be kept", 30, () -> waiting().contains("minecraft:coal"));
+        settle(10);
+        shot("unsent-import");
+        closeScreen();
+        check("the coal left the inventory", count("minecraft:coal") == 0);
+        await("the kept import to reach the vault", 100, () -> stored("minecraft:coal", 7));
+        await("the kept import to be settled", 30, () -> waiting().isEmpty());
+    }
+
+    /** The mod's file of kept requests, or "" when it holds none. */
+    private String waiting() {
+        Path file = FabricLoader.getInstance().getConfigDir().resolve("mmocpg").resolve("pending-requests.json");
+        try {
+            String json = Files.exists(file) ? Files.readString(file) : "";
+            return json.contains("\"key\"") ? json : "";
+        } catch (IOException e) {
+            return "unreadable";
+        }
+    }
+
     private void fullInventoryClaim(Consumer<String> command) {
         harness("reset");
         stock(command, "minecraft:diamond 5", "minecraft:coal 12", "minecraft:iron_sword 1");
@@ -249,7 +324,7 @@ public class VaultPlaytest implements FabricClientGameTest {
         context.waitTicks(10);
         shot("extra-import-before");
         long locked = context.computeOnClient(mc -> widgets(mc).stream()
-            .filter(w -> w instanceof Checkbox && !w.active && w.getMessage().getString().contains("(kept:")).count());
+            .filter(w -> w instanceof SlotButton && !w.active).count());
         report.add("  info: rows " + context.computeOnClient(mc -> checkboxes(mc).stream()
             .map(w -> w.getMessage().getString()).toList()));
         check("the four special stacks are greyed out (" + locked + ")", locked == 4);
@@ -503,6 +578,205 @@ public class VaultPlaytest implements FabricClientGameTest {
         }
     }
 
+    private void unknownEnchantment(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:coal 12",
+            "minecraft:iron_sword[minecraft:enchantments={\"minecraft:sharpness\":3}] 1");
+        importEverything("unknown");
+        closeScreen();
+        harness("unknown-enchant");
+        openVault();
+        startCheckout("unknown");
+        press("Claim");
+        await("the vault session to close", 60, this::sessionClosed);
+        settle(3);
+        shot("unknown-claimed");
+        closeScreen();
+        check("the coal arrived and the sword did not (" + count("minecraft:coal") + ", "
+            + count("minecraft:iron_sword") + ")", count("minecraft:coal") == 12 && count("minecraft:iron_sword") == 0);
+        check("the sword is Stored and the coal used up " + vaultState(),
+            stored("minecraft:iron_sword", 1) && vaultState().contains("item=minecraft:coal,0,Consumed"));
+        check("nothing was dropped on the ground", nothingOnGround());
+
+        // A checkout holding only the unknown item: nothing is given, the session still closes.
+        openVault();
+        startCheckout("unknown-only");
+        press("Claim");
+        settle(5);
+        shot("unknown-only-claimed");
+        closeScreen();
+        check("nothing arrived", count("minecraft:iron_sword") == 0);
+        check("the sword is Stored again and no session is Active " + vaultState(),
+            stored("minecraft:iron_sword", 1)
+                && vaultState().stream().noneMatch(l -> l.startsWith("session=Active")));
+    }
+
+    private void sellKeepsEnchanted(Consumer<String> command) {
+        harness("reset");
+        // Enchanted first, so it sits in the slot an unfiltered sale would reach first.
+        stock(command, "minecraft:diamond[minecraft:enchantments={\"minecraft:sharpness\":3}] 1",
+            "minecraft:diamond 3");
+        long before = wallet();
+        openVault();
+        press("Shop");
+        settle(4);
+        press("Sell inventory");
+        await("the plain diamonds to be sold", () -> count("minecraft:diamond") == 1 && wallet() > before);
+        settle(3);
+        shot("enchanted-sell-inventory");
+        closeScreen();
+        check("only three diamonds were paid for (" + (wallet() - before) + ")", wallet() - before == 6600);
+        check("the enchanted diamond is still carried", context.computeOnClient(mc -> {
+            ItemStack left = find(mc, "minecraft:diamond");
+            return left != null && left.isEnchanted() && left.getCount() == 1;
+        }));
+    }
+
+    private void rowSellKeepsEnchanted(Consumer<String> command) {
+        harness("reset");
+        harness("coal-only-shop");
+        stock(command, "minecraft:coal[minecraft:enchantments={\"minecraft:sharpness\":3}] 1", "minecraft:coal 3");
+        long before = wallet();
+        openVault();
+        press("Shop");
+        settle(4);
+        press("x16");
+        press("Inventory");
+        press("Sell 16");
+        await("the plain coal to be sold", () -> count("minecraft:coal") == 1 && wallet() > before);
+        settle(3);
+        shot("enchanted-sell-row");
+        closeScreen();
+        check("only three coal were paid for (" + (wallet() - before) + ")", wallet() - before == 105);
+        check("the enchanted coal is still carried", context.computeOnClient(mc -> {
+            ItemStack left = find(mc, "minecraft:coal");
+            return left != null && left.isEnchanted() && left.getCount() == 1;
+        }));
+    }
+
+    private void watchFirstSlot() {
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            String action = whenSlotEmpties;
+            if (action == null) {
+                return;
+            }
+            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                ItemStack first = player.getInventory().getItem(0);
+                if (!first.isEmpty()) {
+                    lastInSlot = first.copy();
+                    continue;
+                }
+                whenSlotEmpties = null;
+                System.out.println("PLAYTEST hook: first slot emptied, " + action);
+                if (action.equals("give it back elsewhere")) {
+                    player.getInventory().setItem(10, lastInSlot.copy());
+                    player.containerMenu.broadcastChanges();
+                } else {
+                    server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), "kill @a");
+                }
+            }
+        });
+    }
+
+    private void heldImport(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3", "minecraft:coal 12");
+        long before = wallet();
+        openVault();
+        press("Import");
+        context.waitTicks(10);
+        whenSlotEmpties = "give it back elsewhere";
+        press("Send Selected (");
+        await("the held diamonds and the stored coal", 60, () -> vaultState().contains("item=minecraft:diamond,3,Locked")
+            && stored("minecraft:coal", 12));
+        settle(3);
+        shot("held-import");
+        closeScreen();
+        check("the diamonds are Locked and the coal Stored " + vaultState(),
+            vaultState().stream().filter(l -> l.startsWith("item=")).count() == 2);
+        check("no coins were paid", wallet() == before);
+        check("the player still has the given-back diamonds (" + count("minecraft:diamond") + ")",
+            count("minecraft:diamond") == 3 && count("minecraft:coal") == 0);
+        String cookie = "session=" + send(HttpRequest.newBuilder(URI.create(BASE + "/__harness/admin-session")).GET());
+        String list = send(HttpRequest.newBuilder(URI.create(ADMIN + "/admin/locked-items"))
+            .header("Cookie", cookie).GET());
+        String id = lockedId(list, "Diamond");
+        check("admin can discard the held item", resolve(cookie, id, "discard") == 200);
+        check("the discarded item is used up " + vaultState(),
+            vaultState().contains("item=minecraft:diamond,3,Consumed"));
+    }
+
+    private void heldSale(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:coal 12");
+        long before = wallet();
+        openVault();
+        press("Shop");
+        settle(4);
+        whenSlotEmpties = "give it back elsewhere";
+        press("Sell inventory");
+        await("the held coal", 60, () -> vaultState().contains("item=minecraft:coal,12,Locked"));
+        settle(3);
+        shot("held-sale");
+        closeScreen();
+        check("only the held coal is in the vault " + vaultState(),
+            vaultState().stream().filter(l -> l.startsWith("item=")).count() == 1);
+        check("no coins were paid (" + before + " -> " + wallet() + ")", wallet() == before);
+    }
+
+    private void heldDeath(Consumer<String> command) {
+        harness("reset");
+        command.accept("gamerule keep_inventory true");
+        try {
+            stock(command, "minecraft:diamond 3", "minecraft:coal 12");
+            long before = wallet();
+            openVault();
+            press("Import");
+            context.waitTicks(10);
+            whenSlotEmpties = "kill";
+            press("Send Selected (");
+            await("the death", () -> context.computeOnClient(mc -> !mc.player.isAlive()));
+            await("the held diamonds", 60, () -> vaultState().contains("item=minecraft:diamond,3,Locked"));
+            settle(6);
+            shot("held-death");
+            press("Respawn");
+            await("the respawn", () -> context.computeOnClient(mc -> mc.player.isAlive() && mc.gui.screen() == null));
+            settle(3);
+            check("only the held diamonds reached the vault " + vaultState(),
+                vaultState().stream().filter(l -> l.startsWith("item=")).count() == 1);
+            check("no coins were paid", wallet() == before);
+            check("the coal was not touched (" + count("minecraft:coal") + ")", count("minecraft:coal") == 12
+                && count("minecraft:diamond") == 0);
+            openVault();
+            press("Import");
+            context.waitTicks(10);
+            shot("held-death-note");
+            closeScreen();
+        } finally {
+            command.accept("gamerule keep_inventory false");
+        }
+    }
+
+    private void refusedRemoval(Consumer<String> command) {
+        harness("reset");
+        stock(command, "minecraft:diamond 3");
+        openVault();
+        press("Import");
+        context.waitTicks(10);
+        command.accept("deop @a");
+        try {
+            press("Send Selected (");
+            settle(25);
+            shot("refused-removal");
+        } finally {
+            command.accept("op @a");
+        }
+        closeScreen();
+        check("nothing reached the vault " + vaultState(),
+            vaultState().stream().noneMatch(l -> l.startsWith("item=")));
+        check("the diamonds were not touched (" + count("minecraft:diamond") + ")", count("minecraft:diamond") == 3);
+    }
+
     /** How many inventory slots hold something. */
     private int carried() {
         return context.computeOnClient(mc -> {
@@ -576,7 +850,7 @@ public class VaultPlaytest implements FabricClientGameTest {
         for (int i = 0; i < boxes; i++) {
             int index = i;
             AbstractWidget box = context.computeOnClient(mc -> checkboxes(mc).get(index));
-            if (!context.computeOnClient(mc -> ((Checkbox) box).selected())) {
+            if (!context.computeOnClient(mc -> ((SlotButton) box).selected())) {
                 click(box);
             }
         }
@@ -621,7 +895,7 @@ public class VaultPlaytest implements FabricClientGameTest {
     }
 
     private static List<AbstractWidget> checkboxes(Minecraft mc) {
-        return widgets(mc).stream().filter(w -> w instanceof Checkbox).toList();
+        return widgets(mc).stream().filter(w -> w instanceof SlotButton).toList();
     }
 
     private int checkboxCount() {
@@ -661,8 +935,7 @@ public class VaultPlaytest implements FabricClientGameTest {
             var window = mc.getWindow();
             double sx = (double) window.getScreenWidth() / window.getGuiScaledWidth();
             double sy = (double) window.getScreenHeight() / window.getGuiScaledHeight();
-            // Checkboxes are clicked on their box; buttons in the middle.
-            double x = w instanceof Checkbox ? w.getX() + 6 : w.getX() + w.getWidth() / 2.0;
+            double x = w.getX() + w.getWidth() / 2.0;
             return new double[] {x * sx, (w.getY() + w.getHeight() / 2.0) * sy};
         });
         context.getInput().setCursorPos(at[0], at[1]);

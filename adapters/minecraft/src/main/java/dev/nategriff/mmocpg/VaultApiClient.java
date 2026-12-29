@@ -13,6 +13,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Thin HTTP wrapper around the vault's player-facing /api surface. Every
@@ -149,6 +152,21 @@ public class VaultApiClient {
 
     private final Gson gson = new Gson();
 
+    private static final String REQUEST_KEY_HEADER = "Idempotency-Key";
+    private static final String REQUEST_KEYS_HEADER = "X-Request-Keys";
+
+    /**
+     * Base URLs of vaults seen to honour request keys. Only those are retried:
+     * an older vault ignores the key and would act a second time.
+     */
+    private static final Set<String> VAULTS_WITH_REQUEST_KEYS = ConcurrentHashMap.newKeySet();
+
+    /** The pause before each retry of a keyed request. Not final so tests need not wait. */
+    static volatile long[] retryDelaysMillis = {1_000, 3_000};
+
+    /** Player id by vault and token, so it is known even while the vault is down. */
+    private static final Map<String, String> PLAYER_IDS = new ConcurrentHashMap<>();
+
     /**
      * Resolved once per instance rather than re-checked per request: {@link
      * #baseUrl} does not change over an instance's lifetime, so which static
@@ -162,15 +180,37 @@ public class VaultApiClient {
 
     private final Runnable onUnauthorized;
 
+    /** Set only on a game server's client, which sends no player token. Never logged. */
+    private final String serverSecret;
+    /** The vault player a game server acts for, or null while none is linked. */
+    private final String actingPlayerId;
+
     public VaultApiClient(String baseUrl, String bearerToken) {
         this(baseUrl, bearerToken, () -> { });
     }
 
     /** @param onUnauthorized run when the vault answers 401 to a request that carried the token */
     public VaultApiClient(String baseUrl, String bearerToken, Runnable onUnauthorized) {
+        this(baseUrl, bearerToken, onUnauthorized, null, null);
+    }
+
+    /**
+     * A game server's client. The vault lets it act for {@code playerId} only
+     * while that player's approval of this server stands, and answers 403
+     * otherwise. {@code playerId} may be null for the linking calls.
+     */
+    public static VaultApiClient forServer(String baseUrl, String secret, String playerId) {
+        return new VaultApiClient(baseUrl, null, () -> { }, secret, playerId);
+    }
+
+    private VaultApiClient(
+        String baseUrl, String bearerToken, Runnable onUnauthorized, String serverSecret, String actingPlayerId
+    ) {
         this.onUnauthorized = onUnauthorized;
         this.baseUrl = baseUrl;
         this.bearerToken = bearerToken;
+        this.serverSecret = serverSecret;
+        this.actingPlayerId = actingPlayerId;
         this.http = baseUrl != null && baseUrl.startsWith("https://") ? HTTP_2 : HTTP_1_1;
     }
 
@@ -183,16 +223,29 @@ public class VaultApiClient {
         @SerializedName("maxDurability") Long maxDurability,
         List<EnchantmentReport> enchantments
     ) {}
+    /**
+     * {@code nativeItemId} names the item in this game, for the screen's picture of
+     * it. It is null where the answer did not come with one, such as from an older vault.
+     */
     public record CanonicalItem(
         String id, String category, String subcategory, long tier,
-        String material, List<String> tags, long quantity, @SerializedName("vaultState") String vaultState
-    ) {}
+        String material, List<String> tags, long quantity, @SerializedName("vaultState") String vaultState,
+        @SerializedName("nativeItemId") String nativeItemId
+    ) {
+        public CanonicalItem(
+            String id, String category, String subcategory, long tier,
+            String material, List<String> tags, long quantity, String vaultState
+        ) {
+            this(id, category, subcategory, tier, material, tags, quantity, vaultState, null);
+        }
+    }
     public record WalletResponse(long balance) {}
     public record ImportRejection(@SerializedName("nativeItemId") String nativeItemId, String reason) {}
     public record ImportResult(List<CanonicalItem> imported, List<ImportRejection> rejected) {}
     /** One item's answer from {@link #previewImport}; {@code index} is its position in the request. */
     public record ImportVerdict(int index, @SerializedName("nativeItemId") String nativeItemId, boolean accepted, String reason) {}
     public record ImportPreview(List<ImportVerdict> results) {}
+    public record HoldResult(List<CanonicalItem> held, List<ImportRejection> rejected) {}
     public record LiveItemState(
         @SerializedName("itemId") String itemId, Double durability, Long quantity, Boolean unconfirmed
     ) {
@@ -232,12 +285,62 @@ public class VaultApiClient {
         @SerializedName("nativeItemId") String nativeItemId
     ) {}
 
+    /** A new key for one import or trade. Every retry of it must reuse the same key. */
+    public static String newRequestKey() {
+        return UUID.randomUUID().toString();
+    }
+
+    public String baseUrl() {
+        return baseUrl;
+    }
+
+    /**
+     * Sends a request that changes the vault, under a key that lets it be sent
+     * again. A lost answer or a server error is retried if the vault is known to
+     * honour keys; a refusal is not.
+     */
+    private <T> T keyedRequest(String path, Object body, Class<T> responseType, String requestKey)
+            throws IOException, InterruptedException {
+        long[] delays = retryDelaysMillis;
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return request("POST", path, body, responseType, requestKey);
+            } catch (VaultApiException e) {
+                if (e.statusCode < 500 || !mayRetry(attempt, delays)) {
+                    throw e;
+                }
+            } catch (IOException e) {
+                if (!mayRetry(attempt, delays)) {
+                    throw e;
+                }
+            }
+            Thread.sleep(delays[attempt]);
+        }
+    }
+
+    private boolean mayRetry(int attempt, long[] delays) {
+        return attempt < delays.length && VAULTS_WITH_REQUEST_KEYS.contains(baseUrl);
+    }
+
     private <T> T request(String method, String path, Object body, Class<T> responseType) throws IOException, InterruptedException {
+        return request(method, path, body, responseType, null);
+    }
+
+    private <T> T request(String method, String path, Object body, Class<T> responseType, String requestKey)
+            throws IOException, InterruptedException {
         HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint(path))
             .header("Content-Type", "application/json")
             .timeout(REQUEST_TIMEOUT);
         if (bearerToken != null) {
             builder.header("Authorization", "Bearer " + bearerToken);
+        } else if (serverSecret != null) {
+            builder.header("Authorization", "Server " + serverSecret);
+            if (actingPlayerId != null) {
+                builder.header("X-Vault-Player", actingPlayerId);
+            }
+        }
+        if (requestKey != null) {
+            builder.header(REQUEST_KEY_HEADER, requestKey);
         }
         HttpRequest.BodyPublisher publisher = body == null
             ? HttpRequest.BodyPublishers.noBody()
@@ -258,16 +361,32 @@ public class VaultApiClient {
         // distinguishable from the exception message alone. debug, not info:
         // this fires on every single request this client makes, so it has to
         // cost nothing at the log level a player would normally run with.
+        boolean expectsKeys = honoursRequestKeys();
         long startNanos = System.nanoTime();
         HttpResponse<String> resp;
         try {
             resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (IOException | InterruptedException e) {
-            MmoCpgMod.LOGGER.debug("vault {} {} failed after {}ms: {}",
+            Log.LOGGER.debug("vault {} {} failed after {}ms: {}",
                 method, path, elapsedMillis(startNanos), e.toString());
             throw e;
         }
-        MmoCpgMod.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
+        Log.LOGGER.debug("vault {} {} -> {} in {}ms", method, path, resp.statusCode(), elapsedMillis(startNanos));
+
+        boolean fromKeyedVault = resp.headers().firstValue(REQUEST_KEYS_HEADER).isPresent();
+        if (fromKeyedVault) {
+            VAULTS_WITH_REQUEST_KEYS.add(baseUrl);
+        } else if (resp.statusCode() < 300) {
+            // An error may come from a proxy, but a success without the header
+            // is a vault that does not know about keys.
+            VAULTS_WITH_REQUEST_KEYS.remove(baseUrl);
+        }
+        if (requestKey != null && expectsKeys && !fromKeyedVault
+                && resp.statusCode() < 500 && resp.statusCode() != 401) {
+            // A sign-in page or a proxy's own refusal is not the vault's
+            // answer, so the request still counts as unanswered.
+            throw new IOException("the answer (" + resp.statusCode() + ") did not come from the vault");
+        }
 
         if (resp.statusCode() == 401 && bearerToken != null) {
             onUnauthorized.run();
@@ -325,6 +444,15 @@ public class VaultApiClient {
             this.body = body;
         }
 
+        /**
+         * Whether this is the vault's final refusal of a close report: it gave
+         * the session up, and nothing the report could settle is left. The
+         * vault's other 409s are plain text, so the JSON tells them apart.
+         */
+        public boolean isAbandonedSession() {
+            return statusCode == 409 && body != null && body.contains("\"error\":\"session was abandoned");
+        }
+
         /** The message is drawn on screen, and a proxy in front of the vault can answer with a whole page. */
         private static String forDisplay(String body) {
             String text = String.valueOf(body).strip();
@@ -353,8 +481,63 @@ public class VaultApiClient {
         return request("POST", "/api/adapter/link/poll", Map.of("code", code), LinkPollResponse.class);
     }
 
+    /** The account a one-time code is for, as the approval page shows it. */
+    public LinkStartResponse serverLinkStart(String subjectId, String subjectName)
+            throws IOException, InterruptedException {
+        return request("POST", "/api/server/link/start", Map.of("subjectId", subjectId, "subjectName", subjectName),
+            LinkStartResponse.class);
+    }
+
+    /** The approving player's id, or null while the code waits. Answers 404 or 410 once it is of no use. */
+    public String serverLinkPoll(String code) throws IOException, InterruptedException {
+        ServerPlayerResponse answer =
+            request("POST", "/api/server/link/poll", Map.of("code", code), ServerPlayerResponse.class);
+        return answer == null ? null : answer.playerId();
+    }
+
+    /** The vault player who approved this server for a game account. Answers 404 if none has. */
+    public ServerPlayerResponse serverPlayer(String subjectId) throws IOException, InterruptedException {
+        return request("GET", "/api/server/players/" + subjectId, null, ServerPlayerResponse.class);
+    }
+
+    public record ServerPlayerResponse(@SerializedName("playerId") String playerId, String username) {}
+
     public ImportResult importItems(List<ImportItem> items) throws IOException, InterruptedException {
-        return request("POST", "/api/players/me/items/import", Map.of("gameId", "minecraft", "items", items), ImportResult.class);
+        return importItems(items, newRequestKey());
+    }
+
+    /** Sending the same key again never imports a second time. */
+    public ImportResult importItems(List<ImportItem> items, String requestKey) throws IOException, InterruptedException {
+        return keyedRequest("/api/players/me/items/import", Map.of("gameId", "minecraft", "items", items),
+            ImportResult.class, requestKey);
+    }
+
+    private record Me(String id) {
+    }
+
+    /** Whether this vault's last answers showed that it honours request keys. */
+    public boolean honoursRequestKeys() {
+        return VAULTS_WITH_REQUEST_KEYS.contains(baseUrl);
+    }
+
+    /** The linked player's id, or null if it cannot be found out right now. */
+    public String playerId() throws InterruptedException {
+        String known = PLAYER_IDS.get(baseUrl + " " + bearerToken);
+        return known != null ? known : refreshPlayerId();
+    }
+
+    /** As {@link #playerId}, but always asks the vault. */
+    public String refreshPlayerId() throws InterruptedException {
+        try {
+            Me me = request("GET", "/api/players/me", null, Me.class);
+            if (me != null && me.id() != null) {
+                PLAYER_IDS.put(baseUrl + " " + bearerToken, me.id());
+                return me.id();
+            }
+        } catch (IOException | JsonParseException e) {
+            Log.LOGGER.debug("could not read the linked player", e);
+        }
+        return null;
     }
 
     /**
@@ -364,6 +547,18 @@ public class VaultApiClient {
      */
     public ImportPreview previewImport(List<ImportItem> items) throws IOException, InterruptedException {
         return request("POST", "/api/players/me/items/import/preview", Map.of("gameId", "minecraft", "items", items), ImportPreview.class);
+    }
+
+    /**
+     * Records an item as Locked: it may have left the game, but the mod could
+     * not confirm it. It cannot be used or sold, and pays nothing, until an
+     * admin returns or discards it. A vault too old to have this route answers
+     * 404. Sent under a request key, so a retry after a lost answer does not
+     * lock a second item.
+     */
+    public HoldResult holdItem(ImportItem item) throws IOException, InterruptedException {
+        return keyedRequest("/api/players/me/items/import/hold",
+            Map.of("gameId", "minecraft", "items", List.of(item)), HoldResult.class, newRequestKey());
     }
 
     /**
@@ -398,8 +593,13 @@ public class VaultApiClient {
         return request("GET", "/api/players/me/sessions/active?gameId=" + gameId, null, SessionResponse.class);
     }
 
-    public void heartbeat(String sessionId, List<LiveItemState> states) throws IOException, InterruptedException {
-        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states), Void.class);
+    /**
+     * Keeps a session alive. If it was claimed with a different {@code claimId},
+     * the vault answers 409 and changes nothing. An unclaimed session, and a
+     * vault older than this field, ignore it.
+     */
+    public void heartbeat(String sessionId, List<LiveItemState> states, String claimId) throws IOException, InterruptedException {
+        request("POST", "/api/sessions/" + sessionId + "/heartbeat", Map.of("items", states, "claimId", claimId), Void.class);
     }
 
     /**
@@ -452,16 +652,30 @@ public class VaultApiClient {
     }
 
     public List<CanonicalItem> getMyItems() throws IOException, InterruptedException {
-        CanonicalItem[] result = request("GET", "/api/players/me/items", null, CanonicalItem[].class);
+        CanonicalItem[] result = request("GET", "/api/players/me/items?gameId=minecraft", null, CanonicalItem[].class);
         return result == null ? List.of() : List.of(result);
     }
 
     public void buyShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
-        request("POST", "/api/shop/" + gameId + "/buy", Map.of("subcategory", subcategory, "quantity", quantity), Void.class);
+        buyShopItem(gameId, subcategory, quantity, newRequestKey());
+    }
+
+    /** Sending the same key again never buys a second time. */
+    public void buyShopItem(String gameId, String subcategory, long quantity, String requestKey)
+            throws IOException, InterruptedException {
+        keyedRequest("/api/shop/" + gameId + "/buy", Map.of("subcategory", subcategory, "quantity", quantity),
+            Void.class, requestKey);
     }
 
     public void sellShopItem(String gameId, String subcategory, long quantity) throws IOException, InterruptedException {
-        request("POST", "/api/shop/" + gameId + "/sell", Map.of("subcategory", subcategory, "quantity", quantity), Void.class);
+        sellShopItem(gameId, subcategory, quantity, newRequestKey());
+    }
+
+    /** Sending the same key again never sells a second time. */
+    public void sellShopItem(String gameId, String subcategory, long quantity, String requestKey)
+            throws IOException, InterruptedException {
+        keyedRequest("/api/shop/" + gameId + "/sell", Map.of("subcategory", subcategory, "quantity", quantity),
+            Void.class, requestKey);
     }
 
     /**
@@ -485,7 +699,14 @@ public class VaultApiClient {
      * unhealthy. Callers are expected to treat those two very differently.
      */
     public void sellDirectItem(String gameId, String nativeItemId, long quantity) throws IOException, InterruptedException {
-        request("POST", "/api/shop/" + gameId + "/sell-direct", Map.of("nativeItemId", nativeItemId, "quantity", quantity), Void.class);
+        sellDirectItem(gameId, nativeItemId, quantity, newRequestKey());
+    }
+
+    /** Sending the same key again never pays a second time. */
+    public void sellDirectItem(String gameId, String nativeItemId, long quantity, String requestKey)
+            throws IOException, InterruptedException {
+        keyedRequest("/api/shop/" + gameId + "/sell-direct",
+            Map.of("nativeItemId", nativeItemId, "quantity", quantity), Void.class, requestKey);
     }
 
     /** Package-private for {@code VaultApiClientTest}, to check the http/https version selection without a live TLS server. */

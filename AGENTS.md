@@ -10,7 +10,7 @@ MMO CPG is a mod-based, cross-game item interoperability layer — see the [wiki
 
 ```
 README.md              landing page, points to wiki + contributing
-LICENSE                GPL-3.0 (vault and dashboard; adapters/minecraft/ has its own LGPL-3.0 LICENSE)
+LICENSE                GPL-3.0 (vault and dashboard; each adapter has its own LGPL-3.0 LICENSE)
 CONTRIBUTING.md         contribution process (issue-first policy, PR process)
 CODE_OF_CONDUCT.md      Contributor Covenant
 AGENTS.md               this file
@@ -19,6 +19,7 @@ vault/                  vault service (Go), SQLite via sqlc+goose, go:embed's th
 dashboard/              web dashboard (React/Vite SPA)
 adapters/
   minecraft/             Minecraft adapter (Fabric mod, Java)
+  stardew/               Stardew Valley adapter (SMAPI mod, C#); early test build
 docs/
   superpowers/
     specs/               per-phase/feature implementation-design docs, written before coding starts
@@ -28,7 +29,7 @@ docs/
   PULL_REQUEST_TEMPLATE.md
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
   workflows/             per-area CI (ci-vault.yml, ci-dashboard.yml, ci-minecraft.yml,
-                         each path-filtered to only run on changes to its own area) and
+                         ci-stardew.yml, each path-filtered to only run on changes to its own area) and
                          tagged-release (release.yml)
 ```
 
@@ -55,7 +56,7 @@ The wiki (Vision, Architecture, Roadmap, Decisions, Games, Economy) is a **separ
    - **Exception, used for Phase 1**: a phase's implementation can live on one long-running draft PR (as [PR #19](https://github.com/nate-griff/MMO-CPG/pull/19) did for Phase 1) rather than one PR per fix, when the work is a single cohesive phase being stabilized through live testing rather than independent changes. That PR carries one pinned top-of-thread comment — an in-game testing guide with checkboxes — that gets **updated in place**, not duplicated: fetch its current body (`gh api repos/<repo>/issues/comments/<id> --jq '.body'`), edit it, and `PATCH` it back (write the new body to a file, wrap it as JSON with a small script rather than inline shell escaping — markdown with backticks/quotes breaks naive shell quoting — then `gh api repos/<repo>/issues/comments/<id> -X PATCH --input <file>`; read the result back to confirm). Structure: a "New — unconfirmed, highest priority" section listing what just shipped and needs a live retest, and a "previously confirmed, still expected to hold" section for what's already been verified and shouldn't need re-testing unless something looks off. Don't let old, resolved checklist items pile up at the top — move them down once confirmed.
 5. **Branch protection on `main` requires 1 approval from a code owner** (see `.github/CODEOWNERS`) before merge, review conversations must be resolved, and force-pushes/deletion are blocked. This is enforced by GitHub, not a suggestion — don't attempt to bypass it, self-approve, or ask for an exception. If you're an agent operating with elevated repo permissions, do not use them to skip required review on someone else's behalf.
 6. Squash merge is the repo convention (keeps history readable).
-   Before a merge, a separate agent does a [merge review](docs/merge-review.md) and reports to the maintainer, who makes the go/no-go call. Agents never merge.
+   Before a merge, a separate agent does a [merge review](docs/merge-review.md) and reports to the maintainer. That reviewer may merge a clean review of a pull request from the maintainer's own agents; otherwise, including any pull request from an outside contributor, the maintainer makes the go/no-go call. No other agent merges. Release tags and publishing stay with the maintainer.
 7. No enforced coding-standards doc exists. Match whatever conventions are already established in the area you're touching (`vault/`, `dashboard/`, `adapters/minecraft/`) rather than inventing new ones.
 
 ## Labels, milestones & project board — apply these on every issue, not just some
@@ -87,7 +88,7 @@ If you're fixing a batch of issues that were filed without all three (e.g. inher
 - Don't duplicate wiki content back into repo root docs. The root README stays a thin pointer by design (see [Decisions](../../wiki/Decisions) #8) — Vision/Architecture/Roadmap/Decisions/Games stay wiki-only. Per-phase implementation-design docs belong in `docs/superpowers/specs/` instead (see above), not the wiki and not scattered elsewhere in-repo.
 - The [Minecraft-Adapter](../../wiki/Minecraft-Adapter) page (and any later per-adapter equivalent) is a user-facing product doc — what's implemented, how to install it, known caveats — not a changelog. Don't touch it for a routine bug fix. Do propose an update (via issue, per the wiki-access note above, or directly if you have write access) when a batch of work changes what's actually true on that page: a caveat that got fixed, a requirement that changed, a feature that's now real instead of planned.
 - Don't invent conventions (commit style, test framework, folder layout) where none exist yet — flag the gap in your PR description instead, or raise it as a `type:design` issue if it's a decision worth making deliberately.
-- Contributions are licensed like the part of the project they change: GPL-3.0 for the vault and dashboard ([LICENSE](LICENSE)), LGPL-3.0 for the Minecraft adapter ([adapters/minecraft/LICENSE](adapters/minecraft/LICENSE)). See [CONTRIBUTING.md](CONTRIBUTING.md).
+- Contributions are licensed like the part of the project they change: GPL-3.0 for the vault and dashboard ([LICENSE](LICENSE)), LGPL-3.0 for the adapters ([adapters/minecraft/LICENSE](adapters/minecraft/LICENSE), [adapters/stardew/LICENSE](adapters/stardew/LICENSE)). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Bug-fix workflow when you're driving multiple sub-agents against live test reports
 

@@ -1,0 +1,23 @@
+// Production. The hostnames and settings are not here: the deploy job passes
+// them from GitHub (see README.md).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mmo-cpg-vault",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // No second address: either would skip the access control on the admin domain.
+  "workers_dev": false,
+  "preview_urls": false,
+  "build": { "command": "node scripts/gen-schema.mjs" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "VaultDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VaultDO"] }],
+  "observability": { "enabled": true }
+}

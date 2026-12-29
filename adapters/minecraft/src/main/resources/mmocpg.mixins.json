@@ -2,7 +2,9 @@
 	"required": true,
 	"package": "dev.nategriff.mmocpg.mixin",
 	"compatibilityLevel": "JAVA_25",
-	"mixins": [],
+	"mixins": [
+		"PlayerListAccessor"
+	],
 	"client": [],
 	"injectors": {
 		"defaultRequire": 1

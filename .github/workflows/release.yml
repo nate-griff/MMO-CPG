@@ -97,6 +97,47 @@ jobs:
             gh release upload "$TAG" "$jar"
           done
 
+  # Reuses ci-stardew.yml, so no zip is attached for code that failed its tests.
+  stardew-tests:
+    name: Stardew tests
+    needs: version-guard
+    uses: ./.github/workflows/ci-stardew.yml
+
+  # Attaches to the release that mod-jar creates, so it runs after it.
+  stardew-zip:
+    name: Build and publish Stardew mod zip
+    needs: [version-guard, mod-jar, stardew-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9  # v4
+        with:
+          dotnet-version: 8.0.x
+
+      # Stripped reference assemblies, as in ci-stardew.yml. package.sh fails if
+      # any file but this project's own ends up in the zip.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          repository: StardewModders/mod-reference-assemblies
+          ref: 0141355fecb8536715ecff22f99374b5e632cbed
+          path: .game-refs
+          persist-credentials: false
+
+      - name: Build the zip
+        env:
+          VERSION: ${{ needs.version-guard.outputs.version }}
+        run: adapters/stardew/package.sh "$GITHUB_WORKSPACE/.game-refs" "$RUNNER_TEMP/stardew-zip" "$VERSION"
+
+      - name: Upload it to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/stardew-zip/*.zip
+
   # Reuses ci-vault.yml's `vault` job (go build/vet/test, after building and
   # embedding the dashboard) so docker-image can't publish an image whose
   # vault code never passed its own test suite. See ci-vault.yml's
@@ -113,6 +154,19 @@ jobs:
     name: Dashboard tests
     needs: version-guard
     uses: ./.github/workflows/ci-dashboard.yml
+
+  worker-tests:
+    name: Worker vault tests
+    needs: version-guard
+    uses: ./.github/workflows/ci-worker.yml
+
+  # Deploys the Cloudflare Workers vault. Its settings are in the repository's
+  # `production` environment (see vault-worker/README.md).
+  deploy-worker:
+    name: Deploy the Worker vault
+    needs: [version-guard, worker-tests, dashboard-tests]
+    uses: ./.github/workflows/deploy-worker.yml
+    secrets: inherit
 
   docker-image:
     name: Build and publish vault Docker image

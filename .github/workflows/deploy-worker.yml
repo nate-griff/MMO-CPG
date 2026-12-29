@@ -1,0 +1,42 @@
+name: Deploy vault
+
+on:
+  # release.yml calls this after the tests pass.
+  workflow_call:
+  # To deploy a tag again. The production environment should allow v* tags only.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-vault
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: vault-worker
+      - run: npm run assets
+        working-directory: vault-worker
+      # Every setting lives in the environment's variables and secrets.
+      - run: sh scripts/deploy.sh
+        working-directory: vault-worker
+        env:
+          VERSION: ${{ github.ref_name }}
+          BASE_URL: ${{ vars.BASE_URL }}
+          ADMIN_BASE_URL: ${{ vars.ADMIN_BASE_URL }}
+          DISCORD_CLIENT_ID: ${{ vars.DISCORD_CLIENT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
+          ADMIN_DISCORD_IDS: ${{ secrets.ADMIN_DISCORD_IDS }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

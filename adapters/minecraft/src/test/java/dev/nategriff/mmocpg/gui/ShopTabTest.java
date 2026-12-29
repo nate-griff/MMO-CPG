@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.ServerMode;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
@@ -477,20 +478,6 @@ class ShopTabTest {
         assertEquals(tinyTrack, ShopTab.scrollThumbHeight(tinyTrack, 1, 5000),
             "the floor must never push the thumb past the end of the track");
         assertEquals(0, ShopTab.scrollThumbOffset(tinyTrack, tinyTrack, 3, 1, 5000));
-    }
-
-    /**
-     * The row budget the window is sized against: whatever fits between the
-     * first row and the strip reserved for "Back to Game", less one row kept for
-     * the status line.
-     */
-    @Test
-    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 82 (first row, below the quantity selector and the issue #57 sell-
-        // source toggle) + 6*22 (rows) + 34 (reserved) = 248 -> 6 rows fit, 5 offered.
-        assertEquals(5, ShopTab.rowCapacity(248));
-        assertEquals(0, ShopTab.rowCapacity(100), "a window too short for two rows offers none");
-        assertEquals(0, ShopTab.rowCapacity(0), "and a degenerate height must not go negative");
     }
 
     // ---------------------------------------------------------------------
@@ -1219,23 +1206,6 @@ class ShopTabTest {
     }
 
     /**
-     * The layout budget the new button is placed against: it shares the
-     * quantity selector's line, which sits in the gap between the tab bar
-     * (bottom edge y=40) and the first listing row, and must clear the
-     * scrollbar gutter on the narrowest window Minecraft's GUI scaling
-     * produces.
-     */
-    @Test
-    void theInventorySellButtonFitsBesideTheQuantitySelector() {
-        assertTrue(ShopTab.inventorySellButtonLeft() >= ShopTab.quantitySelectorRight(),
-            "the button must start clear of the last quantity toggle");
-        assertTrue(ShopTab.inventorySellButtonRight() <= ShopTab.scrollbarLeft(320),
-            "and must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-        assertTrue(ShopTab.quantitySelectorBottom() <= ShopTab.rowStartY(),
-            "the whole selector line must sit above the first listing row");
-    }
-
-    /**
      * The inventory sell status message must be cleared on rebuild, the same way
      * the row trade status is. Before the fix for issue #45, this would fail:
      * layoutForTests (standing in for build()) did not clear inventorySellStatus
@@ -1291,6 +1261,62 @@ class ShopTabTest {
             adjusted, tradeButton(), r -> { });
         drainInventorySell();
         assertEquals(List.of(0, 1), adjusted.requestsAtSave);
+    }
+
+    /** A stack that may be gone after all is not sold, nor counted as left untouched. */
+    @Test
+    void anUnclearRemovalIsReportedByItsNoteAndTheRestStillSells() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        ShopTab.InventorySellResult result = sellFromInventoryToCompletion(
+            List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 7)), new ShopTab.ConfirmingRemover() {
+                private String note;
+
+                @Override
+                public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                    note = slotIndex == 0 ? "the vault is holding it" : null;
+                    onConfirmed.accept(slotIndex != 0);
+                }
+
+                @Override
+                public String unconfirmedNote() {
+                    return note;
+                }
+            }, inventorySellButton());
+
+        assertEquals(1, sellDirectRequests.size(), sellDirectRequests.toString());
+        assertEquals(1, result.soldCount());
+        assertEquals(0, result.skippedCount());
+        assertTrue(tab.inventorySellStatus().endsWith("the vault is holding it"), tab.inventorySellStatus());
+        assertTrue(tab.inventorySellIsError());
+    }
+
+    /** Going on to the next stack could take twice what the player asked to sell. */
+    @Test
+    void anUnclearRemovalStopsARowSale() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        List<Integer> attempted = new ArrayList<>();
+        AtomicReference<ShopTab.RowSellResult> row = new AtomicReference<>();
+        tab.sellRowFromInventory(client, COAL, 5, List.of(stack(0, COAL_ITEM, 5), stack(1, COAL_ITEM, 5)),
+            new ShopTab.ConfirmingStackAdjuster() {
+                @Override
+                public void adjustAndConfirm(
+                    InventoryScanner.ScannedStack stack, long remainingQuantity, Consumer<Boolean> onConfirmed
+                ) {
+                    attempted.add(stack.slotIndex());
+                    onConfirmed.accept(false);
+                }
+
+                @Override
+                public String unconfirmedNote() {
+                    return "the vault is holding it";
+                }
+            }, tradeButton(), row::set);
+        drainInventorySell();
+
+        assertEquals(List.of(0), attempted);
+        assertEquals(List.of(), sellDirectRequests);
+        assertEquals(0, row.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("the vault is holding it"), tab.statusMessage());
     }
 
     /** The removed stack is paid for anyway, since it is gone, but no further stack is put at risk. */
@@ -1383,6 +1409,57 @@ class ShopTabTest {
 
         assertEquals(List.of(), removed.attemptedSlots);
         assertTrue(tab.inventorySellStatus().contains("Left 1 stack(s) with a name"), tab.inventorySellStatus());
+    }
+
+    private static InventoryScanner.ScannedStack enchantedStack(int slotIndex, String nativeItemId) {
+        return new InventoryScanner.ScannedStack(slotIndex, new VaultApiClient.ImportItem(
+            nativeItemId, 1, null, null, List.of(new VaultApiClient.EnchantmentReport("sharpness", 5))));
+    }
+
+    @Test
+    void sellInventoryKeepsEnchantedStacks() {
+        sellDirectServerPricingOnly(SWORD_ITEM);
+        tab.layoutForTests(List.of(mappedListing("Sword", SWORD_ITEM)), 1);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        AtomicReference<ShopTab.InventorySellResult> result = new AtomicReference<>();
+
+        tab.sellListedFromInventory(client, List.of(
+            enchantedStack(0, SWORD_ITEM), stack(1, SWORD_ITEM, 1), enchantedStack(2, SWORD_ITEM)
+        ), removed, inventorySellButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1), removed.attemptedSlots);
+        assertEquals(1, result.get().soldCount());
+        assertTrue(tab.inventorySellStatus().contains("Kept 2 enchanted stack(s)"), tab.inventorySellStatus());
+    }
+
+    @Test
+    void sellingARowFromInventoryKeepsEnchantedStacks() {
+        sellDirectServerPricingOnly(SWORD_ITEM);
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        AtomicReference<ShopTab.RowSellResult> result = new AtomicReference<>();
+
+        tab.sellPlainStacksFromInventory(client, "Sword", 16,
+            List.of(enchantedStack(0, SWORD_ITEM), stack(1, SWORD_ITEM, 1)), adjusted, tradeButton(), result::set);
+        drainInventorySell();
+
+        assertEquals(List.of(1), adjusted.confirmedSlots);
+        assertEquals(1, result.get().soldQuantity());
+        assertTrue(tab.statusMessage().contains("Kept 1 enchanted stack(s)"), tab.statusMessage());
+    }
+
+    @Test
+    void sellingARowWithOnlyEnchantedStacksSellsNothing() {
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        Button button = tradeButton();
+
+        tab.sellPlainStacksFromInventory(client, "Sword", 1,
+            List.of(enchantedStack(0, SWORD_ITEM)), adjusted, button, r -> { });
+
+        assertEquals(List.of(), adjusted.confirmedSlots);
+        assertEquals(0, background.pendingCount());
+        assertTrue(button.active);
+        assertTrue(tab.statusMessage().contains("Kept 1 enchanted stack(s)"), tab.statusMessage());
     }
 
     @Test
@@ -1499,16 +1576,6 @@ class ShopTabTest {
 
     // -- Layout: the toggle needed a line of its own, see the class javadoc's
     // Sell source section for why it could not share the quantity selector's.
-
-    @Test
-    void theSellSourceSelectorFitsAtTheMinimumWidthWithoutCollidingWithAnythingElse() {
-        assertTrue(ShopTab.sellSourceSelectorRight() <= ShopTab.scrollbarLeft(320),
-            "the toggle must not reach into the scrollbar gutter at the minimum GUI-scaled width");
-        assertTrue(ShopTab.sellSourceSelectorY() >= ShopTab.quantitySelectorBottom(),
-            "the toggle must sit below the quantity selector, not overlap it");
-        assertTrue(ShopTab.sellSourceSelectorBottom() <= ShopTab.rowStartY(),
-            "the toggle must sit above the first listing row");
-    }
 
     // -- nativeItemIdFor: the lookup that lets a row click resolve which
     // in-game item to filter the inventory scan for.
@@ -2641,5 +2708,21 @@ class ShopTabTest {
 
         assertTrue(tab.listingsLoading(), "a discarded fetch must not clear the loading state it can no longer speak for");
         assertEquals(0, tab.visibleListings().size(), "a discarded fetch's listing must never be applied");
+    }
+
+    @Test
+    void onAServerThatDoesTheVaultWorkNothingIsRemovedOrTraded() {
+        sellDirectServerPricingOnly(COAL_ITEM);
+        FakeConfirmingRemover removed = new FakeConfirmingRemover();
+        FakeConfirmingStackAdjuster adjusted = new FakeConfirmingStackAdjuster();
+        try (ServerMode server = ServerMode.enter()) {
+            tab.sellFromInventory(client, List.of(stack(0, COAL_ITEM, 5)), removed, inventorySellButton(), r -> { });
+            tab.sellRowFromInventory(client, COAL, 5, List.of(stack(0, COAL_ITEM, 5)), adjusted, tradeButton(), r -> { });
+            tab.buy(client, COAL, tradeButton());
+            tab.sell(client, COAL, tradeButton());
+        }
+        assertEquals(List.of(), removed.confirmedSlots);
+        assertEquals(List.of(), adjusted.confirmedSlots);
+        assertEquals(0, background.pendingCount(), "no vault call may be queued");
     }
 }

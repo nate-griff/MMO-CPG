@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -33,32 +34,75 @@ type eligibilityResult struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// evaluateEligibility applies Architecture's ImportRule default: a category
-// with no seeded rule row is denied, not allowed (see the spec's "ImportRule
-// default clarified" note). rules must be one game's rules — the caller scopes
-// them with ListImportRulesByGameID, and import_rules is UNIQUE(game_id,
-// category), so at most one row here can match a given item.
-func evaluateEligibility(item models.CanonicalItem, rules []db.ImportRule) eligibilityResult {
+// evaluateEligibility decides whether item may be checked out into gameID.
+//
+// An item only goes back into the game it came from: coins are the only value
+// that crosses between games.
+//
+// Otherwise it applies Architecture's ImportRule default: a category with no
+// seeded rule row is denied, not allowed (see the spec's "ImportRule default
+// clarified" note). rules must be gameID's rules — the caller scopes them with
+// ListImportRulesByGameID, and import_rules is UNIQUE(game_id, category), so at
+// most one row here can match a given item.
+func evaluateEligibility(item models.CanonicalItem, gameID string, rules []db.ImportRule) eligibilityResult {
+	refused := func(reason string) eligibilityResult {
+		return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: reason}
+	}
+	if item.OriginGame != gameID {
+		return refused("from another game")
+	}
 	for _, rule := range rules {
 		if rule.Category != item.Category {
 			continue
 		}
 		if rule.Allowed == 0 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+			return refused("category not accepted")
+		}
+		if !subcategoryAccepted(rule, item.Subcategory) {
+			return refused("subcategory not accepted")
 		}
 		if rule.MaxTier.Valid && item.Tier > rule.MaxTier.Int64 {
-			return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "tier too high"}
+			return refused("tier too high")
 		}
 		return eligibilityResult{ItemID: item.ID, Eligible: true}
 	}
 	// Fell through every rule without a category match: denied by default.
-	return eligibilityResult{ItemID: item.ID, Eligible: false, Reason: "category not accepted"}
+	return refused("category not accepted")
+}
+
+// subcategoryAccepted applies a rule's subcategory allow and deny lists. A
+// list that is not set restricts nothing. A list that is set but cannot be
+// read denies, so that a bad row never widens what a game accepts.
+func subcategoryAccepted(rule db.ImportRule, subcategory string) bool {
+	listed := func(list sql.NullString) (found, ok bool) {
+		var names []string
+		if err := json.Unmarshal([]byte(list.String), &names); err != nil {
+			log.Printf("import rule %s: unreadable subcategory list: %v", rule.ID, err)
+			return false, false
+		}
+		return slices.Contains(names, subcategory), true
+	}
+	if rule.SubcategoryAllowlistJson.Valid {
+		if found, ok := listed(rule.SubcategoryAllowlistJson); !ok || !found {
+			return false
+		}
+	}
+	if rule.SubcategoryDenylistJson.Valid {
+		if found, ok := listed(rule.SubcategoryDenylistJson); !ok || found {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	gameID := chi.URLParam(r, "gameId")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 
 	storedRows, err := h.Queries.ListItemsByOwnerAndVaultState(ctx, db.ListItemsByOwnerAndVaultStateParams{OwnerID: playerID, VaultState: "Stored"})
 	if err != nil {
@@ -78,7 +122,7 @@ func (h *SessionsHandler) Eligibility(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]eligibilityResult, 0, len(items))
 	for _, item := range items {
-		results = append(results, evaluateEligibility(item, rules))
+		results = append(results, evaluateEligibility(item, gameID, rules))
 	}
 	writeJSON(w, results)
 }
@@ -93,7 +137,8 @@ func writeActiveSessionConflict(w http.ResponseWriter, existingSessionID string)
 }
 
 // writeSessionAbandonedConflict is Reconcile's 409 for a session Task 10's
-// abandon sweep already flipped to Abandoned (Should-fix #4). Distinct from
+// abandon sweep already flipped to Abandoned (Should-fix #4), when the report
+// cannot be applied late (see Reconcile). Distinct from
 // writeActiveSessionConflict's 409 above (a different endpoint, a different
 // cause) and from a plain 404: the caller needs an unambiguous "this is
 // unrecoverable, stop retrying" signal, not something indistinguishable from
@@ -119,13 +164,17 @@ func writeSessionAbandonedConflict(w http.ResponseWriter, sessionID string) {
 // items with no recovery path (issue #63).
 func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	var req struct {
 		GameID  string   `json:"gameId"`
 		ItemIDs []string `json:"itemIds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.GameID == "" || len(req.ItemIDs) == 0 {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !allowGame(w, caller, req.GameID) {
 		return
 	}
 	// A repeated id would be written twice into item_ids_json and spawned
@@ -175,7 +224,7 @@ func (h *SessionsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to convert item", http.StatusInternalServerError)
 			return
 		}
-		if !evaluateEligibility(item, rules).Eligible {
+		if !evaluateEligibility(item, req.GameID, rules).Eligible {
 			http.Error(w, "one or more items are not eligible", http.StatusBadRequest)
 			return
 		}
@@ -402,7 +451,8 @@ func (h *SessionsHandler) loadSessionItems(ctx context.Context, session db.Check
 func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sessionID := chi.URLParam(r, "id")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	session, err := h.Queries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -413,9 +463,13 @@ func (h *SessionsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// No per-session token is issued (see the spec's deviation note), so this
-	// owner check is the whole authorization story for session routes.
+	// owner check and the game check below are the whole authorization story
+	// for session routes.
 	if session.PlayerID != playerID {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if !allowGame(w, caller, session.GameID) {
 		return
 	}
 	items, err := h.loadSessionItems(ctx, session)
@@ -548,6 +602,12 @@ func applyLiveState(ctx context.Context, q *db.Queries, states []liveItemState) 
 			} else if durability > 1 {
 				durability = 1
 			}
+			// Wear only goes one way: a report never raises what is stored. As
+			// with quantity below, an item repaired in game comes back as worn
+			// as it was last recorded.
+			if current := item.Stats.Durability; current != nil {
+				durability = min(durability, *current)
+			}
 			item.Stats.Durability = &durability
 		}
 		// item.Quantity here is the row's *current* quantity, read via
@@ -598,6 +658,42 @@ func returnedVaultState(ctx context.Context, q *db.Queries, itemID string) (stri
 	return "Stored", nil
 }
 
+// reopenLockedItems puts the items of an Abandoned session that are still Locked
+// for it back to CheckedOut and returns their ids. q must be a transaction that
+// goes on to settle every one of them. Items an administrator has already
+// settled are left out.
+func reopenLockedItems(ctx context.Context, q *db.Queries, sessionID string, itemIDs []string) ([]string, error) {
+	reopened := make([]string, 0, len(itemIDs))
+	for _, itemID := range itemIDs {
+		_, err := q.ReopenLockedSessionItem(ctx, db.ReopenLockedSessionItemParams{
+			ID: itemID, SessionID: sql.NullString{String: sessionID, Valid: true},
+		})
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		reopened = append(reopened, itemID)
+	}
+	return reopened, nil
+}
+
+// statesForItems keeps only the reported states of the given items.
+func statesForItems(states []liveItemState, itemIDs []string) []liveItemState {
+	wanted := make(map[string]struct{}, len(itemIDs))
+	for _, itemID := range itemIDs {
+		wanted[itemID] = struct{}{}
+	}
+	kept := make([]liveItemState, 0, len(states))
+	for _, state := range states {
+		if _, ok := wanted[state.ItemID]; ok {
+			kept = append(kept, state)
+		}
+	}
+	return kept
+}
+
 // errSessionNotActiveOrNotOwned is requireOwnedActiveSession's sentinel for
 // "the session row exists but isn't this player's, or isn't Active" -- kept
 // distinct from a bare errors.New so callers can tell it apart from a real
@@ -641,18 +737,6 @@ func (h *SessionsHandler) requireOwnedActiveSession(r *http.Request, q *db.Queri
 	return session, nil
 }
 
-// decodeLiveItemStates reads Heartbeat's {"items": [...]} body. Reconcile
-// decodes its own, because it also takes a claimId.
-func decodeLiveItemStates(r *http.Request) ([]liveItemState, error) {
-	var req struct {
-		Items []liveItemState `json:"items"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return nil, err
-	}
-	return req.Items, nil
-}
-
 // writeSessionStateError maps the shared failure modes of Heartbeat/Reconcile
 // onto status codes.
 func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
@@ -673,13 +757,24 @@ func writeSessionStateError(w http.ResponseWriter, err error, msg string) {
 // updated items but not the timestamp would leave a live session looking
 // abandoned (items force-Locked), and the reverse would keep a dead session
 // looking healthy forever.
+//
+// Once a session is claimed, only the claiming client's reports change its
+// items. A heartbeat with another claimId is refused with a 409. One with no
+// claimId still keeps the session alive, because adapters that predate this
+// field send none for sessions they do hold, but its items are ignored: they
+// could only lower what the vault has on record, and the claiming client's final
+// report settles them anyway. An unclaimed session ignores claimId.
 func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	states, err := decodeLiveItemStates(r)
-	if err != nil {
+	var req struct {
+		Items   []liveItemState `json:"items"`
+		ClaimID string          `json:"claimId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
+	states := req.Items
 
 	tx, err := h.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -698,6 +793,9 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load session", http.StatusInternalServerError)
 		return
 	}
+	if !allowGame(w, auth.CallerFrom(r, h.Sessions), session.GameID) {
+		return
+	}
 	if err := validateSessionItemStates(session, states); err != nil {
 		if errors.Is(err, errItemNotInSession) || errors.Is(err, errDuplicateSessionItem) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -705,6 +803,13 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
+	}
+	if session.ClaimID.Valid && session.ClaimID.String != req.ClaimID {
+		if req.ClaimID != "" {
+			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			return
+		}
+		states = nil
 	}
 	if err := applyLiveState(ctx, txQueries, states); err != nil {
 		writeSessionStateError(w, err, "failed to apply item state")
@@ -725,7 +830,7 @@ func (h *SessionsHandler) Heartbeat(w http.ResponseWriter, r *http.Request) {
 // to send something like a random UUID (36).
 const maxClaimIDLength = 64
 
-// sessionClaimedMessage is the plain-text 409 body for both Claim and
+// sessionClaimedMessage is the plain-text 409 body for Claim, Heartbeat and
 // Reconcile when a different client holds the session.
 const sessionClaimedMessage = "session was claimed by another game client"
 
@@ -755,17 +860,20 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	txQueries := h.Queries.WithTx(tx)
 
-	_, err = txQueries.ClaimCheckoutSession(ctx, db.ClaimCheckoutSessionParams{
+	caller := auth.CallerFrom(r, h.Sessions)
+	session, err := txQueries.ClaimCheckoutSession(ctx, db.ClaimCheckoutSessionParams{
 		ClaimID:  sql.NullString{String: req.ClaimID, Valid: true},
 		ID:       chi.URLParam(r, "id"),
-		PlayerID: auth.PlayerID(r, h.Sessions),
+		PlayerID: caller.PlayerID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err := h.requireOwnedActiveSession(r, txQueries)
+		session, err := h.requireOwnedActiveSession(r, txQueries)
 		switch {
 		case err == nil:
 			// Ours and Active, so the claim_id is what didn't match.
-			http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			if allowGame(w, caller, session.GameID) {
+				http.Error(w, sessionClaimedMessage, http.StatusConflict)
+			}
 		case errors.Is(err, sql.ErrNoRows) || errors.Is(err, errSessionNotActiveOrNotOwned):
 			http.Error(w, "session not found or not active", http.StatusNotFound)
 		default:
@@ -775,6 +883,10 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		http.Error(w, "failed to claim session", http.StatusInternalServerError)
+		return
+	}
+	// The deferred rollback undoes the claim of a session of another game.
+	if !allowGame(w, caller, session.GameID) {
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -813,7 +925,7 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // Should-fix #4: unlike Heartbeat (which only ever needs to tell "Active"
 // apart from "anything else", via requireOwnedActiveSession), Reconcile does
 // not use that helper — it resolves the session itself below so it can map
-// Active/Reconciled/Abandoned to three different responses instead of
+// Active/Reconciled/Abandoned to three different answers instead of
 // folding all three into one 404. That distinction matters because a lost
 // response makes a client retry: the mod's own request timeout and this
 // server's write timeout are both 10s (see cmd/vault/main.go's
@@ -822,9 +934,15 @@ func (h *SessionsHandler) Claim(w http.ResponseWriter, r *http.Request) {
 // landed. Folding "already reconciled" into the same 404 as "never existed"
 // left that retry permanently unable to observe the success it caused —
 // worse still since #88's tracker persists warnings across restarts. An
-// Abandoned session, by contrast, is genuinely irrecoverable (Task 10's sweep
-// already returned its items), so it gets its own distinct 409 rather than
-// either the 200 or the ambiguous 404.
+// Abandoned session gets its own distinct 409 rather than either the 200 or the
+// ambiguous 404, unless its report is only late (next paragraph).
+//
+// A client that claimed the session may have lost contact for long enough that
+// the abandon sweep Locked its items. Its report is still the best account of
+// what happened to them, so it is applied to every item that is still Locked for
+// this session. Items an administrator has settled in the meantime are never
+// touched, and if none is left Locked the answer is the 409. The session then
+// becomes Reconciled, so a late report is applied at most once.
 //
 // An item reported as unconfirmed is Locked instead: the adapter sent it into
 // the game and never saw it arrive, so returning it could duplicate it.
@@ -855,7 +973,8 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 	txQueries := h.Queries.WithTx(tx)
 
 	sessionID := chi.URLParam(r, "id")
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	session, err := txQueries.GetCheckoutSessionByID(ctx, sessionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -874,6 +993,10 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session not found", http.StatusNotFound)
 		return
 	}
+	if !allowGame(w, caller, session.GameID) {
+		return
+	}
+	late := false
 	// An explicit, total switch (not nested conditionals) mapping every
 	// status this column ever holds (see queries.sql: only 'Active',
 	// 'Reconciled', and 'Abandoned' are ever written) to its own response.
@@ -884,8 +1007,11 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	case "Abandoned":
-		writeSessionAbandonedConflict(w, session.ID)
-		return
+		if !session.ClaimID.Valid || session.ClaimID.String != req.ClaimID {
+			writeSessionAbandonedConflict(w, session.ID)
+			return
+		}
+		late = true
 	default:
 		// Unreachable given the write sites above, but a total switch still
 		// needs a default; folding it into the same 404 as "no such session"
@@ -905,13 +1031,25 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
 		return
 	}
-	if err := applyLiveState(ctx, txQueries, confirmedStates(states)); err != nil {
-		writeSessionStateError(w, err, "failed to apply item state")
-		return
-	}
 	sessionItemIDs, err := parseSessionItemIDs(session)
 	if err != nil {
 		http.Error(w, "failed to read session items", http.StatusInternalServerError)
+		return
+	}
+	if late {
+		sessionItemIDs, err = reopenLockedItems(ctx, txQueries, session.ID, sessionItemIDs)
+		if err != nil {
+			http.Error(w, "failed to reopen session items", http.StatusInternalServerError)
+			return
+		}
+		if len(sessionItemIDs) == 0 {
+			writeSessionAbandonedConflict(w, session.ID)
+			return
+		}
+		states = statesForItems(states, sessionItemIDs)
+	}
+	if err := applyLiveState(ctx, txQueries, confirmedStates(states)); err != nil {
+		writeSessionStateError(w, err, "failed to apply item state")
 		return
 	}
 	reported := make(map[string]struct{}, len(states))
@@ -954,7 +1092,14 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID); err != nil {
+	if late {
+		_, err = txQueries.UpdateCheckoutSessionLateReconciled(ctx, db.UpdateCheckoutSessionLateReconciledParams{
+			ID: session.ID, ClaimID: session.ClaimID,
+		})
+	} else {
+		_, err = txQueries.UpdateCheckoutSessionReconciled(ctx, session.ID)
+	}
+	if err != nil {
 		writeSessionStateError(w, err, "failed to close session")
 		return
 	}
@@ -962,13 +1107,20 @@ func (h *SessionsHandler) Reconcile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to commit reconcile", http.StatusInternalServerError)
 		return
 	}
+	if late {
+		log.Printf("session %s: late final report settled %d locked item(s)", session.ID, len(sessionItemIDs))
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
 func (h *SessionsHandler) Active(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	playerID := auth.PlayerID(r, h.Sessions)
+	caller := auth.CallerFrom(r, h.Sessions)
+	playerID := caller.PlayerID
 	gameID := r.URL.Query().Get("gameId")
+	if !allowGame(w, caller, gameID) {
+		return
+	}
 	session, err := h.Queries.GetActiveCheckoutSessionByPlayerAndGame(ctx, db.GetActiveCheckoutSessionByPlayerAndGameParams{PlayerID: playerID, GameID: gameID})
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "no active session", http.StatusNotFound)

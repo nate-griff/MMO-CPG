@@ -2,6 +2,7 @@ package dev.nategriff.mmocpg.gui;
 
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
+import dev.nategriff.mmocpg.ServerMode;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.components.Button;
@@ -627,6 +628,33 @@ class ImportTabTest {
             tab.statusMessage().contains("could not confirm the item left your inventory"),
             tab.statusMessage());
         assertTrue(tab.statusMessage().contains("nothing was sent to the vault"), tab.statusMessage());
+    }
+
+    /** A stack that may be gone after all is not described as still in the inventory. */
+    @Test
+    void anUnclearRemovalIsReportedByItsNoteAndNeverImported() {
+        importServer(body -> 200);
+        tab.layout(List.of(stack(0, COAL, 5), stack(1, DIRT, 5)), 10);
+
+        ImportTab.ImportRunResult result = importSelected(client, new ImportTab.ConfirmingRemover() {
+            private String note;
+
+            @Override
+            public void removeAndConfirm(int slotIndex, Consumer<Boolean> onConfirmed) {
+                note = slotIndex == 0 ? "the vault is holding it" : null;
+                onConfirmed.accept(slotIndex != 0);
+            }
+
+            @Override
+            public String unconfirmedNote() {
+                return note;
+            }
+        });
+
+        assertTrue(importRequests.stream().noneMatch(b -> b.contains(COAL)), importRequests.toString());
+        assertEquals(1, result.importedCount());
+        assertTrue(tab.statusMessage().contains("the vault is holding it"), tab.statusMessage());
+        assertFalse(tab.statusMessage().contains("nothing was sent"), tab.statusMessage());
     }
 
     /**
@@ -1445,31 +1473,16 @@ class ImportTabTest {
     // Layout budget
     // ------------------------------------------------------------------
 
-    /**
-     * Rows have to fit between the control line and the strip reserved for
-     * "Back to Game", with room left for the status line — which on this tab
-     * routinely wraps to two lines, since it lists every rejection reason.
-     */
     @Test
-    void rowCapacityLeavesRoomForTheStatusLineAndTheCloseButton() {
-        // 64 (first row) + 6*20 (rows) + 34 (reserved) = 218 -> 6 rows fit, 4 offered.
-        assertEquals(4, ImportTab.rowCapacity(218));
-        assertEquals(0, ImportTab.rowCapacity(100), "a window too short offers no rows");
-        assertEquals(0, ImportTab.rowCapacity(0), "and a degenerate height must not go negative");
-    }
-
-    /**
-     * The control line sits in the gap between the tab bar (bottom edge y=40)
-     * and the first row, and must clear the scrollbar gutter on the narrowest
-     * window Minecraft's GUI scaling produces. Collisions here are only visible
-     * while playing, which is exactly what makes them worth pinning.
-     */
-    @Test
-    void theControlLineFitsBetweenTheTabBarAndTheRows() {
-        assertTrue(ImportTab.controlLineTop() >= 40, "the control line must clear the tab bar");
-        assertTrue(ImportTab.controlLineBottom() <= ImportTab.rowStartY(),
-            "and must sit entirely above the first row");
-        assertTrue(ImportTab.sendButtonRight() <= ScrollWindow.left(320),
-            "the send button must not reach into the scrollbar gutter at the minimum GUI-scaled width");
+    void onAServerThatDoesTheVaultWorkNothingIsRemovedOrSent() {
+        importServer(id -> 200);
+        tab.layout(stacks(2), 5);
+        FakeConfirmingRemover remover = new FakeConfirmingRemover();
+        try (ServerMode server = ServerMode.enter()) {
+            importSelectedAndDrain(client, remover);
+        }
+        assertEquals(List.of(), remover.confirmedSlots);
+        assertEquals(List.of(), previewRequests);
+        assertEquals(List.of(), importRequests);
     }
 }

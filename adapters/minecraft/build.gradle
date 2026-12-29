@@ -17,6 +17,45 @@ repositories {
 	// automatically. Only add repositories here when depending on other mods.
 }
 
+// Client-only code lives in src/client and cannot be named from src/main, which a
+// dedicated server also loads. Both end up in the one jar.
+loom {
+	splitEnvironmentSourceSets()
+
+	mods {
+		mmocpg {
+			sourceSet sourceSets.main
+			sourceSet sourceSets.client
+		}
+	}
+}
+
+// Game tests (src/gametest). `./gradlew build` runs the server ones. The client one needs
+// a server and a vault, which CI starts for it (.github/workflows/ci-minecraft.yml). The
+// game test server starts without the Minecraft EULA, so nothing here accepts it.
+fabricApi {
+	configureTests {
+		createSourceSet = true
+		modId = "mmocpg-test"
+		enableGameTests = true
+		enableClientGameTests = true
+		// Play-test branch only: accepts the Minecraft EULA for the throwaway test server.
+		eula = true
+	}
+}
+
+// The mod sends its item commands from background callbacks, which the test
+// framework's lock-step packet synchroniser does not expect (it can hang).
+loom.runs.matching { it.name == "clientGameTest" }.configureEach {
+	vmArg("-Dfabric.client.gametest.disableNetworkSynchronizer=true")
+}
+
+// The unit tests cover both sides.
+sourceSets.test {
+	compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+	runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
+}
+
 dependencies {
 	// To change the versions see the gradle.properties file
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
@@ -28,6 +67,11 @@ dependencies {
 
 	// Fabric API. This is technically optional, but you probably want it anyway.
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+	// The same Fabric API, installed next to the jar by runProductionServer.
+	productionRuntimeMods("net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}") {
+		transitive = false
+	}
 
 	// Minecraft already bundles Gson at runtime; this just makes it visible at compile time too.
 	compileOnly "com.google.code.gson:gson:2.11.0"
@@ -41,6 +85,14 @@ dependencies {
 
 test {
 	useJUnitPlatform()
+
+	// Print the totals, so a CI log shows that no test went missing.
+	afterSuite { descriptor, result ->
+		if (descriptor.parent == null) {
+			logger.lifecycle("Tests: ${result.testCount} run, ${result.successfulTestCount} passed, " +
+				"${result.failedTestCount} failed, ${result.skippedTestCount} skipped")
+		}
+	}
 }
 
 processResources {
@@ -50,6 +102,15 @@ processResources {
 	filesMatching("fabric.mod.json") {
 		expand "version": version
 	}
+}
+
+// Boots the built jar on a real Fabric server, as a server owner would install it.
+// CI uses it (.github/workflows/ci-minecraft.yml); the server needs an eula.txt in
+// its run directory, which this task does not write.
+tasks.register("runProductionServer", net.fabricmc.loom.task.prod.ServerProductionRunTask) {
+	installerVersion = "1.1.2"
+	runDir = layout.projectDirectory.dir("run/productionServer")
+	programArgs.add("nogui")
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -88,23 +149,4 @@ publishing {
 	repositories {
 		// Add repositories to publish to here.
 	}
-}
-
-// In-game play tests (src/gametest). Run with `./gradlew runClientGameTest`; they
-// need a vault behind scripts/playtest/harness.py on http://localhost:8080.
-// `eula = true` accepts the Minecraft EULA for the throwaway test server.
-fabricApi {
-	configureTests {
-		createSourceSet = true
-		modId = "mmocpg-playtest"
-		enableGameTests = false
-		enableClientGameTests = true
-		eula = true
-	}
-}
-
-// The mod sends its item commands from background callbacks, which the test
-// framework's lock-step packet synchroniser does not expect (it can hang).
-loom.runs.matching { it.name == "clientGameTest" }.configureEach {
-	vmArg("-Dfabric.client.gametest.disableNetworkSynchronizer=true")
 }

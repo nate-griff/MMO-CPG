@@ -20,15 +20,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
-        with:
-          go-version-file: vault/go.mod
-          cache-dependency-path: vault/go.sum
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: dashboard/package-lock.json
+          cache-dependency-path: |
+            vault-worker/package-lock.json
+            dashboard/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
         with:
           distribution: temurin
@@ -36,11 +34,11 @@ jobs:
           cache: gradle
       - name: Vault
         id: vault
-        working-directory: vault
+        working-directory: vault-worker
         run: |
-          go build ./... && go vet ./... || exit 1
-          go test ./... 2>&1 | tee /tmp/go.log; status=${PIPESTATUS[0]}
-          [ $status -eq 0 ] || echo "::error title=Vault tests::$(grep -E -- '--- FAIL|^FAIL|_test.go:[0-9]+|undefined' /tmp/go.log | head -40 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
+          npm ci
+          { npm run typecheck && npm test; } 2>&1 | tee /tmp/vault-tests.log; status=${PIPESTATUS[0]}
+          [ $status -eq 0 ] || echo "::error title=Vault tests::$(grep -E '^not ok|error TS|Error:' /tmp/vault-tests.log | head -40 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
           exit $status
       - name: Dashboard
         if: ${{ !cancelled() }}
@@ -63,10 +61,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
         with:
-          go-version-file: vault/go.mod
-          cache-dependency-path: vault/go.sum
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vault-worker/package-lock.json
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
         with:
           distribution: temurin
@@ -76,24 +75,22 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb mesa-vulkan-drivers libgl1-mesa-dri
-      - name: Start a vault with a test player (no Discord)
+      - name: Start a vault (no Discord; the harness seeds the player)
         run: |
-          (cd vault && go build -o /tmp/vault ./cmd/vault)
           mkdir -p /tmp/playtest
-          DISCORD_CLIENT_ID=unused DISCORD_CLIENT_SECRET=unused BASE_URL=http://localhost:8080 ADMIN_DISCORD_IDS=playtest \
-          ADMIN_BASE_URL=http://localhost:8081 PORT=8082 DB_PATH=/tmp/playtest/vault.db \
-            nohup /tmp/vault > /tmp/playtest/vault.log 2>&1 &
-          nohup python3 scripts/playtest/harness.py /tmp/playtest/vault.db /tmp/playtest/admin-session \
-            > /tmp/playtest/harness.log 2>&1 &
-          for i in $(seq 1 60); do
+          (cd vault-worker && npm ci)
+          (cd vault-worker && PORT_BASE=8082 nohup node test/run.mjs --serve > /tmp/playtest/vault.log 2>&1 &)
+          for i in $(seq 1 120); do
+            curl -sf http://127.0.0.1:8082/healthz && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8082/healthz
+          nohup python3 scripts/playtest/harness.py > /tmp/playtest/harness.log 2>&1 &
+          for i in $(seq 1 30); do
             curl -sf http://localhost:8080/healthz && break
             sleep 1
           done
           curl -sf http://localhost:8080/healthz
-          # A signed-in admin session, so the locked-item routes can be tested without Discord.
-          mkdir -p vault/cmd/playtest-adminsession
-          cp scripts/playtest/adminsession/main.go vault/cmd/playtest-adminsession/
-          (cd vault && go run ./cmd/playtest-adminsession /tmp/playtest/vault.db > /tmp/playtest/admin-session)
       - name: Play the game
         working-directory: adapters/minecraft
         timeout-minutes: 15
@@ -114,6 +111,11 @@ jobs:
             errors=$(grep -E 'error:|FAILED|What went wrong|Exception|Caused by|^\s+at dev\.' /tmp/playtest/gradle.log | head -60)
             echo "::error title=Play test did not run::$(printf '%s' "$errors" | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
           fi
+      - name: What the mod sent when linking
+        if: ${{ !cancelled() }}
+        run: |
+          sent=$(grep -o 'LINKBODY.*' /tmp/playtest/harness.log | head -5)
+          echo "::notice title=Link bodies::$(printf '%s' "$sent" | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"
       - name: Show server-side logs
         if: ${{ !cancelled() }}
         run: |

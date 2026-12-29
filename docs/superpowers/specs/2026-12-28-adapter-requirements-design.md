@@ -2,7 +2,7 @@
 
 Date: 2026-12-28
 
-**Status:** draft for the maintainer's review. Nothing here is built by this document.
+**Status:** draft for the maintainer's review. Nothing here is built by this document. How to set up a Minecraft server is in [the setup notes](../../minecraft-server.md).
 
 This is the blueprint for a new game adapter: what it must do, what the vault needs before it can, and how to check it. It is drawn from the vault and Minecraft mod on `main`, the [item custody rules](2026-12-28-item-custody-rules-design.md), and the bugs Phase 1 hit. The [translation notes](2026-12-28-cross-game-translation-design.md) cover what comes later.
 
@@ -22,7 +22,7 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 
 | Step | Call | Notes |
 |---|---|---|
-| Link | `POST /api/adapter/link/start`, then `POST /api/adapter/link/poll` `{code}` | The player enters the code on the dashboard. Poll answers 202 while pending, 200 `{token, playerId}` once, 404 or 410 when the code is unknown or used up |
+| Link | `POST /api/adapter/link/start` `{gameId}`, then `POST /api/adapter/link/poll` `{code}` | The player enters the code on the dashboard. Poll answers 202 while pending, 200 `{token, playerId}` once, 404 or 410 when the code is unknown or used up. The token works for that game only; with no `gameId` it is `minecraft` |
 | Authenticate | `Authorization: Bearer <token>` | Every call below except the shop list |
 | Preview import | `POST /api/players/me/items/import/preview` `{gameId, items[]}` | Writes nothing. One verdict per item |
 | Import | `POST /api/players/me/items/import` `{gameId, items[]}` | At most 64 items, each at most 10,000 in quantity. Returns `imported` and `rejected` |
@@ -30,8 +30,8 @@ An adapter talks to the vault's `/api` over HTTP with JSON. It does not hold rul
 | Check out | `POST /api/games/{gameId}/eligibility`, `POST /api/sessions` `{gameId, itemIds}` | One active session per player and game; a second gets 409 |
 | Read a session | `GET /api/players/me/sessions/active?gameId=`, `GET /api/sessions/{id}` | Items the game has no catalog entry for are left out |
 | Claim | `POST /api/sessions/{id}/claim` `{claimId}` | 200 `{claimed: true}`; 409 if another client holds it; 404 if not active |
-| Heartbeat | `POST /api/sessions/{id}/heartbeat` `{items[]}` | Every 60 seconds |
-| Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session |
+| Heartbeat | `POST /api/sessions/{id}/heartbeat` `{claimId, items[]}` | Every 60 seconds. Once the session is claimed, 409 for another `claimId`; without one it keeps the session alive but `items` is ignored |
+| Reconcile | `POST /api/sessions/{id}/reconcile` `{claimId, items[]}` | Closes the session. Also accepted late from the client that claimed it, while items are still locked |
 | Shop | `GET /api/shop/{gameId}`, `POST .../buy`, `.../sell`, `.../sell-direct` | Buy and sell act on the vault; sell-direct acts on goods taken out of the game |
 
 An item sent to import is `{nativeItemId, quantity, currentDurability?, maxDurability?, enchantments?: [{id, level}]}`. Enchantment levels also raise the computed tier.
@@ -50,8 +50,8 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | CON-4 | **Sent but not seen arriving** is reported as `unconfirmed: true`. The vault locks it. | 2+ | Drop the give; the item shows `Locked` |
 | CON-5 | **Give only what fits.** Report the rest as still in the vault. | 2+ | Claim with a nearly full inventory |
 | CON-6 | **Heartbeat only a session you have claimed and not yet closed.** After 5 minutes of silence its items are locked; a session never heartbeated returns to `Stored` after an hour. | 2+ | Kill the game after a claim; items end `Locked`, never `Stored` |
-| CON-7 | **Handle each reconcile answer.** 200 is done (repeats are safe). 404 and the "session was abandoned" 409 are final. "Claimed by another game client" means stop. 400 means the report itself is wrong. Anything else is retried. | 2+ | One test per answer |
-| CON-8 | **Never blindly retry** import, buy, sell or sell-direct. They have no request key, so a retry can act twice. † | All | Drop the response of one call; it is not sent again |
+| CON-7 | **Handle each reconcile answer.** 200 is done (repeats are safe). 404 and the "session was abandoned" 409 are final. A report that arrives after the items were locked is still applied to the ones that are locked, if it carries the session's claim id. A 200 to such a late report does not mean every item in it was applied (one an administrator has settled is skipped), so never hand items out on it. "Claimed by another game client" means stop. 400 means the report itself is wrong. Anything else is retried. | 2+ | One test per answer |
+| CON-8 | **Retry only under a request key.** Import, buy, sell and sell-direct take an `Idempotency-Key` header (16 to 64 letters, digits or hyphens). Send every retry of one request with the same key and body: the vault acts once and repeats its answer, and a key reused for anything else gets 409. Retry only a vault that sends `X-Request-Keys`. For import and sell-direct, keep an unanswered request on disk and send it again, but only if the removal is saved in the game. | All | Drop the response of one call; the retry changes nothing more |
 | CON-9 | **Items move, never copy**, as in the custody rules. Stacks are one-way. | 2+ | Custody rules 1 and 2 |
 | CON-10 | **Do not take what cannot be kept.** A stack carrying data the vault does not store stays in the game. † to store it | 2+ | A renamed item is refused and unchanged |
 | CON-11 | **Never create or choose an item yourself.** Give exactly the native id the vault returns. | All | Code review |
@@ -95,7 +95,7 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | AUTH-3 | Keep the token in the game's private config, never in a save or world that gets shared. | All | Linking | Copy a world; no token in it |
 | AUTH-4 | Bind the token to the vault address it came from, and drop it when the address changes, however it changes. | All | #47 | Edit the config file and restart |
 | AUTH-5 | Should warn before sending a token over `http://` to a machine other than this one. | All | NET-2 | Set a remote `http://` address |
-| AUTH-6 | A token works for one game and only the calls above, can expire, and can be revoked by the player. † | All | #32 | A revoked token gets 401 |
+| AUTH-6 | A token works for one game and only the calls above, can expire, and can be revoked by the player. | All | #32 | A revoked token gets 401 |
 | AUTH-7 | A link code is random (at least 64 bits), works once, expires within 10 minutes, and starting a link is rate limited. The vault does this today; anything else that issues codes, such as a server for unmodded clients, must too. Stop polling once the code is used or expired. | All | #32 | A used code and an expired code are both refused |
 
 ## 6. Platform robustness
@@ -131,11 +131,9 @@ A new game needs more than a mod. Today:
 
 | Work | Rules | Needed by |
 |---|---|---|
-| Request key so import and sell can be retried safely (#104) | CON-8 | Phase 1.5 |
-| Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5 |
-| A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5 |
-| Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5 |
-| An operator setting that limits client-only import and `sell-direct` to solo or friends' vaults | [Decisions](#decisions) | Phase 1.5 |
+| Tokens scoped to a game and role, with expiry and revoke | AUTH-6 | Phase 1.5. Built |
+| A way for a game server to identify itself and act for linked players | [Phase 1.5](#phase-15-alongside-this) | Phase 1.5. Built |
+| Record whether a client or a server vouched for each item and coin | translation notes, Trust | Phase 1.5. Built, as a record only |
 | Enforce subcategory allow and deny lists (stored today, not read) | ImportRule | Phase 2 |
 | Keep one game's item details from being stacked or sold as another's | custody rule 3 | Phase 2 |
 | One price check across all games | custody rule 7 | Phase 2 |
@@ -146,23 +144,21 @@ A new game needs more than a mod. Today:
 
 Phase 1.5 is the Fabric server mod that makes a dedicated server, not the player's client, the thing the vault trusts (#18, #90; #89 closes with it; vanilla clients are Phase 1.6).
 
-**What it needs:** a server entrypoint in `adapters/minecraft-server/mod`; a client-to-server protocol for claim, import, buy and sell (#90, not designed yet); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
+**What it needs:** a server entrypoint in the same jar as the client mod, built from `adapters/minecraft` (`src/main` for the server and what both share, `src/client` for the client); a client-to-server protocol for claim, import, buy and sell (#90, [design](2026-12-28-phase1.5-server-design.md#protocol-90)); server-side inventory changes with no `op`; the claim and retry records moved to the server; and dedicated-server tests.
 
-**What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and client-only imports limited to solo or friends' vaults.
+**What it takes from 1.1:** sections 1 to 4 and 6 apply, with "the game" read as the server. Signing in changes: the Link and Authenticate calls and section 5 assume a token that belongs to one player, and the server has its own credential instead. Its protocol builds on the [decisions](#decisions): that credential, the request key first, and imports trusted within one vault only.
 
 **Can it run alongside?** Yes, and the [wiki Roadmap](https://github.com/nate-griff/MMO-CPG/wiki/Roadmap) says it may. The #90 design can run while this is reviewed, and server mod code follows the request key.
 
 ## Decisions
 
-Made by the maintainer on 2026-12-28. None is built yet.
+Made by the maintainer on 2026-12-28, and built in Phase 1.5.
 
 | Question | Decision |
 |---|---|
 | How does a game server prove who it is? | It has its own credential, and each player approves the link once |
-| On a shared vault, may a client-only adapter still import? | No. Client-only imports are allowed only on a solo or friends' vault |
+| May a client-only adapter still import? | Yes, into the vault it is linked to. Nothing from another vault is trusted until federation, much later. This replaces the earlier limit to solo or friends' vaults |
 | Is the request key required before 1.5 ships? | Yes, it is built first |
-
-This draft goes further than those, and the maintainer has not approved it: the same limit applies to `sell-direct`, which trusts the client just as import does, and an operator setting controls both.
 
 ## Open decisions
 

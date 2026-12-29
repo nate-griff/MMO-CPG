@@ -1,6 +1,6 @@
 # Releasing
 
-This project publishes two artifacts per tagged release: the Minecraft mod's distributable jar (as a GitHub Release asset) and the vault service's Docker image (to GHCR). Both are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
+This project publishes three artifacts per tagged release: the Minecraft mod's distributable jar and the Stardew Valley mod's zip (as GitHub Release assets), and the vault service's Docker image (to GHCR). All are produced automatically by `.github/workflows/release.yml` when a matching git tag is pushed — there is no manual build/upload step.
 
 ## Version scheme
 
@@ -34,6 +34,7 @@ The workflow's first job checks that `mod_version` matches the version encoded i
 For any tag matching `v*`:
 
 - A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
+- The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
 - A **Docker image** for the vault service, pushed to `ghcr.io/nate-griff/mmo-cpg-vault`, tagged with the exact version string from the tag (leading `v` stripped) — e.g. `ghcr.io/nate-griff/mmo-cpg-vault:0.2.0-beta`.
 
 Only a full release (no pre-release suffix) additionally moves the `ghcr.io/nate-griff/mmo-cpg-vault:latest` tag. Alpha, beta, and rc tags publish their version-tagged image but never touch `latest`.
@@ -80,7 +81,28 @@ By default the player port is published on every interface and the vault reads n
 - **Cloudflare:** point the tunnel at `http://localhost:8080`, set `BASE_URL` to the public `https://` address, and register `<BASE_URL>/auth/discord/callback` with Discord. Leave Bot Fight Mode off for that hostname, since it can challenge the game mod's requests.
 - **Admin surface:** Compose already publishes it on this machine only. To expose it, see the section above.
 
+## Self-hosting: a Minecraft server
+
+The released jar is for players and for dedicated servers alike. How to register a server with the vault and set it up is in [docs/minecraft-server.md](docs/minecraft-server.md).
+
 ## Upgrade notes
+
+### Upgrading past v0.2.1: update the vault
+
+Migration `00015` adds the vault's list of unblocked Stardew Valley mods. The v0.2.1 Minecraft mod keeps working with the new vault. A newer Stardew mod works with an older vault, but refuses every listed mod.
+
+### Upgrading past v0.2.0: crop prices change
+
+Migration `00014` reprices the shared and Stardew Valley crops by how long they take to grow ([method and prices](docs/economy/crop-pricing.md)). A crop you have edited, added or removed in any game keeps its old prices in every game. Only the vault needs updating.
+
+### Upgrading past v0.1.2: update the vault first, then servers and players
+
+- **Order.** A server with the new mod needs a vault with the `/api/server` routes. With an older vault, players cannot link and nothing is moved. Older mods keep working with the new vault.
+- **Shop saves check prices across games.** If you changed the price of potatoes, beetroot, carrots, wheat or pumpkins, saving the Minecraft shop may be refused until you change that crop's Stardew Valley price too.
+- **Links now belong to one game.** Existing links become Minecraft links, so nobody has to link again.
+- **Players need the new mod to use the server's vault.** An older mod does not know that the server can do the work, and still needs operator rights there.
+- **Put the jar on a server only when you mean to.** Older versions of the mod were ignored by a dedicated server. This one is loaded, and without `config/mmocpg/server.json` it does nothing.
+- **Stacks may take more slots.** The vault now records who vouched for an item, and stacks join only with the same answer. Items a server imports do not join those a player's own mod imported, or those bought in the shop.
 
 ### Upgrading past v0.1.2-rc.2: update the vault before the mod
 

@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -239,7 +240,9 @@ class CheckoutSessionKeeperTest {
             assertEquals(1, heartbeats.get(),
                 "a session merely awaiting a failed-reconcile retry must keep being heartbeated -- issue #60's "
                     + "retry button must stay live, not get abandoned out from under the player");
-            assertEquals("{\"items\":[]}", heartbeatBody.get());
+            assertTrue(heartbeatBody.get().contains("\"items\":[]"), heartbeatBody.get());
+            assertTrue(heartbeatBody.get().contains(
+                "\"claimId\":\"" + PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID) + "\""), heartbeatBody.get());
         } finally {
             // Static singleton -- must not leak this session's record into
             // any other test.
@@ -259,6 +262,154 @@ class CheckoutSessionKeeperTest {
             assertDoesNotThrow(keeper::heartbeatTick);
 
             assertEquals(1, heartbeats.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    // --- late reports ---------------------------------------------------------
+
+    private static final String ABANDONED_BODY =
+        "{\"error\":\"session was abandoned and can no longer be reconciled\",\"id\":\"" + SESSION_ID + "\"}";
+
+    private static void recordGivenItem() {
+        PendingReconcileTracker.INSTANCE.recordFailure(SESSION_ID,
+            List.of(new VaultApiClient.LiveItemState("item-1", null, 0L)));
+    }
+
+    /** The vault gave the session up while it could not be reached, so no tab offers the retry any more. */
+    @Test
+    void heartbeatTickDeliversTheReportOfASessionThatIsNoLongerActive(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicReference<String> reconcileBody = new AtomicReference<>();
+        AtomicInteger reconciles = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", reconcileBody);
+        recordGivenItem();
+        try {
+            String claimId = PendingReconcileTracker.INSTANCE.claimIdFor(SESSION_ID);
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            keeper.heartbeatTick();
+            keeper.heartbeatTick();
+
+            assertEquals(1, reconciles.get(), "once accepted, the report is not sent again");
+            assertTrue(reconcileBody.get().contains("\"itemId\":\"item-1\""), reconcileBody.get());
+            assertTrue(reconcileBody.get().contains("\"claimId\":\"" + claimId + "\""), reconcileBody.get());
+            assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    @Test
+    void heartbeatTickDeliversALateReportWhileAnotherSessionIsActive(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, "{\"id\":\"sess-newer\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        AtomicInteger late = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        AtomicInteger newer = countAt("/api/sessions/sess-newer/", 200, "");
+        recordGivenItem();
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(1, late.get());
+            assertEquals(0, newer.get(), "the unclaimed active session is left alone");
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    @Test
+    void aRefusedHeartbeatDoesNotHoldUpALateReport(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, "{\"id\":\"sess-newer\",\"gameId\":\"minecraft\",\"status\":\"Active\"}");
+        AtomicInteger heartbeats = countAt("/api/sessions/sess-newer/heartbeat", 409, "session was claimed by another game client");
+        AtomicInteger late = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        recordGivenItem();
+        PendingReconcileTracker.INSTANCE.markClaimUnresolved("sess-newer");
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(1, heartbeats.get());
+            assertEquals(1, late.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear("sess-newer");
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    /** Without knowing which session is active, nothing is closed. */
+    @Test
+    void aFailedLookupSendsNoLateReport(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 500, "boom");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        recordGivenItem();
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(0, reconciles.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    /** The active session belongs to the Checkout tab's retry button. */
+    @Test
+    void heartbeatTickDoesNotCloseTheActiveSession(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 200, ACTIVE_BODY);
+        countAt("/api/sessions/" + SESSION_ID + "/heartbeat", 200, "");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 200, "");
+        recordGivenItem();
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(0, reconciles.get());
+            assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    @Test
+    void aFinalRefusalOfALateReportEndsTheRecord(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 409, ABANDONED_BODY);
+        recordGivenItem();
+        try {
+            linkedKeeper(configDir, baseUrl()).heartbeatTick();
+
+            assertEquals(1, reconciles.get());
+            assertNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    @Test
+    void anyOtherFailureOfALateReportKeepsTheRecordAndTriesAgain(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 503, "restarting");
+        recordGivenItem();
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            keeper.heartbeatTick();
+            keeper.heartbeatTick();
+
+            assertEquals(2, reconciles.get());
+            assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
+    /** The mod may be linked to another vault or account than the one the session belongs to. */
+    @Test
+    void aLateReportTheVaultDoesNotKnowIsKeptButNotRepeated(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicInteger reconciles = countAt("/api/sessions/" + SESSION_ID + "/reconcile", 404, "session not found\n");
+        recordGivenItem();
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            keeper.heartbeatTick();
+            keeper.heartbeatTick();
+
+            assertEquals(1, reconciles.get());
+            assertNotNull(PendingReconcileTracker.INSTANCE.pendingClaimedStates(SESSION_ID));
         } finally {
             PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
         }
@@ -527,5 +678,17 @@ class CheckoutSessionKeeperTest {
         try (ServerSocket probe = new ServerSocket(0)) {
             return probe.getLocalPort();
         }
+    }
+
+    /** The active session may be one the server claimed, and closing it from here would return its items. */
+    @Test
+    void aServerThatDoesTheVaultWorkKeepsItsOwnSessions(@TempDir Path configDir) throws Exception {
+        AtomicInteger lookups = countAt(ACTIVE_PATH, 200, ACTIVE_BODY);
+        CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+        try (ServerMode server = ServerMode.enter()) {
+            keeper.heartbeatTick();
+            keeper.onDisconnect();
+        }
+        assertEquals(0, lookups.get());
     }
 }

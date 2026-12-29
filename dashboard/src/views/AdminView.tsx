@@ -3,16 +3,15 @@ import {
   AdminAccessDeniedError,
   AdminUnauthenticatedError,
   getEconomyConfig,
-  type EconomyConfig,
+  type VersionedEconomyConfig,
 } from "../adminApi";
 import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
-
-// Minecraft's game id, matching the convention already used by
-// ShopView.tsx for the player-facing shop.
-const GAME_ID = "minecraft";
+import GameServersPanel from "./admin/GameServersPanel";
+import RefusedModsPanel from "./admin/RefusedModsPanel";
+import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 
@@ -26,16 +25,17 @@ type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 // session's Discord ID, so a successful economy-config load is a reliable
 // signal that the panels below will load too.
 export default function AdminView() {
+  const [gameId, setGameId] = useGame();
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
-  const [economyConfig, setEconomyConfig] = useState<EconomyConfig | null>(null);
+  const [economyConfig, setEconomyConfig] = useState<VersionedEconomyConfig | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     getEconomyConfig()
-      .then((cfg) => {
+      .then((loaded) => {
         if (cancelled) return;
-        setEconomyConfig(cfg);
+        setEconomyConfig(loaded);
         setStatus("ready");
       })
       .catch((err) => {
@@ -67,10 +67,16 @@ export default function AdminView() {
   return (
     <div>
       <h2>Admin</h2>
-      {economyConfig && <EconomyConfigPanel initialConfig={economyConfig} />}
-      <ShopListingsPanel gameId={GAME_ID} />
-      <ItemCatalogPanel gameId={GAME_ID} />
+      {economyConfig && (
+        <EconomyConfigPanel initialConfig={economyConfig.config} initialEtag={economyConfig.etag} />
+      )}
+      <GamePicker value={gameId} onChange={setGameId} />
+      {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
+      <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
+      <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
       <LockedItemsPanel />
+      <GameServersPanel />
+      <RefusedModsPanel />
     </div>
   );
 }

@@ -405,3 +405,55 @@ func TestStaticFallbackHandlesAnEmptyPath(t *testing.T) {
 		t.Fatalf("expected index.html, got %d: %q", rec.Code, rec.Body.String())
 	}
 }
+
+// A game asks for its own names, so that its screen can draw each item.
+func TestMyItemsNamesItemsForTheAskingGame(t *testing.T) {
+	router, sessions, queries, sqlDB := newTestRouter(t)
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{
+		ID: "player-1", DiscordID: "discord-1", Username: "tester",
+	})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	const insertItem = `
+		INSERT INTO canonical_items
+			(id, owner_id, category, subcategory, tier, stats_json, origin_game, origin_item_id, tags_json, material)
+		VALUES (?, ?, ?, ?, 4, '{}', 'minecraft', ?, '[]', ?)`
+	for _, seed := range [][]any{
+		{"item-sword", "Weapon", "Sword", "sword-1", "Iron"},
+		{"item-odd", "Weapon", "Nonsense", "odd-1", "Iron"},
+	} {
+		if _, err := sqlDB.Exec(insertItem, seed[0], player.ID, seed[1], seed[2], seed[3], seed[4]); err != nil {
+			t.Fatalf("seeding %v: %v", seed[0], err)
+		}
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	names := func(path string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var got []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshalling %q: %v", rec.Body.String(), err)
+		}
+		out := map[string]any{}
+		for _, item := range got {
+			out[item["id"].(string)] = item["nativeItemId"]
+		}
+		return out
+	}
+
+	got := names("/api/players/me/items?gameId=minecraft")
+	if len(got) != 2 || got["item-sword"] != "minecraft:iron_sword" || got["item-odd"] != nil {
+		t.Fatalf("expected the sword named and the other not, got %v", got)
+	}
+	if plain := names("/api/players/me/items"); plain["item-sword"] != nil {
+		t.Fatalf("expected no native ids without a game, got %v", plain)
+	}
+}

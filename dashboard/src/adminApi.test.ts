@@ -52,9 +52,10 @@ describe("adminApi", () => {
     );
     globalThis.fetch = fetchMock;
 
-    const cfg = await getEconomyConfig();
+    const { config, etag } = await getEconomyConfig();
 
-    expect(cfg.startingSlots).toBe(10);
+    expect(config.startingSlots).toBe(10);
+    expect(etag).toBeNull();
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/economy-config");
     expect(init).toMatchObject({ credentials: "include" });
@@ -81,7 +82,7 @@ describe("adminApi", () => {
       bandBaseCost: 20,
       bandGrowthPercent: 10,
       maxSlots: 500,
-    })).rejects.toThrow("invalid economy config values");
+    }, null)).rejects.toThrow("invalid economy config values");
   });
 
   it("sends PUT with Content-Type: application/json and the serialized body for economy config", async () => {
@@ -90,7 +91,7 @@ describe("adminApi", () => {
     );
     globalThis.fetch = fetchMock;
 
-    await putEconomyConfig({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 });
+    await putEconomyConfig({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 }, null);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/economy-config");
@@ -106,6 +107,15 @@ describe("adminApi", () => {
       bandGrowthPercent: 5,
       maxSlots: 100,
     });
+  });
+
+  it("sends the economy config's version as If-Match and raises a conflict on 409", async () => {
+    const config = { startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 };
+    const fetchMock = vi.fn().mockImplementationOnce(() => textResponse("changed, reload", 409));
+    globalThis.fetch = fetchMock;
+
+    await expect(putEconomyConfig(config, '"v1"')).rejects.toBeInstanceOf(AdminEditConflictError);
+    expect(fetchMock.mock.calls[0][1].headers["If-Match"]).toBe('"v1"');
   });
 
   it("surfaces the vault's plain-text validation message for shop replace", async () => {

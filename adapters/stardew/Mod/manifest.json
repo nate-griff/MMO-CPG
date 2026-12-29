@@ -1,0 +1,9 @@
+{
+  "Name": "MMO CPG",
+  "Author": "nate-griff",
+  "Version": "0.1.0",
+  "Description": "Sell crops for MMO CPG coins and buy crops with them. Early test build.",
+  "UniqueID": "nate-griff.MmoCpg",
+  "EntryDll": "MmoCpg.Stardew.dll",
+  "MinimumApiVersion": "4.4.0"
+}

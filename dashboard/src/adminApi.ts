@@ -60,7 +60,7 @@ export class AdminUnauthenticatedError extends Error {
 }
 
 // AdminEditConflictError marks a 409 from one of the full-replace PUTs below:
-// someone else saved the same list after this admin loaded it, and the vault
+// someone else saved the same list or config after this admin loaded it, and the vault
 // changed nothing. Its message is the vault's own, which says to reload. It's a
 // separate class so the panels can offer a reload next to that message.
 export class AdminEditConflictError extends Error {
@@ -68,6 +68,13 @@ export class AdminEditConflictError extends Error {
     super(message);
     this.name = "AdminEditConflictError";
   }
+}
+
+// VersionedEconomyConfig is the economy config plus the ETag of the version it
+// was read at, null on the same terms as VersionedRows' below.
+export interface VersionedEconomyConfig {
+  config: EconomyConfig;
+  etag: string | null;
 }
 
 // VersionedRows is a list as the vault held it when it was read, plus the ETag
@@ -127,22 +134,25 @@ async function putVersionedRows<T>(path: string, name: string, rows: T[], etag: 
   return res.headers.get("ETag");
 }
 
-export async function getEconomyConfig(): Promise<EconomyConfig> {
+export async function getEconomyConfig(): Promise<VersionedEconomyConfig> {
   const res = checkAdminResponse(await adminFetch("/admin/economy-config"));
   if (!res.ok) throw new Error(await errorMessage(res, `GET economy-config failed: ${res.status}`));
-  return res.json();
+  return { config: (await res.json()) as EconomyConfig, etag: res.headers.get("ETag") };
 }
 
-export async function putEconomyConfig(config: EconomyConfig): Promise<EconomyConfig> {
+export async function putEconomyConfig(config: EconomyConfig, etag: string | null): Promise<VersionedEconomyConfig> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (etag !== null) headers["If-Match"] = etag;
   const res = checkAdminResponse(
-    await adminFetch("/admin/economy-config", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
-    }),
+    await adminFetch("/admin/economy-config", { method: "PUT", headers, body: JSON.stringify(config) }),
   );
+  if (res.status === 409) {
+    throw new AdminEditConflictError(
+      await errorMessage(res, "Someone else changed the economy config. Reload it and try again."),
+    );
+  }
   if (!res.ok) throw new Error(await errorMessage(res, `PUT economy-config failed: ${res.status}`));
-  return res.json();
+  return { config: (await res.json()) as EconomyConfig, etag: res.headers.get("ETag") };
 }
 
 export function getAdminShopListings(gameId: string): Promise<VersionedRows<ShopListing>> {
@@ -184,4 +194,75 @@ export async function resolveLockedItem(id: string, action: LockedItemAction): P
     }),
   );
   if (!res.ok) throw new Error(await errorMessage(res, `POST resolve locked item failed: ${res.status}`));
+}
+
+export interface GameServer {
+  id: string;
+  name: string;
+  gameId: string;
+  createdAt: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+}
+
+// ServerSecret comes back once, when a server is added or its secret is
+// changed. The vault keeps only a hash and cannot show it again.
+export interface ServerSecret {
+  id: string;
+  secret: string;
+}
+
+export async function getGameServers(): Promise<GameServer[]> {
+  const res = checkAdminResponse(await adminFetch("/admin/servers"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET servers failed: ${res.status}`));
+  return res.json();
+}
+
+export async function addGameServer(name: string, gameId: string): Promise<ServerSecret> {
+  const res = checkAdminResponse(
+    await adminFetch("/admin/servers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, gameId }),
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST servers failed: ${res.status}`));
+  return res.json();
+}
+
+export async function rotateGameServer(id: string): Promise<ServerSecret> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/servers/${encodeURIComponent(id)}/rotate`, { method: "POST" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST rotate server failed: ${res.status}`));
+  return res.json();
+}
+
+export async function revokeGameServer(id: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/servers/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST revoke server failed: ${res.status}`));
+}
+
+export interface RefusedMod {
+  id: string;
+  name: string;
+  reason: string;
+  blocked: boolean;
+}
+
+export async function getRefusedMods(gameId: string): Promise<RefusedMod[]> {
+  const res = checkAdminResponse(await adminFetch(`/admin/mods/${gameId}`));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET mods failed: ${res.status}`));
+  return res.json();
+}
+
+export async function setModBlocked(gameId: string, modId: string, blocked: boolean): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/mods/${gameId}/${encodeURIComponent(modId)}/${blocked ? "block" : "unblock"}`, {
+      method: "POST",
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `POST mod failed: ${res.status}`));
 }

@@ -8,7 +8,9 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.3.0`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+
+Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, from `v0.2.0`; not yet tried with real accounts).
 
 ## Learn more — start with the wiki
 
@@ -35,4 +37,4 @@ Vault coins are an in-project score with no monetary value. They cannot be bough
 
 ## License
 
-The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The Minecraft adapter is licensed under [LGPL-3.0](adapters/minecraft/LICENSE).
+The vault service and web dashboard are licensed under [GPL-3.0](LICENSE). The adapters are licensed under LGPL-3.0 ([Minecraft](adapters/minecraft/LICENSE), [Stardew Valley](adapters/stardew/LICENSE)).

@@ -451,4 +451,74 @@ class VaultApiClientTest {
         assertEquals(java.net.http.HttpClient.Version.HTTP_1_1,
             new VaultApiClient(null, "test-token").httpVersionForTests());
     }
+
+    /** Answers 500 once and then 200, recording the key each attempt carried. */
+    private java.util.List<String> failOnce(boolean advertisesKeys) {
+        java.util.List<String> keys = new java.util.concurrent.CopyOnWriteArrayList<>();
+        server.createContext("/api/shop/minecraft/sell-direct", exchange -> {
+            keys.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+            int status = keys.size() == 1 ? 500 : 200;
+            byte[] body = "{\"balance\":1}".getBytes();
+            if (advertisesKeys) {
+                exchange.getResponseHeaders().set("X-Request-Keys", "1");
+            }
+            exchange.sendResponseHeaders(status, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        return keys;
+    }
+
+    @Test
+    void aFailedSaleIsSentAgainUnderTheSameKey() throws Exception {
+        long[] delays = VaultApiClient.retryDelaysMillis;
+        VaultApiClient.retryDelaysMillis = new long[] {0, 0};
+        try {
+            java.util.List<String> keys = failOnce(true);
+
+            client.sellDirectItem("minecraft", "minecraft:coal", 1);
+
+            assertEquals(2, keys.size());
+            assertEquals(keys.get(0), keys.get(1));
+        } finally {
+            VaultApiClient.retryDelaysMillis = delays;
+        }
+    }
+
+    @Test
+    void aVaultThatDoesNotKnowAboutKeysIsNotRetried() throws Exception {
+        respondJson("/api/players/me/wallet", "{\"balance\":1}");
+        client.getWallet(); // a success without the header forgets any earlier vault on this port
+        java.util.List<String> keys = failOnce(false);
+
+        assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.sellDirectItem("minecraft", "minecraft:coal", 1));
+
+        assertEquals(1, keys.size());
+    }
+
+    @Test
+    void aFailedHoldIsSentAgainUnderTheSameKey() throws Exception {
+        long[] delays = VaultApiClient.retryDelaysMillis;
+        VaultApiClient.retryDelaysMillis = new long[] {0, 0};
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        server.createContext("/api/players/me/items/import/hold", exchange -> {
+            keys.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+            byte[] body = "{\"held\":[],\"rejected\":[]}".getBytes();
+            exchange.getResponseHeaders().set("X-Request-Keys", "1");
+            exchange.sendResponseHeaders(keys.size() == 1 ? 500 : 200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        try {
+            client.holdItem(new VaultApiClient.ImportItem("minecraft:coal", 1, null, null, java.util.List.of()));
+
+            assertEquals(2, keys.size());
+            assertEquals(keys.get(0), keys.get(1));
+        } finally {
+            VaultApiClient.retryDelaysMillis = delays;
+        }
+    }
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/nate-griff/MMO-CPG/vault/internal/db"
@@ -123,5 +124,51 @@ func TestAdminShopReplaceRejectsNegativePrices(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Coins are shared between games, so a save is refused when buying in one game
+// and selling in another would make coins.
+func TestShopSaveRefusesACrossGameLoop(t *testing.T) {
+	router, sessions, queries := newTestAdminRouter(t, map[string]struct{}{"discord-admin": {}})
+	player, err := queries.CreatePlayer(t.Context(), db.CreatePlayerParams{ID: "player-1", DiscordID: "discord-admin", Username: "tester"})
+	if err != nil {
+		t.Fatalf("CreatePlayer: %v", err)
+	}
+	cookie := seedSession(t, sessions, player.ID)
+
+	put := func(gameID string, sellPrice, buyPrice int) *httptest.ResponseRecorder {
+		body, _ := json.Marshal([]map[string]any{
+			{"category": "Material", "subcategory": "Potato", "sellPrice": sellPrice, "buyPrice": buyPrice},
+		})
+		req := httptest.NewRequest(http.MethodPut, "/admin/shop/"+gameID, bytes.NewReader(body))
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Stardew's seeded Potato sells for 16, so Minecraft has to charge more.
+	if rec := put("minecraft", 2, 32); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	cases := []struct {
+		name      string
+		sellPrice int
+		buyPrice  int
+		want      int
+	}{
+		{"sells for what the other game charges", 32, 40, http.StatusBadRequest},
+		{"charges what the other game pays", 1, 2, http.StatusBadRequest},
+		{"inside the other game's prices", 31, 33, http.StatusOK},
+	}
+	for _, tc := range cases {
+		rec := put("stardew", tc.sellPrice, tc.buyPrice)
+		if rec.Code != tc.want {
+			t.Fatalf("%s: expected %d, got %d: %s", tc.name, tc.want, rec.Code, rec.Body.String())
+		}
+		if tc.want == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "Potato") {
+			t.Errorf("%s: expected the refusal to name Potato, got %q", tc.name, rec.Body.String())
+		}
 	}
 }

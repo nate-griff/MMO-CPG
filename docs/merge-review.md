@@ -1,16 +1,16 @@
 # Merge review
 
-Every pull request gets a merge review before the maintainer decides whether to merge it. The reviewer is an agent with that one job, started fresh: it did not write any of the change.
+Every pull request gets a merge review before it is merged. The reviewer is an agent with that one job, started fresh: it did not write any of the change.
 
 ## What the reviewer does
 
 1. Reads the whole diff against the base branch, not the pull request description alone.
-2. Checks that CI passed on the exact commit under review.
+2. Checks that CI passed on the exact commit under review. A docs-only change (Markdown files only) may run no checks.
 3. Looks hard for anything that can duplicate or destroy items, create coins, weaken login or admin access, break an existing database, or expose a secret or private detail.
 4. Checks the requirements below.
 5. Reports to the maintainer.
 
-The reviewer changes nothing: no commits, no approvals, no merge.
+The reviewer makes no commits and no approvals. It may merge only a clean review of a pull request from the maintainer's own agents, as set out under [Merging](#merging).
 
 ## Requirements check
 
@@ -30,4 +30,8 @@ Keep it short, in this order:
 3. **Docs and requirements**: what is up to date and what is missing.
 4. **Recommendation**: go or no-go, with the reason.
 
-The maintainer makes the final decision.
+## Merging
+
+A review is clean when it is a go, finds nothing risky, and CI passed on that commit. A docs-only change can be clean with no checks run, though any that do run must pass. A change to code always needs passing checks.
+
+The reviewer may merge a clean review without asking the maintainer only when the pull request comes from the maintainer's own agents. A pull request from anyone else, such as an outside contributor, goes to the maintainer even when its review is clean. So does anything that is not clean, and any design pull request with open decisions. Release tags and publishing stay with the maintainer.

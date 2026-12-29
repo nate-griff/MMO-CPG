@@ -16,6 +16,7 @@ type AdapterToken struct {
 	CreatedAt  time.Time    `json:"created_at"`
 	LastUsedAt sql.NullTime `json:"last_used_at"`
 	RevokedAt  sql.NullTime `json:"revoked_at"`
+	GameID     string       `json:"game_id"`
 }
 
 type CanonicalItem struct {
@@ -35,6 +36,7 @@ type CanonicalItem struct {
 	CheckedOutToGameID    sql.NullString `json:"checked_out_to_game_id"`
 	CheckedOutToSessionID sql.NullString `json:"checked_out_to_session_id"`
 	CreatedAt             time.Time      `json:"created_at"`
+	VouchedBy             string         `json:"vouched_by"`
 }
 
 type CheckoutSession struct {
@@ -55,6 +57,7 @@ type DeviceLink struct {
 	Status    string         `json:"status"`
 	CreatedAt time.Time      `json:"created_at"`
 	ExpiresAt time.Time      `json:"expires_at"`
+	GameID    string         `json:"game_id"`
 }
 
 type EconomyConfig struct {
@@ -79,6 +82,16 @@ type GameItemMapping struct {
 	MaxDurability sql.NullInt64  `json:"max_durability"`
 }
 
+type GameServer struct {
+	ID         string       `json:"id"`
+	Name       string       `json:"name"`
+	GameID     string       `json:"game_id"`
+	SecretHash string       `json:"secret_hash"`
+	CreatedAt  time.Time    `json:"created_at"`
+	LastUsedAt sql.NullTime `json:"last_used_at"`
+	RevokedAt  sql.NullTime `json:"revoked_at"`
+}
+
 type ImportRule struct {
 	ID                       string         `json:"id"`
 	GameID                   string         `json:"game_id"`
@@ -98,6 +111,35 @@ type Player struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
+type RequestKey struct {
+	RequestKey   string    `json:"request_key"`
+	PlayerID     string    `json:"player_id"`
+	RequestHash  string    `json:"request_hash"`
+	ResponseJson string    `json:"response_json"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type ServerGrant struct {
+	ServerID    string       `json:"server_id"`
+	PlayerID    string       `json:"player_id"`
+	SubjectID   string       `json:"subject_id"`
+	SubjectName string       `json:"subject_name"`
+	CreatedAt   time.Time    `json:"created_at"`
+	LastUsedAt  sql.NullTime `json:"last_used_at"`
+	RevokedAt   sql.NullTime `json:"revoked_at"`
+}
+
+type ServerLinkCode struct {
+	Code        string         `json:"code"`
+	ServerID    string         `json:"server_id"`
+	SubjectID   string         `json:"subject_id"`
+	SubjectName string         `json:"subject_name"`
+	PlayerID    sql.NullString `json:"player_id"`
+	Status      string         `json:"status"`
+	CreatedAt   time.Time      `json:"created_at"`
+	ExpiresAt   time.Time      `json:"expires_at"`
+}
+
 type Session struct {
 	Token  string  `json:"token"`
 	Data   []byte  `json:"data"`
@@ -111,6 +153,12 @@ type ShopListing struct {
 	Subcategory string `json:"subcategory"`
 	SellPrice   int64  `json:"sell_price"`
 	BuyPrice    int64  `json:"buy_price"`
+}
+
+type UnblockedMod struct {
+	GameID      string    `json:"game_id"`
+	ModID       string    `json:"mod_id"`
+	UnblockedAt time.Time `json:"unblocked_at"`
 }
 
 type VaultCapacity struct {
@@ -132,4 +180,5 @@ type WalletTransaction struct {
 	BalanceAfter int64     `json:"balance_after"`
 	Reason       string    `json:"reason"`
 	CreatedAt    time.Time `json:"created_at"`
+	VouchedBy    string    `json:"vouched_by"`
 }
