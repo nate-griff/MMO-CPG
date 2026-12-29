@@ -80,6 +80,23 @@ test("a purchase joins neither an imported stack nor a checked-out one", async (
   assert.deepEqual((await itemsOf(player)).map((i) => i.quantity), [9, 1, 1]);
 });
 
+test("a purchase does not join one from before the vault recorded who vouched for it", async () => {
+  const { game, player } = await start({ balance: 1000 });
+  await storeCoal(game, player, 5, { originItemId: "shop:Coal" });
+  await buy(game, player, 2);
+  assert.deepEqual((await itemsOf(player)).map((i) => [i.vouched_by, i.quantity]), [["client", 5], ["vault", 2]]);
+});
+
+test("a purchase can be checked out under the game's own name for it", async () => {
+  const { player } = await start({ balance: 1000 });
+  const token = await makeToken(player.id, "minecraft");
+  await buy("minecraft", { token }, 3);
+  const [bought] = await itemsOf(player);
+  const { id } = (await api("POST", "/api/sessions", { token, body: { gameId: "minecraft", itemIds: [bought.id] } })).body;
+  const { items } = (await api("GET", `/api/sessions/${id}`, { token })).body;
+  assert.deepEqual(items.map((i) => [i.nativeItemId, i.item.quantity]), [["minecraft:coal", 3]]);
+});
+
 test("refused purchases take no coins and mint nothing", async () => {
   const { game, player } = await start({ balance: 100, slots: 1 });
   refusedAs(await buy(game, player, 1, "Nope"), 400, "item not buyable");
@@ -134,6 +151,40 @@ test("coins from selling a purchase stay vouched for by the vault", async () => 
   await buy(game, player);
   await sell(game, player);
   assert.equal((await ledgerOf(player))[1].vouched_by, "vault");
+});
+
+test("a sale is as trusted as the least trusted row it draws on", async () => {
+  for (const [rows, quantity, want] of [
+    [["vault", "client"], 15, "client"],
+    [["client", "vault"], 15, "client"],
+    [["vault", "server:s1"], 15, "server:s1"],
+    [["server:s1", "client"], 15, "client"],
+    [["vault", "client"], 10, "vault"],
+  ]) {
+    const { game, player } = await start();
+    for (const [i, source] of rows.entries()) {
+      const id = await storeCoal(game, player, 10);
+      await sql(["UPDATE canonical_items SET vouched_by = ?, created_at = ? WHERE id = ?", source, `202${i}-01-01 00:00:00`, id]);
+    }
+    await sell(game, player, quantity);
+    assert.equal((await ledgerOf(player))[0].vouched_by, want, `${rows} ${quantity}`);
+  }
+});
+
+test("coins from a game server's direct sale name the server", async () => {
+  const { game, player } = await start();
+  const server = await makeApprovedServer(game, player);
+  assert.equal((await api("POST", `/api/shop/${game}/sell-direct`, { server, body: { nativeItemId: "t:coal", quantity: 1 } })).status, 200);
+  assert.equal((await ledgerOf(player))[0].vouched_by, `server:${server.id}`);
+});
+
+test("stacks whose sum is too large to count can still be sold from", async () => {
+  const { game, player } = await start();
+  for (let i = 0; i < 2; i++) await storeCoal(game, player, 1);
+  await sql([`UPDATE canonical_items SET quantity = ${nearMax} WHERE owner_id = ?`, player.id]);
+  assert.deepEqual((await sell(game, player, 1)).body, { balance: 35 });
+  const left = await sql([`SELECT CAST(${nearMax} - quantity AS TEXT) AS sold FROM canonical_items WHERE owner_id = ? ORDER BY 1`, player.id]);
+  assert.deepEqual(left[0].map((r) => r.sold), ["0", "1"]);
 });
 
 test("refused sales change nothing", async () => {

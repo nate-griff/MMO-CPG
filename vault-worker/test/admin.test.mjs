@@ -282,6 +282,17 @@ test("locked items: returning an empty one consumes it", async () => {
   assert.equal((await itemRow(id)).vault_state, "Consumed");
 });
 
+test("locked items: an item a game asked to hold can be returned", async () => {
+  const player = await makePlayer();
+  const body = { gameId: "minecraft", items: [{ nativeItemId: "minecraft:coal", quantity: 5 }] };
+  const { id } = (await api("POST", "/api/players/me/items/import/hold", { token: player.token, body })).body.held[0];
+  const listed = (await send("GET", "/admin/locked-items")).body.find((item) => item.id === id);
+  assert.ok(listed && !("sessionId" in listed));
+  expect(await resolve(id, { action: "return" }), 200);
+  const row = await itemRow(id);
+  assert.deepEqual([row.vault_state, row.quantity, row.checked_out_to_game_id], ["Stored", 5, null]);
+});
+
 test("locked items: refused requests", async () => {
   const player = await makePlayer();
   const locked = await makeItem(player, { vaultState: "Locked" });

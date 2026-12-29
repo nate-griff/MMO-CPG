@@ -21,7 +21,8 @@ const base = Number(process.env.PORT_BASE ?? 8700);
 const temp = mkdtempSync(join(tmpdir(), "vault-test-"));
 const children = [];
 
-// A stand-in for Discord: the code a test sends to the callback is the Discord ID.
+// A stand-in for Discord: the code a test sends to the callback is the Discord ID,
+// but "no-id" gets an answer without one and "never-answer" gets none.
 const discord = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
@@ -31,10 +32,12 @@ const discord = createServer(async (req, res) => {
   };
   if (req.url === "/token") {
     const code = new URLSearchParams(body).get("code");
+    if (code === "never-answer") return;
     return code ? send(200, { access_token: code, token_type: "Bearer" }) : send(400, { error: "invalid_grant" });
   }
   if (req.url === "/user") {
     const id = (req.headers.authorization ?? "").replace("Bearer ", "");
+    if (id === "no-id") return send(200, {});
     return send(200, { id, username: `user-${id}`, avatar: null });
   }
   send(404, {});

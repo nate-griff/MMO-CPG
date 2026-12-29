@@ -74,6 +74,17 @@ test("a code Discord refuses is a 502", { skip }, async () => {
   assert.equal(response.body, "oauth exchange failed");
 });
 
+test("a Discord answer without an ID is a 502 and creates nobody", { skip }, async () => {
+  const response = await signIn("no-id");
+  assert.deepEqual([response.status, response.body, response.session], [502, "invalid discord response", undefined]);
+  assert.equal((await count("players", "")) + (await count("access_requests", "")), 0);
+});
+
+test("a Discord that never answers is a 502 after ten seconds", { skip, timeout: 30_000 }, async () => {
+  const response = await signIn("never-answer");
+  assert.deepEqual([response.status, response.body], [502, "oauth exchange failed"]);
+});
+
 test("an administrator signs in without being approved, on both hosts", { skip }, async () => {
   await sql(["DELETE FROM allowed_players WHERE discord_id = ?", adminDiscordId]);
   for (const admin of [true, false]) {

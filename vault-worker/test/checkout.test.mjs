@@ -209,6 +209,12 @@ describe("reconcile", () => {
     assert.equal((await h.post(s, "heartbeat", { items: [] })).status, 404);
   });
 
+  test("cannot repair an item", async () => {
+    const s = await h.session(1, { stats: { durability: 0.5 } });
+    await h.post(s, "reconcile", { items: [{ itemId: s.items[0], durability: 1 }] });
+    assert.equal(await h.durabilityOf(s.items[0]), 0.5);
+  });
+
   test("zero quantity is Consumed, including what a heartbeat used up", async () => {
     const s = await h.session(3, { quantity: 4 });
     const [now, earlier, untouched] = s.items;
@@ -345,6 +351,16 @@ describe("late reports", () => {
     ]);
     assert.equal((await h.post(settled, "reconcile", { claimId: "mine" })).status, 409);
     assert.deepEqual(await h.states(...settled.items), ["Consumed"]);
+  });
+
+  test("never changes an item that was returned, sent out and locked again", async () => {
+    const s = await lateSession(1, { quantity: 5 });
+    await h.sql(["UPDATE canonical_items SET vault_state = 'Stored', checked_out_to_session_id = NULL WHERE id = ?", s.items[0]]);
+    const later = (await h.checkout(s.player, s.items)).body.id;
+    await h.sql(["UPDATE canonical_items SET vault_state = 'Locked' WHERE id = ?", s.items[0]]);
+    assert.equal((await h.post(s, "reconcile", { claimId: "mine", items: [{ itemId: s.items[0], quantity: 0 }] })).status, 409);
+    const row = await h.itemRow(s.items[0]);
+    assert.deepEqual([row.vault_state, row.quantity, row.checked_out_to_session_id], ["Locked", 5, later]);
   });
 
   test("works while another session is active", async () => {

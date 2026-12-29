@@ -1,7 +1,7 @@
 // Behaviour every route shares.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { api, makePlayer, makeSession } from "./harness.mjs";
+import { api, isGo, makePlayer, makeSession, sql } from "./harness.mjs";
 
 test("healthz answers ok", async () => {
   const response = await api("GET", "/healthz");
@@ -30,6 +30,22 @@ test("a wrong method on a known route is 405", async () => {
 
 test("other paths serve the app of that host", async () => {
   assert.equal((await api("GET", "/some/page")).status, 200);
+});
+
+test("each host serves its own app only", { skip: isGo && "the dashboard is not built into this Go vault" }, async () => {
+  for (const path of ["/", "/admin", "/admin/", "/admin.html", "/index.html", "/some/page"]) {
+    assert.match((await api("GET", path)).body, /player app/, path);
+    assert.match((await api("GET", path, { admin: true })).body, /admin app/, path);
+  }
+});
+
+test("the database refuses a row for a player who does not exist", async () => {
+  await assert.rejects(sql(["INSERT INTO wallets (player_id) VALUES ('nobody')"]), /FOREIGN KEY constraint failed/);
+});
+
+test("reading from another site is allowed", async () => {
+  const session = await makeSession((await makePlayer()).id);
+  assert.equal((await api("GET", "/api/players/me", { session, headers: { "Sec-Fetch-Site": "cross-site" } })).status, 200);
 });
 
 test("cross-site writes are refused before anything else", async () => {
