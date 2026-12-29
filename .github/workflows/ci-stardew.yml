@@ -15,6 +15,9 @@ on:
       - "vault/**"
       - ".github/workflows/ci-stardew.yml"
 
+  # release.yml runs this before it builds the mod's zip.
+  workflow_call:
+
 permissions:
   contents: read
 
@@ -43,8 +46,8 @@ jobs:
           ref: 0141355fecb8536715ecff22f99374b5e632cbed
           path: .game-refs
           persist-credentials: false
+      # Compiles the mod the way a release does, and checks what the zip holds.
+      # The version is made up; nothing from this step is kept.
       - run: >
-          dotnet build adapters/stardew/Mod
-          -p:GamePath="$GITHUB_WORKSPACE/.game-refs"
-          -p:EnableModDeploy=false
-          -p:EnableModZip=false
+          adapters/stardew/package.sh
+          "$GITHUB_WORKSPACE/.game-refs" "$RUNNER_TEMP/stardew-zip" 0.0.0-ci

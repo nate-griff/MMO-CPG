@@ -55,6 +55,12 @@ MMO_VAULT_BIN=/tmp/vault dotnet test adapters/stardew
 dotnet build adapters/stardew/Mod -p:GamePath=/path/to/game -p:EnableModDeploy=false -p:EnableModZip=false
 ```
 
+A tagged release attaches the mod as `mmo-cpg-stardew-<version>.zip`; unzip it into the game's `Mods` folder. To build the same zip yourself:
+
+```sh
+adapters/stardew/package.sh /path/to/game /path/to/output
+```
+
 No game, SMAPI or MonoGame files are committed, cached or published.
 
 Licensed under [LGPL-3.0](LICENSE).
