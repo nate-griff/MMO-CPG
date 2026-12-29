@@ -47,7 +47,7 @@ jobs:
           path: .game-refs
           persist-credentials: false
       # Compiles the mod the way a release does, and checks what the zip holds.
-      # The version is made up; nothing from this step is kept.
+      # The version is made up (SMAPI refuses 0.0.0); nothing from this step is kept.
       - run: >
           adapters/stardew/package.sh
-          "$GITHUB_WORKSPACE/.game-refs" "$RUNNER_TEMP/stardew-zip" 0.0.0-ci
+          "$GITHUB_WORKSPACE/.game-refs" "$RUNNER_TEMP/stardew-zip" 0.0.1-ci
