@@ -461,18 +461,20 @@ test("a mod may say which game account it links, and the token keeps it", worker
   assert.deepEqual(await linked(undefined), { subject_id: null, subject_name: null });
 });
 
-test("a mod's game account has the limits a server's has", workerOnly, async () => {
+test("a game account that cannot be shown is left out, and the link still starts", workerOnly, async () => {
   for (const body of [
     { subjectId: "a b" },
     { subjectId: "a".repeat(65) },
-    { subjectId: 5 },
-    { subjectId: "a", subjectName: " " },
+    { subjectName: " " },
     { subjectName: "x".repeat(65) },
     { subjectName: "Ste\u202eve" },
-    { subjectName: 5 },
   ]) {
-    answers(await startMod({ body }), 400, badBody);
+    const started = await startMod({ body });
+    assert.equal(started.status, 200);
+    const kept = await one("SELECT subject_id, subject_name FROM device_links WHERE code = ?", started.body.code);
+    assert.deepEqual(kept, { subject_id: null, subject_name: null });
   }
+  for (const body of [{ subjectId: 5 }, { subjectName: 5 }]) answers(await startMod({ body }), 400, badBody);
 });
 
 test("starting a link clears codes that ended over a day ago", workerOnly, async () => {

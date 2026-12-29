@@ -49,11 +49,12 @@ async function startMod(ctx: Ctx): Promise<Response> {
   const body = raw.trim() === "" ? {} : asObject(parseJson(raw));
   const gameId = text(body, "gameId") || defaultLinkGame;
   if (new TextEncoder().encode(gameId).length > maxGameIdBytes) throw invalidBody();
-  // What the mod says about itself. Nobody checks it, so it is only ever shown.
-  const subjectId = text(body, "subjectId") || null;
-  const subjectName = text(body, "subjectName") || null;
-  if (subjectId !== null && !validSubjectId(subjectId)) throw invalidBody();
-  if (subjectName !== null && !validDisplayName(subjectName)) throw invalidBody();
+  // What the mod says about itself. Nobody checks it, so it is only ever shown,
+  // and a value that cannot be shown is left out rather than stopping the link.
+  const id = text(body, "subjectId");
+  const name = text(body, "subjectName");
+  const subjectId = validSubjectId(id) ? id : null;
+  const subjectName = validDisplayName(name) ? name : null;
 
   const code = newCode();
   const expiresAt = sqlTime(Date.now() + linkMs);

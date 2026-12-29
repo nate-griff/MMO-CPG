@@ -8,6 +8,7 @@ import { asObject, empty, field, HttpError, invalidBody, isInteger, isString, js
 import type { ItemRow } from "../model";
 import type { Ctx, Route } from "../router";
 import { rfc3339 } from "../time";
+import { modSettings, refusedMods } from "./shop";
 
 const admin = { surface: "admin", access: "admin" } as const;
 const bad = (message: string) => new HttpError(400, message);
@@ -363,55 +364,11 @@ function revokeServer(ctx: Ctx): Response {
   return empty();
 }
 
-// Refused mods: ones an adapter turns itself off beside, unless an
-// administrator has unblocked them. The Stardew adapter ships the same list in
-// Core/MidDaySaveMods.cs.
-
-const refusedMods: Record<string, { id: string; name: string; reason: string }[]> = {
-  stardew: [
-    {
-      id: "DLX.QuickSave",
-      name: "Quick Save",
-      reason: "Saves during the day on a key press, and can load that save again.",
-    },
-    {
-      id: "tbonehunter.QuickSaveAutomated",
-      name: "QuickSave Automated",
-      reason: "Makes Quick Save save on a timer during the day.",
-    },
-    {
-      id: "NoobSama101.MultiSaveCheckpoint",
-      name: "Multi Save Checkpoint (Standard)",
-      reason: "Runs the game's own save during the day on a key press.",
-    },
-    {
-      id: "NoobSama101.MultiSaveCheckpointQuickSaveEdition",
-      name: "Multi Save Checkpoint (QuickSave Edition)",
-      reason: "Makes checkpoints with Quick Save, which saves during the day.",
-    },
-    {
-      id: "Omegasis.SaveAnywhere",
-      name: "Save Anywhere (and Redux)",
-      reason: "Saves at almost any time without going to bed.",
-    },
-  ],
-};
-
-const refusedIn = (gameId: string) => (Object.hasOwn(refusedMods, gameId) ? refusedMods[gameId]! : []);
-
-/** A game's refused mods, each with whether it is blocked now. */
-export function modSettings(db: Db, gameId: string) {
-  const unblocked = new Set(
-    db.all<{ mod_id: string }>("SELECT mod_id FROM unblocked_mods WHERE game_id = ?", gameId).map((row) => row.mod_id),
-  );
-  return refusedIn(gameId).map((mod) => ({ ...mod, blocked: !unblocked.has(mod.id) }));
-}
-
 function setMod(ctx: Ctx, blocked: boolean): Response {
   const gameId = ctx.params.gameId!;
   // Mod ids ignore case, so the listed spelling is the one stored.
   const wanted = ctx.params.modId!.toLowerCase();
-  const id = refusedIn(gameId).find((mod) => mod.id.toLowerCase() === wanted)?.id;
+  const id = (Object.hasOwn(refusedMods, gameId) ? refusedMods[gameId]! : []).find((mod) => mod.id.toLowerCase() === wanted)?.id;
   if (!id) throw new HttpError(404, "that mod is not on the list");
   ctx.tx(() =>
     ctx.db.run(
