@@ -49,6 +49,8 @@ internal sealed partial class Menus
             Game1.drawObjectDialogue(reason);
             return;
         }
+        // For the screens after this one: this one shows what the last sync brought.
+        this.run(this.adapter.RefreshBalanceAsync);
         var choices = new List<(string Label, Action Chosen)>
         {
             ("Box the stack I'm holding (sells after sleep)", this.adapter.SellHeld),
@@ -58,8 +60,10 @@ internal sealed partial class Menus
             ($"Open parcels ({this.adapter.Parcels.Count(x => !x.Sealed)} ready, {this.adapter.Parcels.Count(x => x.Sealed)} sealed)", this.adapter.OpenParcels),
             (this.adapter.HasOpenLinkCode ? "Show my link code again" : "Link to my vault", this.Link),
         };
-        this.Ask("MMO CPG", choices);
+        this.Ask($"MMO CPG. {this.Coins()}", choices);
     }
+
+    private string Coins() => this.adapter.Balance is { } coins ? $"Vault balance: {coins} coins." : "Vault balance not known yet.";
 
     private void ShowSellBox(int from)
     {
@@ -91,7 +95,7 @@ internal sealed partial class Menus
         {
             choices.Add(("More", () => this.ShowShop(from + PerPage)));
         }
-        this.Ask(listings.Count == 0 ? "The price list has not arrived yet." : "Buy what?", choices);
+        this.Ask(listings.Count == 0 ? "The price list has not arrived yet." : $"Buy what? {this.Coins()}", choices);
     }
 
     private void ShowQuantities(ShopListing listing)
@@ -99,7 +103,7 @@ internal sealed partial class Menus
         var choices = new[] { 1, 5, 25, 100 }
             .Select(n => ($"{n} for {n * listing.BuyPrice} coins", (Action)(() => this.Buy(listing.Subcategory, n))))
             .ToList();
-        this.Ask($"How many {SmapiGame.NameOf(listing.NativeItemId!)}?", choices);
+        this.Ask($"How many {SmapiGame.NameOf(listing.NativeItemId!)}? {this.Coins()}", choices);
     }
 
     private void Buy(string subcategory, int quantity)

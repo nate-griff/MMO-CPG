@@ -41,6 +41,10 @@ public sealed partial class StardewAdapter
             {
                 result = await this.vault.Buy(subcategory, quantity, key, cancel).ConfigureAwait(false);
             }
+            if (result.Value is { } paid)
+            {
+                this.wallet = paid;
+            }
             this.messages.Enqueue(result.Outcome switch
             {
                 VaultOutcome.Ok => $"Bought {quantity} x {subcategory}. Balance: {result.Value!.Balance} coins. Order a delivery to receive it.",
