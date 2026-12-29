@@ -20,7 +20,7 @@ With the mod on a dedicated Fabric server, the server moves items to and from th
    }
    ```
 3. **Restart the server.** Its log says `This server offers the vault at ...`, or why it does not.
-4. **Each player links once.** They open the vault screen (V), choose **Link** and enter the code on the vault's dashboard, which shows the server's name and their Minecraft name before they approve. A link ends after 90 days without use.
+4. **Each player links once.** The vault lets in only the players on its admin site's **Players** tab, so approve them there first. They open the vault screen (V), choose **Link** and enter the code on the vault's dashboard, which shows the server's name and their Minecraft name before they approve. A link ends after 90 days without use.
 
 | Setting | Default | Meaning |
 |---|---|---|

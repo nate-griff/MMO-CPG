@@ -1,0 +1,12 @@
+# Settings for `npm run dev`. Copy this file to .dev.vars, which git ignores.
+# The two addresses are one server under two names: players and administrators.
+BASE_URL=http://localhost:8080
+ADMIN_BASE_URL=http://127.0.0.1:8080
+
+# From a Discord application (https://discord.com/developers/applications) with
+# <address>/auth/discord/callback added as a redirect for both addresses.
+DISCORD_CLIENT_ID=
+DISCORD_CLIENT_SECRET=
+
+# Your own Discord user ID. Comma separated for more than one.
+ADMIN_DISCORD_IDS=

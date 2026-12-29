@@ -2,17 +2,15 @@
 # split-dashboard-dist.sh strips the *other* Vite entry's HTML + entry-named
 # JS chunk from a copy of dashboard/dist/. dashboard/vite.config.ts builds
 # two SPA entries (index.html for the player dashboard, admin.html for the
-# admin-only SPA) into one dist/ directory sharing a common runtime chunk;
-# vault/web/ and vault/webadmin/ are two separate go:embed trees that must
-# never cross-serve each other's SPA, so each tree starts from a full copy
-# of dist/ and this script removes the entry that doesn't belong there.
+# admin-only SPA) into one dist/ directory sharing a common runtime chunk.
+# The vault serves each from its own host and must never serve one app on the
+# other's, so each folder starts as a full copy of dist/ and this script
+# removes the entry that doesn't belong there.
 #
-# Called identically from the Dockerfile's vault-build stage and
-# ci-vault.yml so the two never drift out of sync. See the Dockerfile's
-# vault-build stage comment for the entry-naming assumption this relies on
-# (Vite names each entry's own chunk after its rollupOptions.input key,
-# e.g. "main-<hash>.js" / "admin-<hash>.js") and for the follow-up content-
-# level check that catches it silently breaking.
+# vault-worker/scripts/build-assets.sh calls it. It relies on Vite naming each
+# entry's own chunk after its rollupOptions.input key ("main-<hash>.js",
+# "admin-<hash>.js"). build-assets.sh then searches the files for admin code,
+# to catch that changing.
 #
 # Usage: split-dashboard-dist.sh <web|webadmin> <dist-copy-dir>
 set -eu
@@ -27,7 +25,7 @@ case "$role" in
     ;;
   webadmin)
     # Admin tree: drop the player entry, then promote admin.html to
-    # index.html so vault's static handler serves it at "/".
+    # index.html so the vault serves it at "/".
     rm -f "$dir/index.html" "$dir"/assets/main-*.js
     mv "$dir/admin.html" "$dir/index.html"
     ;;

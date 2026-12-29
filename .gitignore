@@ -1,7 +1,6 @@
 # Environment / secrets
 .env
 .env.*
-!.env.example
 
 # OS cruft
 .DS_Store
@@ -15,11 +14,7 @@ Thumbs.db
 dashboard/node_modules/
 dashboard/dist/
 
-# SQLite DB (default DB_PATH is the bare "vault.db", resolved against the
-# process's working directory — CI always runs with working-directory: vault,
-# so vault/vault.db is the real CI/deploy path, but *.db also catches a
-# vault.db dropped at the repo root by a developer running the binary from
-# there).
+# SQLite databases
 *.db
 
 # Claude Code worktrees

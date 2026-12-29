@@ -1,4 +1,4 @@
-// The player's own record, wallet and vault capacity (Go's players.go Me and wallet.go).
+// The player's own record, wallet and vault capacity.
 import { vouchedByVault } from "../auth";
 import type { Db } from "../db";
 import { nextBandCost, safeAdd, type EconomyConfig } from "../economy";

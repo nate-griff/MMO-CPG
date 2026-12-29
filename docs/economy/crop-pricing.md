@@ -61,8 +61,8 @@ An existing vault gets a crop's new prices only if every listing of that crop is
 
 1. Look up its grow time and crops per harvest, and convert to real hours.
 2. Apply the method above.
-3. Seed it in a new numbered migration. Raise the other game's buy price if step 5 asks for it.
-4. Add it to `vault/internal/migrations/cropprices_test.go`.
+3. Seed it in a new numbered migration in `vault-worker/migrations/`. Raise the other game's buy price if step 5 asks for it.
+4. Add it to the crop price test in `vault-worker/test/migrations.test.mjs`, and add the migration to the checksums there.
 
 ## What this does not cover
 

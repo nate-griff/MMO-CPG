@@ -141,7 +141,7 @@ describe("ItemCatalogPanel", () => {
   });
 
   // Issue #111: numeric fields must be in a sane range -- baseTier mirrors
-  // admincatalog.go's Replace, which rejects anything outside [1, 10].
+  // the vault's own check, which rejects anything outside [1, 10].
   it("shows an inline error for a base tier outside the sane range", async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn().mockImplementationOnce(() =>

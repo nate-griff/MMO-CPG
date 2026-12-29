@@ -1,13 +1,11 @@
 // Linking a player's own mod and game servers, and ending those links.
 //
-// POST /api/adapter/link/start allows a burst of 5 per address. On the Worker
-// each startMod comes from an address of its own. The Go vault sees them all as
-// one, so tests seed codes with SQL where they can, startMod waits when it is
-// told to slow down, and the burst test runs last.
+// POST /api/adapter/link/start allows a burst of 5 per address, so each startMod
+// comes from an address of its own.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { api, approve, isGo, makePlayer, makeServer, makeSession, one, sql } from "./harness.mjs";
+import { api, approve, makePlayer, makeServer, makeSession, one, sql } from "./harness.mjs";
 
 const badBody = "invalid request body";
 const usedUp = "code already used or expired";
@@ -23,15 +21,7 @@ const newCode = () => randomBytes(8).toString("hex");
 const from = (address) => ({ "CF-Connecting-IP": address });
 let calls = 0;
 
-async function startMod(options = {}) {
-  const headers = from(`203.0.113.${++calls}`);
-  for (let i = 0; i < 15; i++) {
-    const response = await api("POST", "/api/adapter/link/start", { ...options, headers });
-    if (response.status !== 429) return response;
-    await new Promise((r) => setTimeout(r, 2_000));
-  }
-  throw new Error("link/start kept answering 429");
-}
+const startMod = (options = {}) => api("POST", "/api/adapter/link/start", { ...options, headers: from(`203.0.113.${++calls}`) });
 
 /** A mod's code. `minutes` until it expires, negative for one that has. */
 async function modCode({ status = "Pending", player, game = "minecraft", minutes = 10 } = {}) {
@@ -434,11 +424,9 @@ test("a player ends every link at once, approved codes included", async () => {
   assert.equal((await links(bystander)).length, 1);
 });
 
-// --- Only on the Worker
+// --- Game accounts, old codes and the allowlist
 
-const workerOnly = { skip: isGo && "the Go vault does not have this" };
-
-test("a mod may say which game account it links, and the token keeps it", workerOnly, async () => {
+test("a mod may say which game account it links, and the token keeps it", async () => {
   const player = await signedIn();
   const linked = async (body) => {
     const started = await startMod({ body });
@@ -461,7 +449,7 @@ test("a mod may say which game account it links, and the token keeps it", worker
   assert.deepEqual(await linked(undefined), { subject_id: null, subject_name: null });
 });
 
-test("a game account that cannot be shown is left out, and the link still starts", workerOnly, async () => {
+test("a game account that cannot be shown is left out, and the link still starts", async () => {
   for (const body of [
     { subjectId: "a b" },
     { subjectId: "a".repeat(65) },
@@ -477,7 +465,7 @@ test("a game account that cannot be shown is left out, and the link still starts
   for (const body of [{ subjectId: 5 }, { subjectName: 5 }]) answers(await startMod({ body }), 400, badBody);
 });
 
-test("starting a link clears codes that ended over a day ago", workerOnly, async () => {
+test("starting a link clears codes that ended over a day ago", async () => {
   const server = await makeServer();
   const [oldMod, newMod] = [await modCode({ minutes: -1441 }), await modCode({ minutes: -1400 })];
   const [oldServer, newServer] = [
@@ -491,21 +479,19 @@ test("starting a link clears codes that ended over a day ago", workerOnly, async
   answers(await pollServer(server, newServer), 410, usedUp);
 });
 
-test("a player taken off the allowlist cannot manage links", workerOnly, async () => {
+test("a player taken off the allowlist cannot manage links", async () => {
   const player = await signedIn({ allowed: false });
   answers(await confirm(player, { code: await modCode() }), 401, "unauthorized");
   answers(await api("GET", "/api/players/me/links", { session: player.session }), 401, "unauthorized");
 });
 
-// --- Last: this uses up the burst
-
 test("a mod's start is limited, whatever it sends", async () => {
   const send = (address = "198.51.100.1") => api("POST", "/api/adapter/link/start", { raw: "{", headers: from(address) });
   const seen = [];
   for (let i = 0; i < 6; i++) seen.push(await send());
-  assert.ok(seen.slice(0, 5).every((r) => r.status === 400 || r.status === 429));
+  for (const response of seen.slice(0, 5)) answers(response, 400, badBody);
   answers(seen[5], 429, "too many requests");
-  if (!isGo) answers(await send("198.51.100.2"), 400, badBody);
+  answers(await send("198.51.100.2"), 400, badBody);
   // Polling is not limited.
   answers(await pollMod(newCode()), 404, "unknown code");
 });

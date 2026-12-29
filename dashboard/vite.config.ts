@@ -22,11 +22,8 @@ export default defineConfig({
       // this same dist/ directory, sharing a common runtime chunk; nothing
       // here keeps admin.html out of a player-facing deploy. The actual
       // artifact-level separation is a post-build filter step
-      // (scripts/split-dashboard-dist.sh) that the Dockerfile and
-      // ci-vault.yml each run against their own copy of dist/ to strip the
-      // entry that doesn't belong -- see that script and the Dockerfile's
-      // vault-build stage for how the split and its guarantees actually
-      // work.
+      // (scripts/split-dashboard-dist.sh) that vault-worker's
+      // `npm run assets` runs on its own copy of dist/ for each host.
       input: {
         main: resolve(__dirname, 'index.html'),
         admin: resolve(__dirname, 'admin.html'),
@@ -35,20 +32,14 @@ export default defineConfig({
   },
   server: {
     proxy: {
+      // `npm run dev` in vault-worker serves both hosts on one port, told
+      // apart by name (see vault-worker/.dev.vars.example).
       '/api': 'http://localhost:8080',
+      // Sign-in goes through the player host for both apps here. Cookies
+      // ignore the port, so the session it sets works on this server too, and
+      // on /admin if the account is an administrator.
       '/auth': 'http://localhost:8080',
-      // The admin SPA's own API calls (adminApi.ts, relative /admin/...
-      // paths) need to reach the admin listener during `npm run dev`.
-      // Note: /auth above still only proxies to the player listener
-      // (:8080) -- both routers register the same /auth/discord/login and
-      // /auth/discord/callback paths, and Vite's dev proxy can only bind
-      // one target per path prefix, so admin login can't be fully
-      // exercised through the dev server's single origin the way it can
-      // in production (where the two routers are genuinely different
-      // hostnames). Testing admin login locally means hitting the admin
-      // listener directly (e.g. http://localhost:8081/auth/discord/login)
-      // rather than going through http://localhost:5173/admin.html.
-      '/admin': 'http://localhost:8081',
+      '/admin/': 'http://127.0.0.1:8080',
     },
   },
   test: {

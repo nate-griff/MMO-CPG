@@ -1,5 +1,5 @@
-// Go's internal/economy. Numbers past 2^53 lose precision in JavaScript, so
-// every result is checked to be a safe integer where Go checks for overflow.
+// The coin and tier arithmetic. Numbers past 2^53 lose precision in JavaScript,
+// so every result is checked to be a safe integer.
 
 export const maxTradeQuantity = 10_000;
 

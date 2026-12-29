@@ -1,0 +1,277 @@
+// The migrations and the data they seed, on SQLite in memory with no vault
+// running. The last test checks that the vault under test holds the same data.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import "../scripts/gen-schema.mjs";
+import { sql } from "./harness.mjs";
+
+const { migrations } = await import("../src/schema.gen.ts");
+
+/** A database, and a way to bring it up to a migration number. */
+function open() {
+  const db = new DatabaseSync(":memory:");
+  let version = 0;
+  return {
+    upTo(target = Infinity) {
+      for (const migration of migrations) {
+        if (migration.version <= version || migration.version > target) continue;
+        db.exec(`BEGIN; ${migration.up}; COMMIT`);
+        version = migration.version;
+      }
+      return this;
+    },
+    exec: (query) => db.exec(query),
+    all: (query, ...params) => db.prepare(query).all(...params).map((row) => ({ ...row })),
+    one: (query, ...params) => ({ ...db.prepare(query).get(...params) }),
+    price(game, subcategory) {
+      const row = db.prepare("SELECT sell_price, buy_price FROM shop_listings WHERE game_id = ? AND subcategory = ?").get(game, subcategory);
+      return row && [row.sell_price, row.buy_price];
+    },
+  };
+}
+
+const tierOf = (sell) => Math.min(Math.max(Math.floor(2 * Math.log(sell)), 1), 10);
+
+// A vault runs each migration once and remembers only its number, so a change to
+// one in a release never reaches a vault that already ran it. Add a line for each
+// new migration, and change a line only until that migration is released.
+const checksums = {
+  "00001_initial_schema.sql": "22e054e821cbd557407723e1832680dc39372999ddc72ae9b72f9272f7393478",
+  "00002_phase05_economy.sql": "32f33cc6189d98a809d657f5a8d24d14cafa6ae1cfc5f2e639a2d7e07d565727",
+  "00003_phase1_minecraft.sql": "0465f839decb0438284725f46b77b8149f8e54060e1a87016e25fb7cb6bca91e",
+  "00004_one_active_session_per_player_game.sql": "75bc9acd86d10e0950dc4fee6c180aabfb25a66fb1e88d03c4565ff01733f053",
+  "00005_shop_price_guards_and_economy_expansion.sql": "c51303792dddb17c97e2040d5b082e1edaf9ed069676f9790016e75d99a6f969",
+  "00006_reprice_original_seed_items.sql": "a49b79491f6d4319a7b4688b6949c58d10a1d43412f82694812290d2613f94d9",
+  "00007_session_claim.sql": "505f739d6720cd8fcfcab3f5461e8073c9286a423e2f81bca9e2767707fae5e1",
+  "00008_close_firework_coin_loop.sql": "158e07688acd9ed27969058a1cc8dc02a9377f83d56396481a77ae26a48dccf2",
+  "00009_request_keys.sql": "7b4c0795b3b9d4503533ea825291d4d3a0bee39c2667829d456728511e8198d1",
+  "00010_game_scoped_tokens.sql": "47be770ff332ef66dd6325a5f1e3208585850e5ac3c5bb9ef619d95d06e0a315",
+  "00011_vouched_by.sql": "fab3577bc634157258abc2d72c57da53dbd80ef90cc669a09886fc5bd7d4c673",
+  "00012_game_servers.sql": "1e0afe4ff3accbc4276b1e1e4089156a281d55e55ea532ecb35f7f83ab482501",
+  "00013_stardew_crops.sql": "40f4f91023ec08a31a909025036f341bffd1bc99344e0a841426135be38d41b1",
+  "00014_crop_prices_by_grow_time.sql": "9a5191ea8a890b1ba30567e150469bd7fcd0c67084b001bdf324d3ed44331fc6",
+  "00015_unblocked_mods.sql": "00464f9a5f72c1b51779c903a573366955cd150506b39fa003720f3d4bd55eef",
+  "00016_worker_tables.sql": "8f93dd737371d5d939ea2c483ae14680aa9564bd59c3cd77c327f58ee1759238",
+};
+
+test("no migration has changed, and none is missing here", () => {
+  assert.deepEqual(Object.fromEntries(migrations.map((m) => [m.name, createHash("sha256").update(m.up).digest("hex")])), checksums);
+  assert.deepEqual(migrations.map((m) => m.version), migrations.map((_, i) => i + 1));
+});
+
+// --- Seeded data
+
+test("the Minecraft catalog has every item, and accepts its categories", () => {
+  const db = open().upTo();
+  assert.deepEqual(db.all("SELECT category, COUNT(*) AS n FROM game_item_mappings WHERE game_id = 'minecraft' GROUP BY category ORDER BY category"), [
+    { category: "Armor", n: 20 },
+    { category: "BuildingBlock", n: 1 },
+    { category: "Material", n: 160 },
+    { category: "Tool", n: 24 },
+    { category: "Weapon", n: 6 },
+  ]);
+  assert.deepEqual(
+    db.all("SELECT category, allowed FROM import_rules WHERE game_id = 'minecraft' ORDER BY category").map((r) => [r.category, r.allowed]),
+    [["Armor", 1], ["BuildingBlock", 1], ["Material", 1], ["Tool", 1], ["Weapon", 1]],
+  );
+  assert.equal(db.one("SELECT base_tier FROM game_item_mappings WHERE native_item_id = 'minecraft:diamond_sword'").base_tier, 7);
+});
+
+test("Minecraft prices are those in docs/economy/initial-economy-table.csv, and tiers follow them", () => {
+  const db = open().upTo();
+  const [head, ...lines] = readFileSync(new URL("../../docs/economy/initial-economy-table.csv", import.meta.url), "utf8")
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => line.split(",").map((cell) => cell.trim()));
+  const [name, sell, buy] = ["item_name", "sell_price", "buy_price"].map((column) => head.indexOf(column));
+  const table = new Map(lines.map((line) => [line[name], [Number(line[sell]), Number(line[buy])]]));
+  // Migration 14 raised what these cost, to match Stardew Valley's.
+  const crops = { Wheat: 62, Carrot: 30, Potato: 32, Beetroot: 22 };
+  const listings = db.all(
+    `SELECT l.subcategory, l.sell_price, l.buy_price, m.base_tier FROM shop_listings l
+     JOIN game_item_mappings m ON m.game_id = l.game_id AND m.category = l.category AND m.subcategory = l.subcategory
+     WHERE l.game_id = 'minecraft'`,
+  );
+  assert.equal(listings.length, 161);
+  for (const { subcategory, sell_price, buy_price, base_tier } of listings) {
+    const [wantSell, wantBuy] = table.get(subcategory.toLowerCase()) ?? [];
+    assert.deepEqual([sell_price, buy_price, base_tier], [wantSell, crops[subcategory] ?? wantBuy, tierOf(wantSell)], subcategory);
+  }
+});
+
+test("every seeded listing names an item of its game, and its import rule accepts it", () => {
+  const lost = open().upTo().all(
+    `SELECT l.game_id, l.subcategory FROM shop_listings l
+     LEFT JOIN game_item_mappings m ON m.game_id = l.game_id AND m.category = l.category AND m.subcategory = l.subcategory
+     LEFT JOIN import_rules r ON r.game_id = l.game_id AND r.category = l.category AND r.allowed = 1
+     WHERE m.id IS NULL OR r.id IS NULL`,
+  );
+  assert.deepEqual(lost, []);
+});
+
+test("Stardew Valley's crops are mapped one to one, sold, and all it accepts", () => {
+  const db = open().upTo();
+  const crops = {
+    "(O)24": "Parsnip", "(O)190": "Cauliflower", "(O)192": "Potato", "(O)284": "Beetroot", "(O)Carrot": "Carrot", "(O)262": "Wheat", "(O)276": "Pumpkin",
+  };
+  const rows = db.all("SELECT native_item_id, category, subcategory, material FROM game_item_mappings WHERE game_id = 'stardew'");
+  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.native_item_id, r.subcategory])), crops);
+  assert.ok(rows.every((r) => r.category === "Material" && !r.material));
+  assert.deepEqual(
+    db.all("SELECT subcategory FROM shop_listings WHERE game_id = 'stardew'").map((r) => r.subcategory).sort(),
+    Object.values(crops).sort(),
+  );
+  assert.deepEqual(db.all("SELECT category, allowed FROM import_rules WHERE game_id = 'stardew'"), [{ category: "Material", allowed: 1 }]);
+});
+
+// --- Prices
+
+test("nothing can be bought in one game and sold in another at a profit", () => {
+  const loops = open().upTo().all(
+    `SELECT subcategory, MIN(buy_price) AS buy, MAX(sell_price) AS sell FROM shop_listings
+     GROUP BY subcategory HAVING MIN(buy_price) <= MAX(sell_price)`,
+  );
+  assert.deepEqual(loops, []);
+});
+
+test("crafting firework rockets from bought parts makes no coins", () => {
+  const db = open().upTo();
+  const cost = db.price("minecraft", "Paper")[1] + db.price("minecraft", "Gunpowder")[1];
+  assert.ok(3 * db.price("minecraft", "FireworkRocket")[0] <= cost);
+});
+
+// The method in docs/economy/crop-pricing.md. Add a new crop here.
+test("crop prices follow grow time", () => {
+  const db = open().upTo();
+  const fieldHours = 23.89 / 60; // wheat, carrot, potato
+  const beetrootHours = 15.36 / 60;
+  const stardewDayHours = 860 / 3600;
+  // Coins per tile per hour of Minecraft's own field crops. Carrot and potato
+  // drop 26/7 on average, and one of them is replanted.
+  const rate = (subcategory, netYield, hours) => (db.price("minecraft", subcategory)[0] * netYield) / hours;
+  const wheat = rate("Wheat", 1, fieldHours);
+  const carrot = rate("Carrot", 26 / 7 - 1, fieldHours);
+  const potato = rate("Potato", 26 / 7 - 1, fieldHours);
+  const beetroot = rate("Beetroot", 1, beetrootHours);
+  const reference = (wheat + carrot + potato + beetroot) / 4;
+
+  const crops = [
+    // subcategory, days, crops per harvest, coins per hour
+    ["Parsnip", 4, 1, reference],
+    ["Cauliflower", 12, 1, reference],
+    ["Potato", 6, 1.25, potato],
+    ["Beetroot", 6, 1, beetroot],
+    ["Carrot", 3, 1, carrot],
+    ["Wheat", 4, 1, wheat],
+    ["Pumpkin", 13, 1, reference],
+  ];
+  for (const [subcategory, days, perHarvest, coins] of crops) {
+    const minecraft = db.price("minecraft", subcategory);
+    // Never below what Minecraft pays for the same crop.
+    const sell = Math.max(Math.round((coins * days * stardewDayHours) / perHarvest), minecraft?.[0] ?? 0);
+    const buy = sell * (sell >= 100 ? 3 : 2);
+    assert.deepEqual(db.price("stardew", subcategory), [sell, buy], `stardew ${subcategory}`);
+    if (minecraft) assert.equal(minecraft[1], buy, `minecraft ${subcategory}`);
+    const { base_tier } = db.one("SELECT base_tier FROM game_item_mappings WHERE game_id = 'stardew' AND subcategory = ?", subcategory);
+    assert.equal(base_tier, tierOf(sell), `stardew ${subcategory} tier`);
+  }
+  assert.equal(crops.length, db.one("SELECT COUNT(*) AS n FROM shop_listings WHERE game_id = 'stardew'").n);
+});
+
+test("the database refuses a price below zero, or one to buy at or below the one to sell", () => {
+  const db = open().upTo();
+  for (const [sell, buy] of [[-1_000_000, -999_999], [-1, 5], [1, -1], [5, 5]]) {
+    assert.throws(
+      () => db.exec(`INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES ('x', 'minecraft', 'Material', 'New', ${sell}, ${buy})`),
+      /CHECK constraint failed/,
+      `${sell}/${buy}`,
+    );
+  }
+});
+
+// --- Migrating a vault that is in use
+
+test("a repricing leaves an administrator's prices alone", () => {
+  const db = open().upTo(5);
+  assert.deepEqual(db.price("minecraft", "Diamond"), [25, 50]);
+  db.exec(`
+    UPDATE shop_listings SET sell_price = 999, buy_price = 1999 WHERE game_id = 'minecraft' AND subcategory = 'Diamond';
+    UPDATE shop_listings SET sell_price = 4 WHERE game_id = 'minecraft' AND subcategory = 'Coal';
+    UPDATE shop_listings SET buy_price = 5 WHERE game_id = 'minecraft' AND subcategory = 'Cobblestone';
+    UPDATE game_item_mappings SET base_tier = 4 WHERE native_item_id = 'minecraft:emerald'`);
+  db.upTo();
+  const tier = (id) => db.one("SELECT base_tier FROM game_item_mappings WHERE native_item_id = ?", id).base_tier;
+  // Prices and tier are judged apart, so an untouched tier still moves.
+  assert.deepEqual([db.price("minecraft", "Diamond"), tier("minecraft:diamond")], [[999, 1999], 10]);
+  assert.deepEqual([db.price("minecraft", "Coal"), tier("minecraft:coal")], [[4, 7], 7]);
+  assert.deepEqual([db.price("minecraft", "Cobblestone"), tier("minecraft:cobblestone")], [[1, 5], 2]);
+  assert.deepEqual([db.price("minecraft", "Emerald"), tier("minecraft:emerald")], [[220, 660], 4]);
+  assert.deepEqual([db.price("minecraft", "IronIngot"), tier("minecraft:iron_ingot")], [[73, 148], 8]);
+});
+
+test("the crop repricing leaves a crop alone in every game if one listing of it was edited", () => {
+  const db = open().upTo(13);
+  db.exec(`
+    UPDATE shop_listings SET sell_price = 3, buy_price = 9 WHERE game_id = 'minecraft' AND subcategory = 'Potato';
+    DELETE FROM shop_listings WHERE game_id = 'stardew' AND subcategory = 'Beetroot';
+    UPDATE shop_listings SET buy_price = 7 WHERE game_id = 'stardew' AND subcategory = 'Parsnip'`);
+  db.upTo();
+  assert.deepEqual(db.price("minecraft", "Potato"), [3, 9]);
+  assert.deepEqual(db.price("stardew", "Potato"), [2, 6]);
+  assert.deepEqual(db.price("minecraft", "Beetroot"), [2, 6]);
+  assert.equal(db.price("stardew", "Beetroot"), undefined);
+  assert.deepEqual(db.price("stardew", "Parsnip"), [2, 7]);
+  assert.deepEqual(db.price("stardew", "Carrot"), [15, 30]);
+  assert.deepEqual(db.price("minecraft", "Carrot"), [3, 30]);
+});
+
+test("players, sessions, links and coins from before a migration keep working", () => {
+  const db = open().upTo(1);
+  db.exec("INSERT INTO players (id, discord_id, username) VALUES ('p', 'd', 'u')");
+  db.upTo(6);
+  assert.deepEqual(db.one("SELECT balance FROM wallets WHERE player_id = 'p'"), { balance: 0 });
+  assert.deepEqual(db.one("SELECT slots FROM vault_capacities WHERE player_id = 'p'"), { slots: 25 });
+  db.exec("INSERT INTO checkout_sessions (id, player_id, game_id) VALUES ('s', 'p', 'minecraft')");
+  db.upTo(9);
+  assert.deepEqual(db.one("SELECT status, claim_id FROM checkout_sessions"), { status: "Active", claim_id: null });
+
+  db.exec(`
+    INSERT INTO adapter_tokens (token_hash, player_id) VALUES ('old', 'p');
+    INSERT INTO device_links (code, expires_at) VALUES ('old', CURRENT_TIMESTAMP)`);
+  db.upTo(10);
+  assert.equal(db.one("SELECT game_id FROM adapter_tokens").game_id, "minecraft");
+  assert.equal(db.one("SELECT game_id FROM device_links").game_id, "minecraft");
+  assert.throws(() => db.exec("INSERT INTO adapter_tokens (token_hash, player_id, game_id) VALUES ('none', 'p', '')"), /CHECK constraint failed/);
+
+  // Coins spent are the vault's own record. Everything else counts as a client's.
+  db.exec(`INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, origin_game, origin_item_id)
+    VALUES ('i', 'p', 'Material', 'Coal', 7, 'minecraft', 'shop:Coal')`);
+  const vouched = { shop_buy: "vault", slot_purchase: "vault", shop_sell: "client", shop_sell_direct: "client" };
+  for (const reason of Object.keys(vouched)) {
+    db.exec(`INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason) VALUES ('${reason}', 'p', 1, 1, '${reason}')`);
+  }
+  db.upTo();
+  assert.equal(db.one("SELECT vouched_by FROM canonical_items").vouched_by, "client");
+  assert.deepEqual(Object.fromEntries(db.all("SELECT reason, vouched_by FROM wallet_transactions").map((r) => [r.reason, r.vouched_by])), vouched);
+  assert.throws(() => db.exec("UPDATE canonical_items SET vouched_by = ''"), /CHECK constraint failed/);
+});
+
+// --- The vault under test
+
+test("the running vault holds the same seeded data", async () => {
+  const db = open().upTo();
+  for (const query of [
+    `SELECT game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability FROM game_item_mappings
+     WHERE game_id IN ('minecraft', 'stardew') ORDER BY game_id, native_item_id`,
+    `SELECT game_id, category, subcategory, sell_price, buy_price FROM shop_listings
+     WHERE game_id IN ('minecraft', 'stardew') ORDER BY game_id, subcategory`,
+    `SELECT game_id, category, allowed, max_tier, subcategory_allowlist_json, subcategory_denylist_json FROM import_rules
+     WHERE game_id IN ('minecraft', 'stardew') ORDER BY game_id, category`,
+    "SELECT starting_slots, slots_per_band, band_base_cost, band_growth_percent, max_slots FROM economy_config",
+  ]) {
+    assert.deepEqual((await sql([query]))[0], db.all(query));
+  }
+});

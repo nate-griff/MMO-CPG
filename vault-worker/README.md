@@ -1,7 +1,7 @@
 # Vault on Cloudflare Workers
 
-One Worker and one SQLite Durable Object. It serves the same API as the Go vault
-in `../vault`, so mods need no new address scheme.
+The vault: one Worker and one SQLite Durable Object. It holds every player's
+items and coins, and serves the dashboard and the API that the mods use.
 
 ## Layout
 
@@ -10,7 +10,9 @@ in `../vault`, so mods need no new address scheme.
 - `src/routes/`: one file per area, each exporting `routes`.
 - `src/router.ts`: the `Route` and `Ctx` types, and who each `access` lets in.
 - `src/sweep.ts`: the timed cleanup of abandoned checkouts.
-- `migrations/`: schema added on top of the Go migrations. Never edit a shipped one.
+- `migrations/`: the schema and the seeded catalog and prices, applied in order
+  when the object starts. Never edit a shipped one. Only the part above
+  `-- +goose Down` runs.
 - `test-entry/`: test-only routes. It is never deployed.
 
 ## Rules for a route
@@ -18,17 +20,32 @@ in `../vault`, so mods need no new address scheme.
 - A handler gets `Ctx`. Every write goes inside `ctx.tx`. `return` commits and
   only `throw` rolls back, so throw `HttpError` to refuse part-way.
 - No `await` inside `ctx.tx`. Read the body first.
-- Error text, status codes and JSON field names match the Go vault exactly.
+- Released mods read the error text, status codes and JSON field names, so do not
+  change them.
 
 ## Tests
 
     npm ci
-    npm test            # black-box tests against the Worker (wrangler dev)
-    npm run test:go     # the same tests against the Go vault
+    npm test                                   # starts a vault and tests it
+    node test/run.mjs test/shop.test.mjs       # one file
     npm run typecheck
 
-`PORT_BASE` (default 8700) moves the ports, so two runs can share a machine.
-Tests talk to a vault only over HTTP, plus seeding through `test/harness.mjs`.
+Needs Node 22.18 or newer. `PORT_BASE` (default 8700) moves the ports, so two
+runs can share a machine. Tests talk to the vault only over HTTP, plus
+seeding through `test/harness.mjs`. `migrations.test.mjs` and `unit.test.mjs`
+also check the SQL and the arithmetic directly.
+
+## Running it on your machine
+
+    npm ci
+    npm run assets                     # builds the dashboard into public/
+    cp .dev.vars.example .dev.vars     # then fill in the Discord settings
+    npm run dev
+
+Players sign in at `http://localhost:8080`, which is also the mods' default
+address. The admin site is the same server at `http://127.0.0.1:8080`. The data
+is in `.wrangler/`. This is for development: to host a vault for others, deploy
+it. For live reload of the dashboard, also run `npm run dev` in `../dashboard`.
 
 ## Deploying
 

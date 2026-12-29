@@ -152,8 +152,8 @@ import java.util.function.Supplier;
  * <p>{@link #claim} finishes by calling {@code POST /api/sessions/{id}/reconcile}
  * with {@code quantity: 0} for every item it actually sent a {@code give} for.
  * That is not bookkeeping politeness — without it the round trip does not close:
- * the vault's abandon sweeper ({@code reconcile.SweepAbandonedSessions}, started
- * from {@code cmd/vault/main.go} on a 60s tick with a 5 minute timeout) flips any
+ * the vault's abandon sweeper ({@code vault-worker/src/sweep.ts},
+ * on a 60s tick with a 5 minute timeout) flips any
  * session that has neither heartbeated nor reconciled to {@code Abandoned} and
  * puts every item it holds into {@code Locked}, a state Phase 1 ships no recovery
  * tooling for. A claim that never reconciled would therefore leave the player's

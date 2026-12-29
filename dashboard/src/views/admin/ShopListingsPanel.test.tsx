@@ -114,7 +114,7 @@ describe("ShopListingsPanel", () => {
   });
 
   // Issue #111: numeric fields must be in a sane range -- non-negative
-  // prices, mirroring adminshop.go's Replace (and the migration's
+  // prices, mirroring the vault's own check (and the migration's
   // CHECK (sell_price >= 0)).
   it("shows an inline error for a negative price instead of submitting", async () => {
     const user = userEvent.setup();

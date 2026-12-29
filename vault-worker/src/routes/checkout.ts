@@ -1,4 +1,4 @@
-// Checkout sessions (Go's internal/api/sessions.go). The functions that write
+// Checkout sessions. The functions that write
 // run inside one ctx.tx, where only a thrown HttpError undoes what was written.
 import { allowGame, type Caller } from "../auth";
 import { reverseLookup } from "../catalog";

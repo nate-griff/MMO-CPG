@@ -32,6 +32,35 @@ test("every kind of player credential may read; none is a 401", async () => {
   }
 });
 
+test("a dashboard sign-in counts before a mod's token", async () => {
+  const [browser, mod] = [await makePlayer(), await makePlayer()];
+  const both = await api("GET", "/api/players/me", { session: await makeSession(browser.id), token: mod.token });
+  assert.equal(both.body.id, browser.id);
+});
+
+test("a mod's token ends after 90 days without use, not 90 days after it was made", async () => {
+  for (const [created, used, status] of [["-200 days", "-91 days", 401], ["-200 days", "-89 days", 200], ["-91 days", null, 401], ["-1 days", null, 200]]) {
+    const player = await makePlayer();
+    await sql(["UPDATE adapter_tokens SET created_at = datetime('now', ?), last_used_at = datetime('now', ?) WHERE player_id = ?", created, used, player.id]);
+    assert.equal((await api("GET", "/api/players/me", { token: player.token })).status, status, `${created}, ${used}`);
+  }
+});
+
+// A mod drops its link on a 401 or 403, so a fault in the vault must not look like one.
+test("a database fault is a 500, not a refused credential", async () => {
+  const { game, player } = await start();
+  const server = await makeApprovedServer(game, player);
+  for (const [table, who] of [["adapter_tokens", { token: player.token }], ["game_servers", { server }], ["server_grants", { server }]]) {
+    await sql([`ALTER TABLE ${table} RENAME TO hidden_table`]);
+    try {
+      assert.equal((await api("GET", "/api/players/me", who)).status, 500, table);
+    } finally {
+      await sql([`ALTER TABLE hidden_table RENAME TO ${table}`]);
+    }
+    assert.equal((await api("GET", "/api/players/me", who)).status, 200, table);
+  }
+});
+
 test("wallet answers the balance", async () => {
   const player = await makePlayer({ balance: 1234 });
   assert.deepEqual((await api("GET", "/api/players/me/wallet", { token: player.token })).body, { balance: 1234 });

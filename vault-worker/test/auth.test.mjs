@@ -3,9 +3,8 @@
 import assert from "node:assert/strict";
 import { randomInt } from "node:crypto";
 import { test } from "node:test";
-import { adminBase, adminDiscordId, api, base, isGo, one, sql } from "./harness.mjs";
+import { adminBase, adminDiscordId, api, base, one, sql } from "./harness.mjs";
 
-const skip = isGo && "the Go vault talks to the real Discord and has no allowlist";
 const newId = () => String(randomInt(1e14, 2e14));
 
 function cookies(response) {
@@ -39,7 +38,7 @@ async function signIn(discordId, options = {}) {
 const count = async (table, discordId) => (await one(`SELECT COUNT(*) AS n FROM ${table} WHERE discord_id = ?`, discordId)).n;
 const inside = async (session, admin = false) => (await api("GET", admin ? "/admin/players" : "/api/nothing", { session, admin })).status;
 
-test("login sends the browser to Discord with a state it must bring back", { skip }, async () => {
+test("login sends the browser to Discord with a state it must bring back", async () => {
   for (const [admin, origin] of [[false, base], [true, adminBase]]) {
     const { url, cookie } = await startLogin(admin);
     assert.equal(url.pathname, "/authorize");
@@ -54,7 +53,7 @@ test("login sends the browser to Discord with a state it must bring back", { ski
   assert.notEqual((await startLogin()).cookie.value, (await startLogin()).cookie.value);
 });
 
-test("a callback with a missing or wrong state is refused", { skip }, async () => {
+test("a callback with a missing or wrong state is refused", async () => {
   const id = newId();
   const { cookie } = await startLogin();
   const { value } = cookie;
@@ -67,14 +66,25 @@ test("a callback with a missing or wrong state is refused", { skip }, async () =
   assert.equal(await count("access_requests", id), 0);
 });
 
-test("a code Discord refuses is a 502", { skip }, async () => {
+test("a code Discord refuses is a 502", async () => {
   const { url, cookie } = await startLogin();
   const response = await finish("", url.searchParams.get("state"), cookie.value);
   assert.equal(response.status, 502);
   assert.equal(response.body, "oauth exchange failed");
 });
 
-test("an administrator signs in without being approved, on both hosts", { skip }, async () => {
+test("a Discord answer without an ID is a 502 and creates nobody", async () => {
+  const response = await signIn("no-id");
+  assert.deepEqual([response.status, response.body, response.session], [502, "invalid discord response", undefined]);
+  assert.equal((await count("players", "")) + (await count("access_requests", "")), 0);
+});
+
+test("a Discord that never answers is a 502 after ten seconds", { timeout: 30_000 }, async () => {
+  const response = await signIn("never-answer");
+  assert.deepEqual([response.status, response.body], [502, "oauth exchange failed"]);
+});
+
+test("an administrator signs in without being approved, on both hosts", async () => {
   await sql(["DELETE FROM allowed_players WHERE discord_id = ?", adminDiscordId]);
   for (const admin of [true, false]) {
     const response = await signIn(adminDiscordId, { admin });
@@ -89,7 +99,7 @@ test("an administrator signs in without being approved, on both hosts", { skip }
   assert.equal(await count("access_requests", adminDiscordId), 0);
 });
 
-test("a stranger waits, is approved, signs in and is set up", { skip }, async () => {
+test("a stranger waits, is approved, signs in and is set up", async () => {
   const admin = (await signIn(adminDiscordId, { admin: true })).session;
   const id = newId();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -126,7 +136,7 @@ test("a stranger waits, is approved, signs in and is set up", { skip }, async ()
   assert.equal(await inside(second.session), 404);
 });
 
-test("an approved player is still no administrator", { skip }, async () => {
+test("an approved player is still no administrator", async () => {
   const id = newId();
   await sql(["INSERT INTO allowed_players (discord_id) VALUES (?)", id]);
   const response = await signIn(id, { admin: true });
@@ -134,7 +144,7 @@ test("an approved player is still no administrator", { skip }, async () => {
   assert.equal(await inside(response.session, true), 403);
 });
 
-test("a removed player loses their session and waits again", { skip }, async () => {
+test("a removed player loses their session and waits again", async () => {
   const admin = (await signIn(adminDiscordId, { admin: true })).session;
   const id = newId();
   await sql(["INSERT INTO allowed_players (discord_id) VALUES (?)", id]);
@@ -152,7 +162,7 @@ test("a removed player loses their session and waits again", { skip }, async () 
   assert.equal((await one("SELECT id FROM players WHERE discord_id = ?", id)).id, player.id);
 });
 
-test("signing in again ends the session that browser had", { skip }, async () => {
+test("signing in again ends the session that browser had", async () => {
   const id = newId();
   await sql(["INSERT INTO allowed_players (discord_id) VALUES (?)", id]);
   const { session } = await signIn(id);
@@ -161,7 +171,7 @@ test("signing in again ends the session that browser had", { skip }, async () =>
   assert.equal(await inside(again.session), 404);
 });
 
-test("signing out and expiry end a session", { skip }, async () => {
+test("signing out and expiry end a session", async () => {
   const id = newId();
   await sql(["INSERT INTO allowed_players (discord_id) VALUES (?)", id]);
   const { session } = await signIn(id);
@@ -175,7 +185,7 @@ test("signing out and expiry end a session", { skip }, async () => {
   assert.equal(await inside(late), 401);
 });
 
-test("at most 100 requests are kept, each for 30 days", { skip }, async () => {
+test("at most 100 requests are kept, each for 30 days", async () => {
   const stored = await sql(["SELECT * FROM access_requests"], ["DELETE FROM access_requests"]);
   try {
     const fill = [...Array(100).keys()].map((n) => ["INSERT INTO access_requests (discord_id, username) VALUES (?, 'x')", `9${n}`]);
@@ -201,7 +211,7 @@ test("at most 100 requests are kept, each for 30 days", { skip }, async () => {
   }
 });
 
-test("writes from another site are refused on both hosts, and change nothing", { skip }, async () => {
+test("writes from another site are refused on both hosts, and change nothing", async () => {
   const { session } = await signIn(adminDiscordId, { admin: true });
   const id = newId();
   const add = (headers) => api("POST", "/admin/players", { admin: true, session, body: { discordId: id }, headers });

@@ -19,8 +19,8 @@ import java.util.concurrent.TimeoutException;
  *
  * <h2>What this is protecting against</h2>
  *
- * <p>The vault runs an abandon sweeper ({@code reconcile.SweepAbandonedSessions},
- * started from {@code cmd/vault/main.go} on a 60s tick). A session that has
+ * <p>The vault runs an abandon sweeper ({@code vault-worker/src/sweep.ts}, on a
+ * 60s tick). A session that has
  * heartbeated or been claimed, and then goes quiet for 5 minutes, is flipped to
  * {@code Abandoned} and every item it holds is put into {@code Locked}, a state
  * only an administrator can release. A session that never did either returns

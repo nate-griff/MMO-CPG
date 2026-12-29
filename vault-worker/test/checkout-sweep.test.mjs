@@ -1,5 +1,5 @@
 // Abandoned checkouts: the sweeper on its real 60 second timer (about a minute),
-// then the Worker's alarm run by hand.
+// then its alarm run by hand.
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import * as c from "./checkout-helpers.mjs";
@@ -42,7 +42,7 @@ test("the timer locks, returns and leaves alone the right sessions", { timeout: 
   assert.deepEqual(await outcome(claimed), ["Reconciled", "Stored"]);
 });
 
-describe("alarm", { skip: h.isGo && "the Go vault has no alarm to run" }, () => {
+describe("alarm", () => {
   /** Runs the alarm as if the last sweep was this many minutes ago. */
   async function sweepAfter(minutes, { keepGrace = false } = {}) {
     if (!keepGrace) await h.sql(["DELETE FROM meta WHERE key = 'sweep_grace'"]);

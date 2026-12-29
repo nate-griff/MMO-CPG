@@ -1,40 +1,15 @@
-// Shared helpers for the black-box tests. The same tests run against the Go
-// vault (TARGET=go) and the Worker (TARGET=worker); test/run.mjs sets these up.
-import { execFileSync } from "node:child_process";
+// Shared helpers for the black-box tests. test/run.mjs starts the vault and sets
+// the addresses.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-export const target = process.env.TARGET ?? "worker";
-export const isGo = target === "go";
 export const base = process.env.BASE_URL;
 export const adminBase = process.env.ADMIN_BASE_URL;
 export const adminDiscordId = "test-admin";
 
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 
-let sqlite;
-async function goDatabase() {
-  if (!sqlite) {
-    const { DatabaseSync } = await import("node:sqlite");
-    sqlite = new DatabaseSync(process.env.DB_PATH);
-    sqlite.exec("PRAGMA busy_timeout = 10000; PRAGMA foreign_keys = ON");
-  }
-  return sqlite;
-}
-
 /** Runs [query, ...params] statements in one transaction and returns their rows. */
 export async function sql(...statements) {
-  if (isGo) {
-    const db = await goDatabase();
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const results = statements.map(([query, ...params]) => db.prepare(query).all(...params));
-      db.exec("COMMIT");
-      return results.map((rows) => rows.map((row) => ({ ...row })));
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
   const response = await fetch(base + "/__test/sql", { method: "POST", body: JSON.stringify({ statements }) });
   if (!response.ok) throw new Error(`seed failed: ${response.status} ${await response.text()}`);
   return (await response.json()).results;
@@ -42,9 +17,8 @@ export async function sql(...statements) {
 
 export const one = async (query, ...params) => (await sql([query, ...params]))[0][0];
 
-/** Runs the Worker's alarm now. The Go vault sweeps on its own timer instead. */
+/** Runs the vault's alarm now. */
 export async function runAlarm() {
-  if (isGo) throw new Error("the Go vault has no alarm to run");
   const response = await fetch(base + "/__test/alarm", { method: "POST" });
   if (!response.ok) throw new Error(`alarm: ${response.status}`);
 }
@@ -76,7 +50,7 @@ export async function api(method, path, { token, server, session, admin, body, r
   return { status: response.status, body: parsed, headers: response.headers };
 }
 
-/** A player with a wallet, vault capacity and a mod token for `game`. On the Worker, allowed unless `allowed: false`. */
+/** A player with a wallet, vault capacity and a mod token for `game`. Allowed to use the vault unless `allowed: false`. */
 export async function makePlayer({ game = "minecraft", discordId, allowed = true, slots = 25, balance = 0 } = {}) {
   const id = `p-${randomUUID()}`;
   const discord = discordId ?? `d-${id}`;
@@ -85,7 +59,7 @@ export async function makePlayer({ game = "minecraft", discordId, allowed = true
     ["INSERT INTO wallets (player_id, balance) VALUES (?, ?)", id, balance],
     ["INSERT INTO vault_capacities (player_id, slots) VALUES (?, ?)", id, slots],
   );
-  if (!isGo && allowed) await sql(["INSERT OR IGNORE INTO allowed_players (discord_id) VALUES (?)", discord]);
+  if (allowed) await sql(["INSERT OR IGNORE INTO allowed_players (discord_id) VALUES (?)", discord]);
   return { id, discordId: discord, token: await makeToken(id, game) };
 }
 
@@ -97,7 +71,6 @@ export async function makeToken(playerId, game = "minecraft") {
 
 /** A dashboard session cookie value for a player. */
 export async function makeSession(playerId) {
-  if (isGo) return execFileSync(process.env.GO_SESSION_BIN, [process.env.DB_PATH, playerId]).toString();
   const token = randomBytes(32).toString("hex");
   await sql(["INSERT INTO web_sessions (token_hash, player_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))", hash(token), playerId]);
   return token;

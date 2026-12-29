@@ -1,4 +1,4 @@
-// The abandoned-checkout sweeper (Go's internal/reconcile). The object's one
+// The abandoned-checkout sweeper. The object's one
 // alarm runs it, and it is set only while something is checked out, so that an
 // idle object sleeps.
 import type { Db } from "./db";

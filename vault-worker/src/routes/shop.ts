@@ -1,4 +1,4 @@
-// Prices, buying and selling (Go's shop.go), and the refused-mods list (mods.go).
+// Prices, buying and selling, and the refused-mods list.
 import { allowGame, leastTrusted, vouchedBy, vouchedByVault } from "../auth";
 import { forwardLookup, reverseLookup } from "../catalog";
 import type { Db } from "../db";

@@ -25,7 +25,7 @@ type RowErrors = {
 // validateRow covers issue #111's ask for this panel: non-empty required
 // fields and numeric fields that are actually numeric and in a sane range,
 // checked client-side before a PUT is sent rather than only after a round
-// trip. baseTier's [1, 10] range mirrors admincatalog.go's Replace (Phase 1's
+// trip. baseTier's [1, 10] range mirrors the vault's own check (Phase 1's
 // economy has exactly 10 tiers); maxDurability has no server-side range
 // check of its own, but a non-positive value can't correspond to any real
 // item, so it's rejected here as a sane-range check independent of that.

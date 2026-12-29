@@ -1,13 +1,12 @@
-// Writes src/schema.gen.ts from the Go vault's goose migrations (while it
-// exists) and this folder's own. A shipped migration is never edited.
+// Writes src/schema.gen.ts from migrations/. A shipped migration is never
+// edited, so what an older one needs changed for Durable Objects is done here.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 
-const dirs = [new URL("../../vault/internal/migrations/sql/", import.meta.url), new URL("../migrations/", import.meta.url)];
-const migrations = dirs
-  .filter((dir) => existsSync(dir))
-  .flatMap((dir) => readdirSync(dir).filter((n) => n.endsWith(".sql")).map((name) => ({ dir, name })))
-  .sort((a, b) => a.name.localeCompare(b.name))
-  .map(({ dir, name }) => {
+const dir = new URL("../migrations/", import.meta.url);
+const migrations = readdirSync(dir)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => {
     const up = readFileSync(new URL(name, dir), "utf8")
       .split("-- +goose Down")[0]
       .replace("-- +goose Up", "")

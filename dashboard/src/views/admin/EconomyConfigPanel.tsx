@@ -27,7 +27,7 @@ function toRawValues(config: EconomyConfig): RawValues {
   };
 }
 
-// validateEconomyConfig mirrors admin.go's PutEconomyConfig checks
+// validateEconomyConfig mirrors the checks in vault-worker/src/routes/admin.ts
 // (StartingSlots/SlotsPerBand/BandBaseCost >= 1, BandGrowthPercent >= 0,
 // MaxSlots >= StartingSlots) client-side, so a bad value gets a clear inline
 // error before a PUT is even sent rather than only after a round trip.
