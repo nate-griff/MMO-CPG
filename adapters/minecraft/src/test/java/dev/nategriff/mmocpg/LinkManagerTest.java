@@ -1,5 +1,6 @@
 package dev.nategriff.mmocpg;
 
+import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -13,6 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -575,5 +578,38 @@ class LinkManagerTest {
         assertThrows(VaultApiClient.VaultApiException.class, () -> manager.buildClient().getWallet());
 
         assertEquals(LinkManager.State.LINKED, manager.getState());
+    }
+
+    @Test
+    void aDamagedTokenFileMeansLinkingAgainAndNotACrash(@TempDir Path configDir) throws Exception {
+        Path modDir = configDir.resolve("mmocpg");
+        Files.createDirectories(modDir);
+        Files.writeString(modDir.resolve("adapter-token.json"), "{\"token\":\"cut-of");
+
+        LinkManager manager = new LinkManager(configDir, "http://localhost:8080");
+
+        assertTrue(manager.loadSavedToken().isEmpty());
+        assertEquals(LinkManager.State.NOT_LINKED, manager.getState());
+    }
+
+    @Test
+    void aPollThatGetsNoAnswerKeepsWaitingUntilTheCodeExpires(@TempDir Path configDir) throws Exception {
+        server = startServer();
+        server.createContext("/api/adapter/link/poll", HttpExchange::close);
+        String url = "http://localhost:" + server.getAddress().getPort();
+        LinkManager manager = new LinkManager(configDir, url);
+        VaultApiClient client = new VaultApiClient(url, null);
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+        AtomicInteger errors = new AtomicInteger();
+
+        manager.linkExpiresAt = System.currentTimeMillis() + 60_000;
+        manager.pollOnce(executor, client, url, "ABCD", 0, () -> { }, e -> errors.incrementAndGet());
+        assertEquals(0, errors.get());
+        assertFalse(executor.isShutdown());
+
+        manager.linkExpiresAt = System.currentTimeMillis() - 1;
+        manager.pollOnce(executor, client, url, "ABCD", 0, () -> { }, e -> errors.incrementAndGet());
+        assertEquals(1, errors.get());
+        assertTrue(executor.isShutdown());
     }
 }

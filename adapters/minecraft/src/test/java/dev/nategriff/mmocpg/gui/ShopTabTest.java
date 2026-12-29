@@ -3,6 +3,7 @@ package dev.nategriff.mmocpg.gui;
 import com.sun.net.httpserver.HttpServer;
 import dev.nategriff.mmocpg.InventoryScanner;
 import dev.nategriff.mmocpg.ServerMode;
+import dev.nategriff.mmocpg.RetryDelays;
 import dev.nategriff.mmocpg.VaultApiClient;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.chat.Component;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +37,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -262,6 +265,53 @@ class ShopTabTest {
         assertTrue(button.active);
         assertTrue(tab.statusIsError());
         assertTrue(tab.statusMessage().startsWith("Sell failed: "), tab.statusMessage());
+    }
+
+    /** A lost answer must not turn the next press into a second purchase. */
+    @Test
+    void anUnansweredBuyIsAskedAgainUnderTheSameKey() {
+        List<String> keys = new CopyOnWriteArrayList<>();
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        AtomicBoolean down = new AtomicBoolean(true);
+        server.createContext("/api/shop/minecraft/buy", exchange -> {
+            keys.add(exchange.getRequestHeaders().getFirst("Idempotency-Key"));
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            exchange.getResponseHeaders().set("X-Request-Keys", "1");
+            exchange.sendResponseHeaders(down.get() ? 503 : 200, -1);
+            exchange.close();
+        });
+        server.createContext("/api/players/me/wallet", exchange -> {
+            byte[] body = "{\"balance\":0}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("X-Request-Keys", "1");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        Button button = tradeButton();
+        RetryDelays.none();
+        try {
+            // What loading the tab would have shown: this vault honours request keys.
+            assertDoesNotThrow(() -> client.getWallet());
+
+            tab.buy(client, COAL, button);
+            background.runNext();
+            renderThread.runNext();
+            assertTrue(tab.statusMessage().startsWith("Buy not confirmed."), tab.statusMessage());
+
+            down.set(false);
+            tab.buy(client, COAL, button);
+            background.runNext();
+            renderThread.runNext();
+            assertEquals(1, keys.stream().distinct().count(), keys.toString());
+            assertEquals(1, bodies.stream().distinct().count(), bodies.toString());
+            assertFalse(tab.statusIsError(), tab.statusMessage());
+
+            tab.buy(client, COAL, button);
+            background.runNext();
+            assertEquals(2, keys.stream().distinct().count(), "an answered buy is finished with its key");
+        } finally {
+            RetryDelays.restore();
+        }
     }
 
     /**

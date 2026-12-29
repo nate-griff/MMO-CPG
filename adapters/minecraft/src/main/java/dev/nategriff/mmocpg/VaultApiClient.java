@@ -9,6 +9,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -16,6 +17,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Thin HTTP wrapper around the vault's player-facing /api surface. Every
@@ -163,6 +168,9 @@ public class VaultApiClient {
 
     /** The pause before each retry of a keyed request. Not final so tests need not wait. */
     static volatile long[] retryDelaysMillis = {1_000, 3_000};
+
+    /** How long one call may take from start to the end of its answer. Not final so tests need not wait. */
+    static volatile long answerTimeoutMillis = REQUEST_TIMEOUT.toMillis();
 
     /** Player id by vault and token, so it is known even while the vault is down. */
     private static final Map<String, String> PLAYER_IDS = new ConcurrentHashMap<>();
@@ -365,7 +373,7 @@ public class VaultApiClient {
         long startNanos = System.nanoTime();
         HttpResponse<String> resp;
         try {
-            resp = http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+            resp = send(builder.build());
         } catch (IOException | InterruptedException e) {
             Log.LOGGER.debug("vault {} {} failed after {}ms: {}",
                 method, path, elapsedMillis(startNanos), e.toString());
@@ -407,6 +415,28 @@ public class VaultApiClient {
             return null;
         }
         return gson.fromJson(resp.body(), responseType);
+    }
+
+    /**
+     * {@link HttpRequest.Builder#timeout} stops counting once the headers are
+     * in, so a vault that stalls in the middle of an answer would be waited on
+     * for ever. This limits the whole exchange.
+     */
+    private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
+        CompletableFuture<HttpResponse<String>> exchange =
+            http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        try {
+            return exchange.get(answerTimeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new HttpTimeoutException("request timed out");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof IOException cause) {
+                throw cause;
+            }
+            throw new IOException(String.valueOf(e.getCause()), e.getCause());
+        } finally {
+            exchange.cancel(true);
+        }
     }
 
     /** A base URL is often pasted with a trailing slash; doubling it would miss every API route. */

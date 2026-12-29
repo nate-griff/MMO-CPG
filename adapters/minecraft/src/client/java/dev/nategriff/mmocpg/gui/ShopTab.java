@@ -12,12 +12,14 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -507,6 +509,9 @@ public class ShopTab implements VaultTab {
     private static final String SELL_KEY_PREFIX = "sell:";
     private static final String BUY_KEY_PREFIX = "buy:";
 
+    /** In every row-sell note about an item that is gone without being paid for. */
+    private static final String MAY_BE_LOST = "may be lost";
+
     private static final String LOADING_MESSAGE = "Loading shop listings...";
 
     /**
@@ -567,6 +572,15 @@ public class ShopTab implements VaultTab {
     @FunctionalInterface
     interface TradeCall {
         void run(VaultApiClient client) throws Exception;
+    }
+
+    private record UnansweredTrade(String requestKey, long quantity) {}
+
+    /** Its message is the whole status line. */
+    private static final class UnconfirmedTrade extends Exception {
+        UnconfirmedTrade(String message) {
+            super(message);
+        }
     }
 
     /**
@@ -657,6 +671,12 @@ public class ShopTab implements VaultTab {
      * stale-widget cases, in particular the third one.
      */
     private static final Set<String> inFlight = new HashSet<>();
+
+    /**
+     * Buys and vault sales still without an answer, by vault address and row.
+     * Kept for the life of the game, and written by the trade threads.
+     */
+    private static final Map<String, UnansweredTrade> unanswered = new ConcurrentHashMap<>();
 
     /**
      * The <em>current</em> button for each key, replaced wholesale by every
@@ -1303,22 +1323,67 @@ public class ShopTab implements VaultTab {
      * <em>next</em> click's quantity, never a request already dispatched.
      */
     void sell(VaultApiClient client, String subcategory, Button button) {
-        long quantity = selectedQuantity;
-        dispatchTrade(client, SELL_KEY_PREFIX + subcategory, button,
-            "Selling " + quantity + " " + subcategory + "...",
-            "Sold " + quantity + " " + subcategory + ".",
+        String key = SELL_KEY_PREFIX + subcategory;
+        String slot = client.baseUrl() + " " + key;
+        UnansweredTrade earlier = unanswered.get(slot);
+        UnansweredTrade trade = earlier != null
+            ? earlier : new UnansweredTrade(VaultApiClient.newRequestKey(), selectedQuantity);
+        String what = trade.quantity() + " " + subcategory;
+        dispatchTrade(client, key, button,
+            earlier == null ? "Selling " + what + "..." : "Checking your earlier sale of " + what + "...",
+            earlier == null ? "Sold " + what + "." : "Sold " + what + " (your earlier press).",
             "Sell failed",
-            c -> c.sellShopItem(GAME_ID, subcategory, quantity));
+            keepingUnanswered(slot, trade, "Sell not confirmed. Press Sell again to check; it cannot sell twice.",
+                c -> c.sellShopItem(GAME_ID, subcategory, trade.quantity(), trade.requestKey())));
     }
 
     /** Package-private so {@code ShopTabTest} can drive a trade without a live screen. */
     void buy(VaultApiClient client, String subcategory, Button button) {
-        long quantity = selectedQuantity;
-        dispatchTrade(client, BUY_KEY_PREFIX + subcategory, button,
-            "Buying " + quantity + " " + subcategory + "...",
-            "Bought " + quantity + " " + subcategory + ". Claim it from the Checkout tab.",
+        String key = BUY_KEY_PREFIX + subcategory;
+        String slot = client.baseUrl() + " " + key;
+        UnansweredTrade earlier = unanswered.get(slot);
+        UnansweredTrade trade = earlier != null
+            ? earlier : new UnansweredTrade(VaultApiClient.newRequestKey(), selectedQuantity);
+        String what = trade.quantity() + " " + subcategory;
+        dispatchTrade(client, key, button,
+            earlier == null ? "Buying " + what + "..." : "Checking your earlier buy of " + what + "...",
+            "Bought " + what + (earlier == null ? "" : " (your earlier press)") + ". Claim it from the Checkout tab.",
             "Buy failed",
-            c -> c.buyShopItem(GAME_ID, subcategory, quantity));
+            keepingUnanswered(slot, trade, "Buy not confirmed. Press Buy again to check; it cannot buy twice.",
+                c -> c.buyShopItem(GAME_ID, subcategory, trade.quantity(), trade.requestKey())));
+    }
+
+    /**
+     * A trade the vault gave no final answer to may already have happened. Its key
+     * is kept, so that the next press of the same button asks about that trade
+     * instead of making another. Not for a vault without request keys, which
+     * would act a second time.
+     */
+    private static TradeCall keepingUnanswered(
+        String slot, UnansweredTrade trade, String notConfirmed, TradeCall call
+    ) {
+        return client -> {
+            try {
+                call.run(client);
+                unanswered.remove(slot);
+            } catch (VaultApiClient.VaultApiException e) {
+                if (PendingRequests.isFinalRefusal(e)) {
+                    unanswered.remove(slot);
+                    throw e;
+                }
+                if (!client.honoursRequestKeys()) {
+                    throw e;
+                }
+                unanswered.put(slot, trade);
+                throw new UnconfirmedTrade(notConfirmed);
+            } catch (IOException e) {
+                if (!client.honoursRequestKeys()) {
+                    throw e;
+                }
+                unanswered.put(slot, trade);
+                throw new UnconfirmedTrade(notConfirmed);
+            }
+        };
     }
 
     /**
@@ -1846,6 +1911,9 @@ public class ShopTab implements VaultTab {
             message += " Stopped early: " + abortReason;
         }
         setStatus(message, isError);
+        if (lossNotes.stream().anyMatch(note -> note.contains(MAY_BE_LOST))) {
+            HeldRemovals.remember(message);
+        }
         onComplete.accept(new RowSellResult(soldQuantity, reachedTarget, abortReason));
     }
 
@@ -2441,6 +2509,9 @@ public class ShopTab implements VaultTab {
         }
         boolean isError = abortReason != null || lostCount > 0;
         setInventorySellStatus(status.toString(), isError);
+        if (lostCount > 0) {
+            HeldRemovals.remember(status.toString());
+        }
 
         // currentInventorySellButton wins over the captured button for the
         // reason finishTrade prefers tradeButtons over its own captured
@@ -2555,6 +2626,9 @@ public class ShopTab implements VaultTab {
                 Thread.currentThread().interrupt();
                 message = failurePrefix + " (interrupted).";
                 isError = true;
+            } catch (UnconfirmedTrade e) {
+                message = e.getMessage();
+                isError = true;
             } catch (Exception e) {
                 message = failurePrefix + ": " + e.getMessage();
                 isError = true;
@@ -2603,6 +2677,8 @@ public class ShopTab implements VaultTab {
 
     static void resetSharedStateForTests() {
         inFlight.clear();
+        unanswered.clear();
+        HeldRemovals.takeUnseen();
         tradeButtons.clear();
         statusMessage = "";
         statusIsError = false;

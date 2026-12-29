@@ -128,7 +128,8 @@ final class HeldRemovals {
         return "the vault gave an unexpected answer";
     }
 
-    private static void remember(String message) {
+    /** Keeps {@code message} for the next time the Import tab is opened, and logs it. */
+    static void remember(String message) {
         MmoCpgMod.LOGGER.warn("{}", message);
         UNSEEN.add(message);
     }
