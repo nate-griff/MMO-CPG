@@ -35,7 +35,9 @@ For any tag matching `v*`:
 
 - A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
 - The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
-- The **vault**, deployed to Cloudflare Workers once its tests pass. There is one environment, so every tag goes straight to production, pre-releases included.
+- The **vault**, deployed to Cloudflare Workers once its tests pass. Every tag goes straight to production, pre-releases included.
+
+A tag is not needed to try the vault or the web pages: every push to `main` also deploys, once the tests pass, a [dev site](vault-worker/README.md#dev-site) with its own Workers and data.
 
 ## Iterating on a pre-release during active testing
 

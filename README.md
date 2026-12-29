@@ -8,7 +8,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.3.0`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.4.1`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
 The vault runs on Cloudflare Workers. To run your own, or to try it on your machine, see [vault-worker/README.md](vault-worker/README.md).
 
