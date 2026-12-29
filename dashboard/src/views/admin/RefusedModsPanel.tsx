@@ -33,11 +33,11 @@ export default function RefusedModsPanel() {
     }
   }
 
-  if (loading) return <p>Loading refused mods…</p>;
-  if (loadError) return <p>{loadError}</p>;
+  if (loading) return <p className="panel">Loading refused mods…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Refused Stardew Valley mods</h3>
       <p>
         MMO CPG turns itself off beside these, because it relies on a farm being saved only overnight and they can save
@@ -51,36 +51,38 @@ export default function RefusedModsPanel() {
         A change applies to every player of this vault, the next time they load their farm. A player whose game cannot
         reach the vault keeps the last setting it got.
       </p>
-      <table>
-        <thead>
-          <tr>
-            <th>Mod</th>
-            <th>Why it is refused</th>
-            <th>Now</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {mods.map((mod) => (
-            <tr key={mod.id}>
-              <td title={mod.id}>{mod.name}</td>
-              <td>{mod.reason}</td>
-              <td>{mod.blocked ? "Blocked" : "Unblocked"}</td>
-              <td>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-label={`${mod.blocked ? "Unblock" : "Block again"} ${mod.name}`}
-                  onClick={() => toggle(mod)}
-                >
-                  {mod.blocked ? "Unblock" : "Block again"}
-                </button>
-              </td>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Mod</th>
+              <th>Why it is refused</th>
+              <th>Now</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
-      {status && <p>{status}</p>}
+          </thead>
+          <tbody>
+            {mods.map((mod) => (
+              <tr key={mod.id}>
+                <td title={mod.id}>{mod.name}</td>
+                <td>{mod.reason}</td>
+                <td>{mod.blocked ? "Blocked" : "Unblocked"}</td>
+                <td>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={`${mod.blocked ? "Unblock" : "Block again"} ${mod.name}`}
+                    onClick={() => toggle(mod)}
+                  >
+                    {mod.blocked ? "Unblock" : "Block again"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {status && <p className="notice">{status}</p>}
     </section>
   );
 }

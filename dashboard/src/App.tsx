@@ -119,63 +119,83 @@ export default function App() {
     }
   }
 
-  if (loading) return <p>Loading…</p>;
+  if (loading) return <p className="page-message">Loading…</p>;
 
-  if (error) return <p>Error: {error}</p>;
+  if (error) return <p className="page-message">Error: {error}</p>;
 
   if (!player) {
     return (
-      <main>
+      <main className="signin">
         <h1>MMO CPG</h1>
-        <a href="/auth/discord/login">Log in with Discord</a>
+        <a className="button" href="/auth/discord/login">
+          Log in with Discord
+        </a>
       </main>
     );
   }
 
   return (
     <main>
-      <h1>Welcome, {player.username}</h1>
+      <header className="topbar">
+        <span className="brand">MMO CPG</span>
+        <h1>Welcome, {player.username}</h1>
+      </header>
 
-      {wallet && <p>Coins: {wallet.balance}</p>}
-      {capacity && (
-        <p>
-          Vault: {capacity.used}/{capacity.slots} slots
-        </p>
-      )}
-      {capacity && !capacity.atMax && (
-        <button onClick={handleBuySlots} disabled={purchasing}>
-          Buy +{capacity.slotsPerBand} slots ({capacity.nextBandCost} coins)
+      <div className="stats">
+        {wallet && <p className="stat">Coins: {wallet.balance}</p>}
+        {capacity && (
+          <div className="stat">
+            <p>
+              Vault: {capacity.used}/{capacity.slots} slots
+            </p>
+            <div className="meter" aria-hidden="true">
+              <span style={{ width: `${Math.min(100, (capacity.used / capacity.slots) * 100)}%` }} />
+            </div>
+          </div>
+        )}
+        {capacity && !capacity.atMax && (
+          <button onClick={handleBuySlots} disabled={purchasing}>
+            Buy +{capacity.slotsPerBand} slots ({capacity.nextBandCost} coins)
+          </button>
+        )}
+        {capacity?.atMax && <p className="stats-note">Vault capacity is at maximum.</p>}
+      </div>
+      {purchaseError && <p className="notice">{purchaseError}</p>}
+
+      <nav className="tabs">
+        <button aria-current={view === "items" ? "page" : undefined} onClick={() => setView("items")}>
+          Items
         </button>
-      )}
-      {capacity?.atMax && <p>Vault capacity is at maximum.</p>}
-      {purchaseError && <p>{purchaseError}</p>}
-
-      <nav>
-        <button onClick={() => setView("items")}>Items</button>
-        <button onClick={() => setView("link")}>Link Device</button>
-        <button onClick={() => setView("checkout")}>Checkout</button>
-        <button onClick={() => setView("shop")}>Shop</button>
+        <button aria-current={view === "link" ? "page" : undefined} onClick={() => setView("link")}>
+          Link Device
+        </button>
+        <button aria-current={view === "checkout" ? "page" : undefined} onClick={() => setView("checkout")}>
+          Checkout
+        </button>
+        <button aria-current={view === "shop" ? "page" : undefined} onClick={() => setView("shop")}>
+          Shop
+        </button>
       </nav>
 
-      {view === "items" && (
-        <>
-          <h2>Your items</h2>
-          <ItemsView items={items} />
-        </>
-      )}
+      <section className="panel">
+        {view === "items" && (
+          <>
+            <h2>Your items</h2>
+            <ItemsView items={items} />
+          </>
+        )}
 
-      {view === "link" && <LinkView />}
+        {view === "link" && <LinkView />}
 
-      {view === "checkout" && (
-        <CheckoutView items={items} onItemsChanged={refreshItems} />
-      )}
+        {view === "checkout" && <CheckoutView items={items} onItemsChanged={refreshItems} />}
 
-      {view === "shop" && (
-        <ShopView
-          onBalanceChange={(balance) => setWallet({ balance })}
-          onItemsChanged={refreshItems}
-        />
-      )}
+        {view === "shop" && (
+          <ShopView
+            onBalanceChange={(balance) => setWallet({ balance })}
+            onItemsChanged={refreshItems}
+          />
+        )}
+      </section>
     </main>
   );
 }

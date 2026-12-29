@@ -105,60 +105,63 @@ export default function PlayersPanel() {
     void run(() => removePlayer(player.discordId), `Removed ${displayName(player)}.`);
   }
 
-  if (loading) return <p>Loading players…</p>;
-  if (loadError) return <p>{loadError}</p>;
-  if (!list) return <p>This vault has no player list. Anyone with a Discord account can sign in to it.</p>;
+  if (loading) return <p className="panel">Loading players…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
+  if (!list) return <p className="panel">This vault has no player list. Anyone with a Discord account can sign in to it.</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Waiting for approval</h3>
       <p>These people signed in with Discord and are not on the list. Once approved, they sign in again.</p>
       {list.requests.length === 0 ? (
         <p>No waiting requests.</p>
       ) : (
-        <table className="players-table">
-          <thead>
-            <tr>
-              <th>Discord name</th>
-              <th>Discord ID</th>
-              <th>Asked</th>
-              <th>Last tried</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {list.requests.map((request) => (
-              <tr key={request.discordId}>
-                <td>
-                  <Person {...request} />
-                </td>
-                <td>{request.discordId}</td>
-                <td>{formatDate(request.requestedAt)}</td>
-                <td>{formatDate(request.lastAttemptAt)}</td>
-                <td>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={`Approve ${displayName(request)}`}
-                    onClick={() => run(() => addPlayer(request.discordId), `Approved ${displayName(request)}.`)}
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-label={`Dismiss ${displayName(request)}`}
-                    onClick={() =>
-                      run(() => dismissAccessRequest(request.discordId), `Dismissed ${displayName(request)}.`)
-                    }
-                  >
-                    Dismiss
-                  </button>
-                </td>
+        <div className="table-scroll">
+          <table className="players-table">
+            <thead>
+              <tr>
+                <th>Discord name</th>
+                <th>Discord ID</th>
+                <th>Asked</th>
+                <th>Last tried</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.requests.map((request) => (
+                <tr key={request.discordId}>
+                  <td>
+                    <Person {...request} />
+                  </td>
+                  <td>{request.discordId}</td>
+                  <td>{formatDate(request.requestedAt)}</td>
+                  <td>{formatDate(request.lastAttemptAt)}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={busy}
+                      aria-label={`Approve ${displayName(request)}`}
+                      onClick={() => run(() => addPlayer(request.discordId), `Approved ${displayName(request)}.`)}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Dismiss ${displayName(request)}`}
+                      onClick={() =>
+                        run(() => dismissAccessRequest(request.discordId), `Dismissed ${displayName(request)}.`)
+                      }
+                    >
+                      Dismiss
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       <h3>Allowed players</h3>
@@ -166,7 +169,7 @@ export default function PlayersPanel() {
         In-game names and IDs are what the game reported when it was linked. The vault does not check them, so don't
         rely on them to tell who someone is.
       </p>
-      <form onSubmit={handleAdd}>
+      <form className="row" onSubmit={handleAdd}>
         <label htmlFor="player-discord-id">Discord ID</label>
         <input
           id="player-discord-id"
@@ -176,61 +179,68 @@ export default function PlayersPanel() {
           required
           onChange={(e) => setNewId(e.target.value)}
         />
-        <button type="submit" disabled={busy}>
+        <button type="submit" className="primary" disabled={busy}>
           Add player
         </button>
       </form>
-      {status && <p role="status">{status}</p>}
+      {status && (
+        <p role="status" className="notice">
+          {status}
+        </p>
+      )}
       {list.players.length === 0 ? (
         <p>No allowed players.</p>
       ) : (
-        <table className="players-table">
-          <thead>
-            <tr>
-              <th>Discord name</th>
-              <th>Discord ID</th>
-              <th>Added</th>
-              <th>Linked games</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {list.players.map((player) => (
-              <tr key={player.discordId}>
-                <td>
-                  <Person {...player} />
-                </td>
-                <td>{player.discordId}</td>
-                <td>{formatDate(player.addedAt)}</td>
-                <td>
-                  {player.links.length === 0 ? (
-                    "None"
-                  ) : (
-                    <ul className="player-links">
-                      {player.links.map((link, index) => (
-                        <LinkedGame key={index} link={link} />
-                      ))}
-                    </ul>
-                  )}
-                </td>
-                <td>
-                  {player.admin ? (
-                    "Admin"
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-label={`Remove ${displayName(player)}`}
-                      onClick={() => handleRemove(player)}
-                    >
-                      Remove
-                    </button>
-                  )}
-                </td>
+        <div className="table-scroll">
+          <table className="players-table">
+            <thead>
+              <tr>
+                <th>Discord name</th>
+                <th>Discord ID</th>
+                <th>Added</th>
+                <th>Linked games</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {list.players.map((player) => (
+                <tr key={player.discordId}>
+                  <td>
+                    <Person {...player} />
+                  </td>
+                  <td>{player.discordId}</td>
+                  <td>{formatDate(player.addedAt)}</td>
+                  <td>
+                    {player.links.length === 0 ? (
+                      "None"
+                    ) : (
+                      <ul className="player-links">
+                        {player.links.map((link, index) => (
+                          <LinkedGame key={index} link={link} />
+                        ))}
+                      </ul>
+                    )}
+                  </td>
+                  <td>
+                    {player.admin ? (
+                      "Admin"
+                    ) : (
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={busy}
+                        aria-label={`Remove ${displayName(player)}`}
+                        onClick={() => handleRemove(player)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

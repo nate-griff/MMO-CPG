@@ -186,75 +186,77 @@ export default function ShopListingsPanel({ gameId }: { gameId: string }) {
     }
   }
 
-  if (loading) return <p>Loading shop listings…</p>;
-  if (loadError) return <p>{loadError}</p>;
+  if (loading) return <p className="panel">Loading shop listings…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Shop listings</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Category</th>
-            <th>Subcategory</th>
-            <th>Sell price</th>
-            <th>Buy price</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              <td>
-                <input
-                  aria-label={`shop-category-${i}`}
-                  value={row.category}
-                  onChange={(e) => updateRow(i, { category: e.target.value })}
-                />
-                {rowErrors[i]?.category && <div role="alert">{rowErrors[i]?.category}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`shop-subcategory-${i}`}
-                  value={row.subcategory}
-                  onChange={(e) => updateRow(i, { subcategory: e.target.value })}
-                />
-                {rowErrors[i]?.subcategory && <div role="alert">{rowErrors[i]?.subcategory}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`shop-sellPrice-${i}`}
-                  type="number"
-                  value={row.sellPrice}
-                  onChange={(e) => updateRow(i, { sellPrice: e.target.value })}
-                />
-                {rowErrors[i]?.sellPrice && <div role="alert">{rowErrors[i]?.sellPrice}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`shop-buyPrice-${i}`}
-                  type="number"
-                  value={row.buyPrice}
-                  onChange={(e) => updateRow(i, { buyPrice: e.target.value })}
-                />
-                {rowErrors[i]?.buyPrice && <div role="alert">{rowErrors[i]?.buyPrice}</div>}
-              </td>
-              <td>
-                <button type="button" onClick={() => removeRow(i)}>
-                  Remove
-                </button>
-              </td>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Category</th>
+              <th>Subcategory</th>
+              <th>Sell price</th>
+              <th>Buy price</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={i}>
+                <td>
+                  <input
+                    aria-label={`shop-category-${i}`}
+                    value={row.category}
+                    onChange={(e) => updateRow(i, { category: e.target.value })}
+                  />
+                  {rowErrors[i]?.category && <div role="alert">{rowErrors[i]?.category}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`shop-subcategory-${i}`}
+                    value={row.subcategory}
+                    onChange={(e) => updateRow(i, { subcategory: e.target.value })}
+                  />
+                  {rowErrors[i]?.subcategory && <div role="alert">{rowErrors[i]?.subcategory}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`shop-sellPrice-${i}`}
+                    type="number"
+                    value={row.sellPrice}
+                    onChange={(e) => updateRow(i, { sellPrice: e.target.value })}
+                  />
+                  {rowErrors[i]?.sellPrice && <div role="alert">{rowErrors[i]?.sellPrice}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`shop-buyPrice-${i}`}
+                    type="number"
+                    value={row.buyPrice}
+                    onChange={(e) => updateRow(i, { buyPrice: e.target.value })}
+                  />
+                  {rowErrors[i]?.buyPrice && <div role="alert">{rowErrors[i]?.buyPrice}</div>}
+                </td>
+                <td>
+                  <button type="button" className="danger" onClick={() => removeRow(i)}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <button type="button" onClick={addRow}>
         Add row
       </button>
-      <button type="button" onClick={handleSave} disabled={saving}>
+      <button type="button" className="primary" onClick={handleSave} disabled={saving}>
         Save shop listings
       </button>
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
       {conflict && (
         <button type="button" onClick={handleReload} disabled={saving}>
           Discard my changes and reload

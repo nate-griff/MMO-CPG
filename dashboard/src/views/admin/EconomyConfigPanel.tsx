@@ -132,26 +132,28 @@ export default function EconomyConfigPanel({
   }
 
   return (
-    <section>
+    <section className="panel">
       <h3>Economy config</h3>
       <form onSubmit={handleSubmit}>
-        {FIELDS.map(({ key, label }) => (
-          <div key={key}>
-            <label htmlFor={`economy-${key}`}>{label}</label>
-            <input
-              id={`economy-${key}`}
-              type="number"
-              value={raw[key]}
-              onChange={(e) => handleChange(key, e.target.value)}
-            />
-            {errors[key] && <p role="alert">{errors[key]}</p>}
-          </div>
-        ))}
-        <button type="submit" disabled={saving}>
+        <div className="fields">
+          {FIELDS.map(({ key, label }) => (
+            <div key={key}>
+              <label htmlFor={`economy-${key}`}>{label}</label>
+              <input
+                id={`economy-${key}`}
+                type="number"
+                value={raw[key]}
+                onChange={(e) => handleChange(key, e.target.value)}
+              />
+              {errors[key] && <p role="alert">{errors[key]}</p>}
+            </div>
+          ))}
+        </div>
+        <button type="submit" className="primary" disabled={saving}>
           Save economy config
         </button>
       </form>
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
       {conflict && (
         <button type="button" onClick={handleReload} disabled={saving}>
           Discard my changes and reload

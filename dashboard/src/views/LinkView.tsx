@@ -122,7 +122,7 @@ export default function LinkView() {
               </p>
             </>
           )}
-          <button type="button" onClick={() => handleConfirm(pending)} disabled={submitting}>
+          <button type="button" className="primary" onClick={() => handleConfirm(pending)} disabled={submitting}>
             Confirm link
           </button>
           <button type="button" onClick={() => setPending(null)} disabled={submitting}>
@@ -132,16 +132,16 @@ export default function LinkView() {
       ) : (
         <>
           <p>Enter the code shown in the game.</p>
-          <form onSubmit={handleCheck}>
+          <form className="row" onSubmit={handleCheck}>
             <label htmlFor="link-code">Code</label>
             <input id="link-code" value={code} onChange={(e) => setCode(e.target.value)} />
-            <button type="submit" disabled={submitting}>
+            <button type="submit" className="primary" disabled={submitting}>
               Link
             </button>
           </form>
         </>
       )}
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
 
       <h3>Linked servers</h3>
       {serversError ? (
@@ -149,38 +149,40 @@ export default function LinkView() {
       ) : servers.length === 0 ? (
         <p>No game servers can use your vault.</p>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Server</th>
-              <th>Game</th>
-              <th>Player</th>
-              <th>Last used</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {servers.map((server) => (
-              <tr key={server.serverId}>
-                <td>{server.serverName}</td>
-                <td>{gameName(server.gameId)}</td>
-                <td title={server.subjectId}>{server.subjectName}</td>
-                <td>{server.lastUsedAt ? new Date(server.lastUsedAt).toLocaleDateString() : "never"}</td>
-                <td>
-                  <button type="button" disabled={submitting} onClick={() => handleRemove(server)}>
-                    Remove
-                  </button>
-                </td>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Server</th>
+                <th>Game</th>
+                <th>Player</th>
+                <th>Last used</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {servers.map((server) => (
+                <tr key={server.serverId}>
+                  <td>{server.serverName}</td>
+                  <td>{gameName(server.gameId)}</td>
+                  <td title={server.subjectId}>{server.subjectName}</td>
+                  <td>{server.lastUsedAt ? new Date(server.lastUsedAt).toLocaleDateString() : "never"}</td>
+                  <td>
+                    <button type="button" className="danger" disabled={submitting} onClick={() => handleRemove(server)}>
+                      Remove
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
 
       <p>
         Lost a computer, or shared its files? Unlinking makes every linked game and server ask for a new code.
       </p>
-      <button type="button" onClick={handleUnlinkAll} disabled={submitting}>
+      <button type="button" className="danger" onClick={handleUnlinkAll} disabled={submitting}>
         Unlink all games
       </button>
     </div>

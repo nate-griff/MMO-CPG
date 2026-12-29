@@ -152,98 +152,100 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
     }
   }
 
-  if (loading) return <p>Loading item catalog…</p>;
-  if (loadError) return <p>{loadError}</p>;
+  if (loading) return <p className="panel">Loading item catalog…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Item catalog</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Native item ID</th>
-            <th>Category</th>
-            <th>Subcategory</th>
-            <th>Base tier</th>
-            <th>Material</th>
-            <th title="Optional. Not used by the Minecraft adapter -- reserved for a possible future game with elemental item types.">
-              Element
-            </th>
-            <th>Max durability</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, i) => (
-            <tr key={i}>
-              <td>
-                <input
-                  aria-label={`catalog-nativeItemId-${i}`}
-                  value={row.nativeItemId}
-                  onChange={(e) => updateRow(i, { nativeItemId: e.target.value })}
-                />
-                {rowErrors[i]?.nativeItemId && <div role="alert">{rowErrors[i]?.nativeItemId}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-category-${i}`}
-                  list={CATEGORY_DATALIST_ID}
-                  value={row.category}
-                  onChange={(e) => updateRow(i, { category: e.target.value })}
-                />
-                {rowErrors[i]?.category && <div role="alert">{rowErrors[i]?.category}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-subcategory-${i}`}
-                  value={row.subcategory}
-                  onChange={(e) => updateRow(i, { subcategory: e.target.value })}
-                />
-                {rowErrors[i]?.subcategory && <div role="alert">{rowErrors[i]?.subcategory}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-baseTier-${i}`}
-                  type="number"
-                  value={row.baseTier}
-                  onChange={(e) => updateRow(i, { baseTier: Number(e.target.value) })}
-                />
-                {rowErrors[i]?.baseTier && <div role="alert">{rowErrors[i]?.baseTier}</div>}
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-material-${i}`}
-                  value={row.material ?? ""}
-                  onChange={(e) => updateRow(i, { material: e.target.value })}
-                />
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-element-${i}`}
-                  value={row.element ?? ""}
-                  onChange={(e) => updateRow(i, { element: e.target.value })}
-                />
-              </td>
-              <td>
-                <input
-                  aria-label={`catalog-maxDurability-${i}`}
-                  type="number"
-                  value={row.maxDurability ?? ""}
-                  onChange={(e) =>
-                    updateRow(i, { maxDurability: e.target.value === "" ? null : Number(e.target.value) })
-                  }
-                />
-                {rowErrors[i]?.maxDurability && <div role="alert">{rowErrors[i]?.maxDurability}</div>}
-              </td>
-              <td>
-                <button type="button" onClick={() => removeRow(i)}>
-                  Remove
-                </button>
-              </td>
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Native item ID</th>
+              <th>Category</th>
+              <th>Subcategory</th>
+              <th>Base tier</th>
+              <th>Material</th>
+              <th title="Optional. Not used by the Minecraft adapter -- reserved for a possible future game with elemental item types.">
+                Element
+              </th>
+              <th>Max durability</th>
+              <th />
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {rows.map((row, i) => (
+              <tr key={i}>
+                <td>
+                  <input
+                    aria-label={`catalog-nativeItemId-${i}`}
+                    value={row.nativeItemId}
+                    onChange={(e) => updateRow(i, { nativeItemId: e.target.value })}
+                  />
+                  {rowErrors[i]?.nativeItemId && <div role="alert">{rowErrors[i]?.nativeItemId}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-category-${i}`}
+                    list={CATEGORY_DATALIST_ID}
+                    value={row.category}
+                    onChange={(e) => updateRow(i, { category: e.target.value })}
+                  />
+                  {rowErrors[i]?.category && <div role="alert">{rowErrors[i]?.category}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-subcategory-${i}`}
+                    value={row.subcategory}
+                    onChange={(e) => updateRow(i, { subcategory: e.target.value })}
+                  />
+                  {rowErrors[i]?.subcategory && <div role="alert">{rowErrors[i]?.subcategory}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-baseTier-${i}`}
+                    type="number"
+                    value={row.baseTier}
+                    onChange={(e) => updateRow(i, { baseTier: Number(e.target.value) })}
+                  />
+                  {rowErrors[i]?.baseTier && <div role="alert">{rowErrors[i]?.baseTier}</div>}
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-material-${i}`}
+                    value={row.material ?? ""}
+                    onChange={(e) => updateRow(i, { material: e.target.value })}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-element-${i}`}
+                    value={row.element ?? ""}
+                    onChange={(e) => updateRow(i, { element: e.target.value })}
+                  />
+                </td>
+                <td>
+                  <input
+                    aria-label={`catalog-maxDurability-${i}`}
+                    type="number"
+                    value={row.maxDurability ?? ""}
+                    onChange={(e) =>
+                      updateRow(i, { maxDurability: e.target.value === "" ? null : Number(e.target.value) })
+                    }
+                  />
+                  {rowErrors[i]?.maxDurability && <div role="alert">{rowErrors[i]?.maxDurability}</div>}
+                </td>
+                <td>
+                  <button type="button" className="danger" onClick={() => removeRow(i)}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <datalist id={CATEGORY_DATALIST_ID}>
         {categoryOptions.map((category) => (
           <option key={category} value={category} />
@@ -252,10 +254,10 @@ export default function ItemCatalogPanel({ gameId }: { gameId: string }) {
       <button type="button" onClick={addRow}>
         Add row
       </button>
-      <button type="button" onClick={handleSave} disabled={saving}>
+      <button type="button" className="primary" onClick={handleSave} disabled={saving}>
         Save item catalog
       </button>
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
       {conflict && (
         <button type="button" onClick={handleReload} disabled={saving}>
           Discard my changes and reload

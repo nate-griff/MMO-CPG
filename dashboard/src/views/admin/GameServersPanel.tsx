@@ -100,27 +100,27 @@ export default function GameServersPanel() {
     }
   }
 
-  if (loading) return <p>Loading game servers…</p>;
-  if (loadError) return <p>{loadError}</p>;
+  if (loading) return <p className="panel">Loading game servers…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Game servers</h3>
       <p>
         A server added here can use the vault of every player who links to it, and the vault believes what it reports.
         Add only servers run by people you trust. Players see the name when they link.
       </p>
-      <form onSubmit={handleAdd}>
+      <form className="row" onSubmit={handleAdd}>
         <label htmlFor="server-name">Server name</label>
         <input id="server-name" value={name} maxLength={64} required onChange={(e) => setName(e.target.value)} />
         <label htmlFor="server-game">Game id</label>
         <input id="server-game" value={gameId} maxLength={64} required onChange={(e) => setGameId(e.target.value)} />
-        <button type="submit" disabled={busy}>
+        <button type="submit" className="primary" disabled={busy}>
           Add server
         </button>
       </form>
       {shown && (
-        <div>
+        <div className="notice">
           <p>Secret for {shown.serverName}. Copy it now: it is not shown again.</p>
           <code>{shown.secret}</code>
           <button type="button" onClick={() => handleCopy(shown.secret)}>
@@ -131,43 +131,45 @@ export default function GameServersPanel() {
       {servers.length === 0 ? (
         <p>No game servers.</p>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Game</th>
-              <th>Added</th>
-              <th>Last used</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {servers.map((server) => (
-              <tr key={server.id}>
-                <td title={server.id}>{server.name}</td>
-                <td>{server.gameId}</td>
-                <td>{formatDate(server.createdAt)}</td>
-                <td>{formatDate(server.lastUsedAt)}</td>
-                <td>
-                  {server.revokedAt ? (
-                    "Revoked"
-                  ) : (
-                    <>
-                      <button type="button" disabled={busy} onClick={() => handleRotate(server)}>
-                        Change secret
-                      </button>
-                      <button type="button" disabled={busy} onClick={() => handleRevoke(server)}>
-                        Revoke
-                      </button>
-                    </>
-                  )}
-                </td>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Game</th>
+                <th>Added</th>
+                <th>Last used</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {servers.map((server) => (
+                <tr key={server.id}>
+                  <td title={server.id}>{server.name}</td>
+                  <td>{server.gameId}</td>
+                  <td>{formatDate(server.createdAt)}</td>
+                  <td>{formatDate(server.lastUsedAt)}</td>
+                  <td>
+                    {server.revokedAt ? (
+                      "Revoked"
+                    ) : (
+                      <>
+                        <button type="button" disabled={busy} onClick={() => handleRotate(server)}>
+                          Change secret
+                        </button>
+                        <button type="button" className="danger" disabled={busy} onClick={() => handleRevoke(server)}>
+                          Revoke
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
     </section>
   );
 }

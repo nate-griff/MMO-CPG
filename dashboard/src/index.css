@@ -1,119 +1,386 @@
+/* The web design language: docs/web-design.md. */
+
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
-  --border: #e5e4e7;
-  --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
-  --social-bg: rgba(244, 243, 236, 0.5);
-  --shadow:
-    rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
+  --canvas: #f6f5f1;
+  --surface: #ffffff;
+  --surface-2: #efede6;
+  --line: #dcd9ce;
+  --line-strong: #8b8776;
+  --ink: #161c2c;
+  --ink-2: #545c72;
+  --accent: #f2c14e;
+  --on-accent: #1f2a44;
+  --accent-text: #755300;
+  --ok: #17703f;
+  --out: #2453bd;
+  --warn: #8f5200;
+  --danger: #b02a22;
 
-  /* Inventory slots are recessed wells, not raised cards — see .item-card. */
-  --slot-bevel:
-    inset 0 2px 0 rgba(0, 0, 0, 0.05), inset 0 -1px 0 rgba(255, 255, 255, 0.8);
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  --radius: 6px;
+  --radius-card: 10px;
 
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --mono: ui-monospace, Consolas, monospace;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
+  font: 15px/1.5 var(--sans);
   color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
+  color: var(--ink-2);
+  background: var(--canvas);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-    --slot-bevel:
-      inset 0 2px 0 rgba(0, 0, 0, 0.35), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
+    --canvas: #0e1118;
+    --surface: #161b26;
+    --surface-2: #1f2636;
+    --line: #2b3447;
+    --line-strong: #66748f;
+    --ink: #eef1f7;
+    --ink-2: #a7b0c2;
+    --accent-text: #f2c14e;
+    --ok: #52cf8e;
+    --out: #7db0ff;
+    --warn: #f2a552;
+    --danger: #ff8078;
   }
 }
 
-#root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
-  display: flex;
-  flex-direction: column;
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
 body {
   margin: 0;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+
+#root {
+  flex: 1;
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0 16px 32px;
 }
 
 h1,
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
+h2,
+h3 {
+  color: var(--ink);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
 }
-
 h1 {
-  font-size: 56px;
-  letter-spacing: -1.68px;
-  margin: 32px 0;
-  @media (max-width: 1024px) {
-    font-size: 36px;
-    margin: 20px 0;
-  }
+  font-size: 22px;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 h2 {
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
+  font-size: 18px;
+  margin: 0 0 12px;
+}
+h3 {
+  font-size: 15px;
+  margin: 24px 0 8px;
 }
 p {
-  margin: 0;
+  margin: 0 0 12px;
+}
+strong {
+  color: var(--ink);
+}
+a {
+  color: var(--accent-text);
+}
+/* A box with a hidden attribute stays hidden even when a class sets display. */
+[hidden] {
+  display: none !important;
 }
 
-code,
-.counter {
-  font-family: var(--mono);
+/* ── Controls ────────────────────────────────────────────────────────── */
+
+button,
+input,
+select {
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink);
+  border-radius: var(--radius);
+}
+
+button {
+  padding: 7px 14px;
+  font-weight: 500;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+}
+button:hover:not(:disabled) {
+  border-color: var(--ink-2);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button.primary,
+a.button {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+button.primary:hover:not(:disabled),
+a.button:hover {
+  border-color: var(--on-accent);
+}
+button.danger {
+  background: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: var(--danger);
+}
+
+input,
+select {
+  padding: 7px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  max-width: 100%;
+}
+input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+label {
+  color: var(--ink-2);
+  font-size: 14px;
+}
+
+/* ── Page head ───────────────────────────────────────────────────────── */
+
+.topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 16px 0;
+  margin-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The mark is a background, so that a page's images are only its content. */
+.brand {
   display: inline-flex;
-  border-radius: 4px;
-  color: var(--text-h);
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.brand::before {
+  content: '';
+  width: 28px;
+  height: 28px;
+  background: url('/favicon.svg') center / contain no-repeat;
+}
+
+.topbar h1,
+.topbar h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+/* ── Coins and vault space ───────────────────────────────────────────── */
+
+.stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.stats p {
+  margin: 0;
+}
+.stat {
+  min-width: 180px;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.stats > button,
+.stats > .stats-note {
+  align-self: center;
+}
+
+.meter {
+  height: 4px;
+  margin-top: 8px;
+  border-radius: 9999px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* ── Tabs ────────────────────────────────────────────────────────────── */
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 20px;
+}
+.tabs button {
+  border-radius: 9999px;
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+}
+.tabs button[aria-current='page'],
+.tabs button[aria-pressed='true'] {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--accent-text);
+}
+
+/* ── Panels, forms, messages ─────────────────────────────────────────── */
+
+.panel {
+  margin-bottom: 16px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+.panel > :last-child,
+.panel > div:last-child > :last-child {
+  margin-bottom: 0;
+}
+.panel h3:first-child {
+  margin-top: 0;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.fields label {
+  display: block;
+  margin-bottom: 4px;
+}
+.fields input {
+  width: 100%;
+}
+
+.notice {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+[role='alert'] {
+  margin: 4px 0 0;
+  color: var(--danger);
+  font-size: 13px;
 }
 
 code {
-  font-size: 15px;
-  line-height: 135%;
+  display: inline-block;
   padding: 4px 8px;
-  background: var(--code-bg);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* ── Sign-in and other one-message pages ─────────────────────────────── */
+
+.signin {
+  max-width: 360px;
+  margin: 18vh auto 0;
+  padding: 32px 24px;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+.signin h1 {
+  margin-bottom: 20px;
+}
+.signin h1::before {
+  content: '';
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 12px;
+  background: url('/favicon.svg') center / contain no-repeat;
+}
+.signin p {
+  margin: 0;
+}
+
+a.button {
+  display: inline-block;
+  padding: 9px 18px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  text-decoration: none;
+}
+
+.page-message {
+  margin-top: 18vh;
+  text-align: center;
+}
+
+.legal {
+  padding: 16px;
+  text-align: center;
+  font-size: 12px;
 }
 
 /* ── Badges ──────────────────────────────────────────────────────────────
@@ -125,18 +392,17 @@ code {
   font-size: 12px;
   line-height: 1;
   padding: 4px 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 4px;
-  color: var(--text-h);
+  color: var(--ink);
   white-space: nowrap;
 }
 
-/* Tier is the one thing that survives crossing games, so it gets the one
-   accent colour on the page. */
+/* Tier is the one thing that survives crossing games, so it gets the accent. */
 .badge-tier {
-  color: var(--accent);
-  background: var(--accent-bg);
-  border-color: var(--accent-border);
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 /* ── Item grid ───────────────────────────────────────────────────────────
@@ -146,14 +412,11 @@ code {
   display: grid;
   /* min() keeps a single column from overflowing viewports narrower than the
      track floor. */
-  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 12px;
   margin: 0;
-  /* Keeps slots off #root's border rule on narrow screens. */
-  padding: 0 12px;
+  padding: 0;
   list-style: none;
-  /* #root centres everything; item copy reads as left-aligned blocks. */
-  text-align: left;
 }
 
 .item-card {
@@ -162,13 +425,11 @@ code {
      lines up across a row, the way a real inventory grid does. */
   grid-template-rows: auto 1fr auto;
   gap: 10px;
-  min-height: 148px;
-  box-sizing: border-box;
+  min-height: 132px;
   padding: 14px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--code-bg);
-  box-shadow: var(--slot-bevel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--canvas);
 }
 
 .item-head {
@@ -178,20 +439,21 @@ code {
   gap: 8px;
 }
 
-.item-category {
+.item-category,
+th {
   font-family: var(--mono);
   font-size: 11px;
+  font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--text);
+  color: var(--ink-2);
 }
 
 .item-name {
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 130%;
-  letter-spacing: 0;
-  color: var(--text-h);
+  margin: 0;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
@@ -216,70 +478,133 @@ code {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--ok);
 }
 
 /* Hollow dot: it is out in a game right now, so the slot is empty. */
+.item-card[data-state='CheckedOut'] {
+  border-style: dashed;
+}
 .item-card[data-state='CheckedOut'] .item-state::before {
   background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--text);
+  box-shadow: inset 0 0 0 1.5px var(--out);
+}
+.item-card[data-state='Locked'] .item-state::before {
+  background: var(--warn);
 }
 
 /* Bottom-right, mono, tabular — the corner a player already reads for a
    stack size. */
 .item-qty {
   font-family: var(--mono);
-  font-size: 15px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
-  color: var(--text-h);
+  color: var(--ink);
 }
 
-/* ── Checkout list ───────────────────────────────────────────────────── */
+/* ── Checkout and shop lists ─────────────────────────────────────────── */
 
-.checkout-list {
+.checkout-list,
+.shop-list {
   margin: 0 0 16px;
-  padding: 0 12px;
+  padding: 0;
   list-style: none;
-  text-align: left;
 }
 
-.checkout-row {
+.checkout-row,
+.shop-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .checkout-name {
-  font-weight: 500;
-  color: var(--text-h);
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 
 .checkout-row[data-ineligible] .checkout-name {
-  color: var(--text);
+  color: var(--ink-2);
   font-weight: 400;
 }
 
 .checkout-reason {
-  font-size: 14px;
-  color: var(--text);
+  font-size: 13px;
 }
 
-/* ── Admin players tab ───────────────────────────────────────────────── */
+.shop-item {
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+.shop-price {
+  margin-left: 4px;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
 
-.players-table {
+/* ── Tables ──────────────────────────────────────────────────────────── */
+
+.table-scroll {
+  margin-bottom: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+table {
   width: 100%;
   border-collapse: collapse;
   text-align: left;
+  font-size: 14px;
+}
+
+th,
+td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+th {
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+td button {
+  padding: 4px 10px;
+  margin: 0 6px 4px 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+/* Editable tables: the fields fill their cells and keep a usable width. */
+td input {
+  width: 100%;
+  min-width: 96px;
+  padding: 5px 8px;
+}
+td input[type='number'] {
+  min-width: 80px;
+  font-family: var(--mono);
+}
+
+/* ── Admin ───────────────────────────────────────────────────────────── */
+
+#root:has(.admin) {
+  max-width: 1200px;
 }
 
 .players-table th,
 .players-table td {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: top;
   /* Names come from Discord and from games, so any length is possible. */
   overflow-wrap: anywhere;
 }
@@ -288,7 +613,7 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--text-h);
+  color: var(--ink);
 }
 
 .player-name img {
@@ -302,4 +627,14 @@ code {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+@media (max-width: 600px) {
+  .panel {
+    padding: 14px;
+  }
+  .stat {
+    flex: 1;
+    min-width: 140px;
+  }
 }
