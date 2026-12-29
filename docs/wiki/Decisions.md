@@ -32,7 +32,7 @@
 | 24 | Trusted clients | A vault trusts imports and `sell-direct` from any linked client or approved server. Nothing from another vault until federation (settled former question J) | It cannot check reports, so only give accounts to people you trust |
 | 25 | Safe retries | Request keys for import and sell, before Phase 1.5 ([PR #133](https://github.com/nate-griff/MMO-CPG/pull/133), `v0.2.0`) | A retry must not act twice |
 | 26 | Monetization | Only access to the maintainer's own servers may ever be paid for | Covers hosting |
-| 27 | Merge review | A fresh agent that did not write the change reviews every PR; the maintainer decides ([process](https://github.com/nate-griff/MMO-CPG/blob/main/docs/merge-review.md)) | Independent check and human say |
+| 27 | Merge review | A fresh agent that did not write the change reviews every PR. A clean review merges without asking the maintainer; other PRs go to them, as do release tags ([process](https://github.com/nate-griff/MMO-CPG/blob/main/docs/merge-review.md)) | Independent check, with a human say where there is risk |
 | 28 | Recovering Locked items | An admin returns or discards them; the claiming client's late report also settles them ([#5](https://github.com/nate-griff/MMO-CPG/issues/5) closed; former question C) | Phase 5 may revisit |
 | 29 | Adapter requirements format | One document; third class meets only the all-tier rules ([PR #126](https://github.com/nate-griff/MMO-CPG/pull/126)) | Simpler than six documents |
 | 30 | Stardew first version | Sell crops and buy from the price list; store no Stardew items | Least to build to spend Minecraft coins in Stardew |
