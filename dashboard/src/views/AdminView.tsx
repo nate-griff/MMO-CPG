@@ -60,11 +60,12 @@ export default function AdminView() {
   if (status === "denied") return <p className="page-message">You don't have admin access.</p>;
   if (status === "unauthenticated")
     return (
-      <p className="signin">
+      <main className="signin">
+        <h1>MMO CPG Admin</h1>
         <a className="button" href="/auth/discord/login">
           Log in with Discord
         </a>
-      </p>
+      </main>
     );
   if (status === "error") return <p className="page-message">Error: {error}</p>;
 

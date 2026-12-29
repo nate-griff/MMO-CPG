@@ -293,6 +293,15 @@ label {
   margin-top: 0;
 }
 
+/* Buttons written side by side would otherwise touch. */
+.panel button + button {
+  margin-inline-start: 8px;
+}
+.panel .shop-row button + button,
+.panel td button + button {
+  margin-inline-start: 0;
+}
+
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -643,6 +652,25 @@ td input[type='number'] {
   }
   .stat {
     flex: 1;
-    min-width: 140px;
+    min-width: auto;
+  }
+  /* Scroll, so that names and IDs are not squeezed into slivers. */
+  .players-table {
+    min-width: 560px;
+  }
+  /* A wide table scrolls sideways, so its last column, the actions, stays put. */
+  .table-scroll tr > :last-child {
+    position: sticky;
+    right: 0;
+    background: var(--surface);
+    box-shadow: -1px 0 0 var(--line);
+  }
+  .table-scroll th:last-child {
+    background: var(--surface-2);
+  }
+  .table-scroll td:last-child button {
+    display: block;
+    width: 100%;
+    margin-right: 0;
   }
 }

@@ -104,6 +104,15 @@ function readEnchantments(tags: readonly string[]): string[] {
 }
 
 /**
+ * Puts the spaces back into a stored name for display: `AcaciaLog` reads
+ * `Acacia Log`. Only for showing it; the vault matches the stored form exactly,
+ * so requests and editable fields must keep it.
+ */
+export function spaceWords(name: string): string {
+  return name.replace(/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/g, " ");
+}
+
+/**
  * Builds the human-readable name for a vault item, e.g. `Netherite Sword`,
  * `Enchanted Netherite Sword (Sharpness V, Unbreaking III)`, or just `Coal`.
  *
@@ -112,7 +121,7 @@ function readEnchantments(tags: readonly string[]): string[] {
  * free to place it where it reads best.
  */
 export function formatItemName(item: DisplayableItem): string {
-  const base = item.material ? `${item.material} ${item.subcategory}` : item.subcategory;
+  const base = spaceWords(item.material ? `${item.material} ${item.subcategory}` : item.subcategory);
   const enchantments = Array.isArray(item.tags) ? readEnchantments(item.tags) : [];
   if (enchantments.length === 0) return base;
   return `Enchanted ${base} (${enchantments.join(", ")})`;
