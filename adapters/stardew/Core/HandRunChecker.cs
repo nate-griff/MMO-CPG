@@ -21,7 +21,7 @@ public sealed class HandRunChecker
     {
         ("link", "Linking to the vault", "Menu, Link to my vault, enter the code on the dashboard"),
         ("box", "Boxing a stack takes it from the inventory", "Hold a crop, menu, Box the stack"),
-        ("quit-sale", "Quitting before sleep gives a boxed stack back", "Box a stack, quit to title, load the farm"),
+        ("quit-sale", "Quitting before sleep gives a boxed stack back", "Sleep with a stack in your inventory, box it, quit to title, load the farm"),
         ("wait", "Nothing is sold before sleep", "Box a stack and sleep"),
         ("paid", "A boxed stack is paid for after sleep", "Box a stack and sleep"),
         ("buy", "Buying with coins", "Menu, Buy"),
@@ -82,15 +82,20 @@ public sealed class HandRunChecker
             // A key the save does hold was saved without a sleep being seen.
             if (!boxed.Contains(key))
             {
-                var before = this.state.Counts.GetValueOrDefault(farmId)?.GetValueOrDefault(stack.Item);
+                var before = this.state.Counts.GetValueOrDefault(farmId)?.GetValueOrDefault(stack.Item) ?? 0;
                 var held = counts.GetValueOrDefault(stack.Item);
                 if (this.state.Sent.Contains(key))
                 {
                     this.Mark("quit-sale", false, "a stack was sent to the vault and then came back with the last save");
                 }
-                else if (held == (before ?? 0))
+                else if (held == before && before > 0)
                 {
                     this.Mark("quit-sale", true, "the stack was back after quitting, and nothing was sent for it");
+                }
+                else if (held == before)
+                {
+                    // Harvested since the last sleep, so no save had it to give back.
+                    this.Note("quit-sale", $"not judged: the last sleep saved no {stack.Item}, so there was nothing to give back. Sleep with the stack in your inventory, then box it and quit");
                 }
                 else
                 {

@@ -29,7 +29,7 @@ The mod does not work beside mods that save during the day, because it relies on
 While `Checker` is true in `config.json` (the default for now), the mod watches as you play and marks each check PASS, FAIL or NOT YET in `MmoCpg/checks/check-report.md` under the game's data folder (`~/.config/StardewValley` on Linux). The SMAPI log names the path. It only watches. Each row says how to try it, and all of them together are:
 
 1. Link to the vault.
-2. Box a stack, quit to title, load the farm.
+2. Sleep with a stack of crops in your inventory, then box it, quit to title, load the farm.
 3. Box a stack and sleep.
 4. Buy something, order a delivery, quit to title, load the farm.
 5. Order again, sleep, open the parcel.
