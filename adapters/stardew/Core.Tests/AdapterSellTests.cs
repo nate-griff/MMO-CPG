@@ -315,6 +315,92 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
+    public async Task AModTheVaultUnblockedIsAllowedFromTheNextLoad()
+    {
+        this.vault.Unblocked.Add("dlx.quicksave");
+        this.game.Mods.Add("DLX.QuickSave");
+
+        // Nothing has been heard from the vault yet, so the first load refuses it.
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        Assert.Contains("A vault admin can unblock it", this.game.Adapter!.Unavailable);
+
+        await this.game.Load("Farm_1");
+
+        Assert.Null(this.game.Adapter!.Unavailable);
+        this.game.Adapter.SellHeld();
+        Assert.Empty(this.game.Inventory);
+    }
+
+    [Fact]
+    public async Task UnblockingOneModLeavesTheOthersRefused()
+    {
+        this.vault.Unblocked.Add("DLX.QuickSave");
+        this.game.Mods.Add("DLX.QuickSave");
+        this.game.Mods.Add("Omegasis.SaveAnywhere");
+        await this.game.CreateFarm("Farm_1");
+
+        await this.game.Load("Farm_1");
+
+        Assert.Contains("Omegasis.SaveAnywhere", this.game.Adapter!.Unavailable);
+    }
+
+    [Fact]
+    public async Task TheLastAnswerHoldsWhileTheVaultCannotBeReached()
+    {
+        this.vault.Unblocked.Add("DLX.QuickSave");
+        this.game.Mods.Add("DLX.QuickSave");
+        await this.game.CreateFarm("Farm_1");
+        this.vault.Faults = _ => Fault.Offline;
+
+        await this.game.Load("Farm_1");
+
+        Assert.Null(this.game.Adapter!.Unavailable);
+    }
+
+    [Fact]
+    public async Task BlockingAgainWaitsForTheNextLoad()
+    {
+        this.vault.Unblocked.Add("DLX.QuickSave");
+        this.game.Mods.Add("DLX.QuickSave");
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
+        await this.game.Load("Farm_1");
+
+        this.vault.Unblocked.Clear();
+        await this.game.Adapter!.SyncAsync();
+
+        // Turning off mid-day would leave a boxed stack out of the save.
+        Assert.Null(this.game.Adapter.Unavailable);
+        await this.game.Load("Farm_1");
+        Assert.NotNull(this.game.Adapter!.Unavailable);
+    }
+
+    [Fact]
+    public async Task AnotherVaultsAnswerDoesNotCount()
+    {
+        this.game.Settings.Mods = new ModAnswer("https://other.example", new[] { "DLX.QuickSave" });
+        this.vault.Faults = _ => Fault.Offline;
+        this.game.Mods.Add("DLX.QuickSave");
+
+        await this.game.CreateFarm("Farm_1");
+
+        Assert.NotNull(this.game.Adapter!.Unavailable);
+    }
+
+    [Fact]
+    public async Task TheVaultCannotUnblockWhatThePlayerRefused()
+    {
+        this.vault.Unblocked.Add("DLX.QuickSave");
+        this.game.RefuseBesideMods.Add("DLX.QuickSave");
+        this.game.Mods.Add("DLX.QuickSave");
+        await this.game.CreateFarm("Farm_1");
+
+        await this.game.Load("Farm_1");
+
+        Assert.NotNull(this.game.Adapter!.Unavailable);
+        Assert.DoesNotContain("admin", this.game.Adapter.Unavailable);
+    }
+
+    [Fact]
     public async Task LinkingShowsTheCodeAndKeepsTheTokenOutOfTheSave()
     {
         await this.game.CreateFarm("Farm_1");

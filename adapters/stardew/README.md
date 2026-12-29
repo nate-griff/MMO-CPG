@@ -24,6 +24,8 @@ The tab is built for the mouse. It has not been tried with a controller.
 
 The mod does not work beside mods that save during the day, because it relies on quitting to undo the day. It turns itself off beside Quick Save, QuickSave Automated, both editions of Multi Save Checkpoint, and Save Anywhere (including Redux). The ids are in [`Core/MidDaySaveMods.cs`](Core/MidDaySaveMods.cs). If you use another mod that saves during the day, add its id to `RefuseBesideMods`.
 
+A vault administrator can unblock a listed mod on the vault's admin page, at the players' risk. The mod asks the vault at startup and every 60 seconds, and applies the answer when a farm loads. While the vault cannot be reached it keeps the last answer from that vault, and with none it refuses every listed mod. A vault cannot unblock what you added to `RefuseBesideMods`.
+
 ## Checking it in the game
 
 While `Checker` is true in `config.json` (the default for now), the mod watches as you play and marks each check PASS, FAIL or NOT YET in `MmoCpg/checks/check-report.md` under the game's data folder (`~/.config/StardewValley` on Linux). The SMAPI log names the path. It only watches. Each row says how to try it, and all of them together are:

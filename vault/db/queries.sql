@@ -549,3 +549,13 @@ WHERE code = ? AND status = 'Confirmed';
 -- name: ExpireStaleServerLinkCodes :execrows
 UPDATE server_link_codes SET status = 'Expired'
 WHERE status IN ('Pending', 'Confirmed') AND expires_at < sqlc.arg(now);
+
+-- name: ListUnblockedMods :many
+SELECT mod_id FROM unblocked_mods WHERE game_id = ?;
+
+-- name: UnblockMod :exec
+INSERT INTO unblocked_mods (game_id, mod_id) VALUES (?, ?)
+ON CONFLICT (game_id, mod_id) DO NOTHING;
+
+-- name: BlockMod :exec
+DELETE FROM unblocked_mods WHERE game_id = ? AND mod_id = ?;

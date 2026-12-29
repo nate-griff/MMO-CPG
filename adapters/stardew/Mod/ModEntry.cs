@@ -45,6 +45,8 @@ public sealed class ModEntry : Mod
             this.game, this.client, settings, deliveries, this.config.RefuseBesideMods, checker: checker);
         _ = new VaultTabs(helper, this.adapter, this.game, this.Run, this.config);
         this.timer = new Timer(_ => this.Run(this.adapter.SyncAsync), null, SyncEvery, SyncEvery);
+        // Before any farm loads, to learn which mods the vault allows.
+        this.Run(this.adapter.SyncAsync);
 
         helper.Events.GameLoop.SaveLoaded += (_, _) =>
         {
@@ -63,7 +65,12 @@ public sealed class ModEntry : Mod
         helper.Events.GameLoop.ReturnedToTitle += (_, _) =>
         {
             var closing = this.adapter.OnReturnedToTitle();
-            this.Run(_ => closing);
+            this.Run(async cancel =>
+            {
+                await closing;
+                // So that the next load has the vault's latest answer on mods.
+                await this.adapter.SyncAsync(cancel);
+            });
         };
         helper.Events.GameLoop.UpdateTicked += (_, _) => this.OnTick();
     }
