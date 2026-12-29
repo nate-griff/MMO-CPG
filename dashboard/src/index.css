@@ -652,7 +652,11 @@ td input[type='number'] {
   }
   .stat {
     flex: 1;
-    min-width: 140px;
+    min-width: auto;
+  }
+  /* Scroll, so that names and IDs are not squeezed into slivers. */
+  .players-table {
+    min-width: 560px;
   }
   /* A wide table scrolls sideways, so its last column, the actions, stays put. */
   .table-scroll tr > :last-child {
