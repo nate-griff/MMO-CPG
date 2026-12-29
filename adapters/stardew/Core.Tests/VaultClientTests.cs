@@ -113,6 +113,20 @@ public class VaultClientTests
     }
 
     [Fact]
+    public async Task OnlyAModMarkedUnblockedCountsAsUnblocked()
+    {
+        this.vault.Body = "[{\"id\":\"a\",\"blocked\":false},{\"id\":\"b\",\"blocked\":true},{\"id\":\"c\"}]";
+
+        var answer = (await this.client.GetMods()).Value!;
+
+        Assert.Equal(new[] { "a" }, answer.Unblocked);
+        Assert.Equal(this.settings.BaseUrl, answer.BaseUrl);
+        var sent = Assert.Single(this.vault.Requests);
+        Assert.EndsWith("/api/mods/stardew", sent.Url);
+        Assert.Null(sent.Authorization);
+    }
+
+    [Fact]
     public async Task RequestKeySupportFollowsTheVault()
     {
         this.vault.Body = "[]";

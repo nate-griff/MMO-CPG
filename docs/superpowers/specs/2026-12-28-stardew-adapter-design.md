@@ -128,7 +128,7 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | THR-1 to 4 | Async calls; results applied on the game thread in `UpdateTicked`; one action at a time |
 | AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder. Steam or GOG cloud sync may copy it to the player's own cloud |
 | AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. The vault ties each token to one game |
-| PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption |
+| PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption. A vault administrator can unblock one, at the players' risk |
 | PLAT-2, 4 | No permission system; singleplayer only |
 | PLAT-3, 6 | Read the inventory back after each move; never take equipped items |
 | PLAT-5 | If the vault lacks request keys, say so and change nothing |

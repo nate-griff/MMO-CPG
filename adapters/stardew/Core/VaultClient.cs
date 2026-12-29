@@ -55,6 +55,12 @@ public sealed class VaultClient : IVaultClient, IDisposable
                 ? (IReadOnlyList<ShopListing>)list
                 : null, cancel);
 
+    public Task<VaultResult<ModAnswer>> GetMods(CancellationToken cancel = default) =>
+        this.Send(HttpMethod.Get, "/api/mods/" + GameId, null, false, null, (text, baseUrl) =>
+            Read<List<ModSetting>>(text) is { } list && list.All(m => m is { Id: not null })
+                ? new ModAnswer(baseUrl, list.Where(m => m.Blocked == false).Select(m => m.Id!).ToList())
+                : null, cancel);
+
     public Task<VaultResult<IReadOnlyList<VaultItem>>> GetItems(CancellationToken cancel = default) =>
         this.Send(HttpMethod.Get, "/api/players/me/items", null, true, null, (text, _) =>
             Read<List<VaultItem>>(text) is { } list && list.All(Complete)

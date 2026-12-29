@@ -155,6 +155,12 @@ type ShopListing struct {
 	BuyPrice    int64  `json:"buy_price"`
 }
 
+type UnblockedMod struct {
+	GameID      string    `json:"game_id"`
+	ModID       string    `json:"mod_id"`
+	UnblockedAt time.Time `json:"unblocked_at"`
+}
+
 type VaultCapacity struct {
 	PlayerID  string    `json:"player_id"`
 	Slots     int64     `json:"slots"`

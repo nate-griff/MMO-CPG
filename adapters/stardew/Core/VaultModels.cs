@@ -16,6 +16,12 @@ public record VaultItem(string Id, string Category, string Subcategory, long Qua
 
 public record Wallet(long Balance);
 
+/// <summary>Whether a listed mid-day save mod is still refused. Anything but false means it is.</summary>
+public record ModSetting(string? Id, bool? Blocked);
+
+/// <summary>The listed mods a vault's administrator has unblocked, and the address that said so.</summary>
+public record ModAnswer(string BaseUrl, IReadOnlyList<string> Unblocked);
+
 public record SessionItem(VaultItem Item, string NativeItemId);
 
 /// <summary>A checkout session. <see cref="Items"/> is null on the answer to creating one.</summary>
