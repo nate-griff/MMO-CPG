@@ -1,12 +1,22 @@
 # Stardew Valley adapter
 
-The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it. This is an early test build that has not been run in the game.
+The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it. This is an early test build. Selling, buying and delivery have been tried by hand in the real game. Quitting before sleep, a crash, a full inventory and co-op have not been tried there.
 
 | Folder | What it is |
 |---|---|
 | `Core/` | Vault client, rules and the adapter itself, with no game or SMAPI types |
 | `Core.Tests/` | Tests for `Core`, against a fake vault and a fake game |
 | `Mod/` | The SMAPI mod: connects `Core` to the game and draws the menus |
+
+## Installing
+
+You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vault on v0.2.1 or newer that you can sign in to ([Self-Hosting](https://github.com/nate-griff/MMO-CPG/wiki/Self-Hosting)). The mod works in singleplayer only.
+
+1. Install SMAPI.
+2. Download `mmo-cpg-stardew-<version>.zip` from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and unzip it into the game's `Mods` folder, which gives `Mods/MmoCpg`. If you built the mod from source before, remove that copy first, keeping its `config.json` to put back.
+3. Start the game through SMAPI once, then close it. This writes `Mods/MmoCpg/config.json`.
+4. Set `VaultUrl` in that file to your vault's address, if it is not `http://localhost:8080`.
+5. Start the game, load a farm, press F8 and link to your vault.
 
 ## Playing
 
@@ -20,7 +30,7 @@ The mod adds a Vault tab to the game menu, just before Options. F8 opens the men
 
 The tab is built for the mouse. It has not been tried with a controller.
 
-`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`) and `RefuseBesideMods`, a list of extra mod ids beside which the mod turns itself off.
+`config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`), `RefuseBesideMods`, a list of extra mod ids beside which the mod turns itself off, and `Checker`, which [testers](#checking-it-in-the-game) turn on.
 
 The mod does not work beside mods that save during the day, because it relies on quitting to undo the day. It turns itself off beside Quick Save, QuickSave Automated, both editions of Multi Save Checkpoint, and Save Anywhere (including Redux). The ids are in [`Core/MidDaySaveMods.cs`](Core/MidDaySaveMods.cs). If you use another mod that saves during the day, add its id to `RefuseBesideMods`.
 
@@ -28,7 +38,7 @@ A vault administrator can unblock a listed mod on the vault's admin page, at the
 
 ## Checking it in the game
 
-While `Checker` is true in `config.json` (the default for now), the mod watches as you play and marks each check PASS, FAIL or NOT YET in `MmoCpg/checks/check-report.md` under the game's data folder (`~/.config/StardewValley` on Linux). The SMAPI log names the path. It only watches. Each row says how to try it, and all of them together are:
+The checker is off by default. Set `Checker` to `true` in `config.json` and restart the game, and the mod watches as you play and marks each check PASS, FAIL or NOT YET in `MmoCpg/checks/check-report.md` under the game's data folder (`~/.config/StardewValley` on Linux). The SMAPI log names the path. It only watches. Each row says how to try it, and all of them together are:
 
 1. Link to the vault.
 2. Sleep with a stack of crops in your inventory, then box it, quit to title, load the farm.
@@ -65,7 +75,7 @@ MMO_VAULT_BIN=/tmp/vault dotnet test adapters/stardew
 dotnet build adapters/stardew/Mod -p:GamePath=/path/to/game -p:EnableModDeploy=false -p:EnableModZip=false
 ```
 
-A tagged release attaches the mod as `mmo-cpg-stardew-<version>.zip`; unzip it into the game's `Mods` folder. To build the same zip yourself:
+A tagged release attaches the mod as `mmo-cpg-stardew-<version>.zip` ([installing](#installing)). To build the same zip yourself:
 
 ```sh
 adapters/stardew/package.sh /path/to/game /path/to/output
