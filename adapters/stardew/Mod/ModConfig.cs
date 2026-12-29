@@ -18,8 +18,8 @@ public sealed class ModConfig
     public List<string> RefuseBesideMods { get; set; } = new();
 
     /// <summary>
-    /// Watches play and writes a PASS or FAIL report of the hand-run checks. On
-    /// while the mod is a test build.
+    /// Watches play and writes a PASS or FAIL report of the hand-run checks. Off
+    /// unless a tester turns it on.
     /// </summary>
-    public bool Checker { get; set; } = true;
+    public bool Checker { get; set; }
 }

@@ -87,6 +87,10 @@ The released jar is for players and for dedicated servers alike. How to register
 
 ## Upgrade notes
 
+### Upgrading past v0.2.1: update the vault
+
+Migration `00015` adds the vault's list of unblocked Stardew Valley mods. The v0.2.1 Minecraft mod keeps working with the new vault. A newer Stardew mod works with an older vault, but refuses every listed mod.
+
 ### Upgrading past v0.2.0: crop prices change
 
 Migration `00014` reprices the shared and Stardew Valley crops by how long they take to grow ([method and prices](docs/economy/crop-pricing.md)). A crop you have edited, added or removed in any game keeps its old prices in every game. Only the vault needs updating.
