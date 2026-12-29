@@ -3,7 +3,8 @@
 //   node test/run.mjs [--target=go|worker] [test files...]
 //
 // PORT_BASE (default 8700) picks the ports, so two runs can share a machine.
-// --serve starts the vault and waits, printing the environment to use.
+// --serve starts the vault at http://127.0.0.1:PORT_BASE and waits, printing the
+// environment to use. The adapters' tests run against it.
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -98,8 +99,9 @@ if (target === "go") {
     },
   });
 } else {
-  env.BASE_URL = `http://localhost:${base}`;
-  env.ADMIN_BASE_URL = `http://127.0.0.1:${base}`;
+  // Two host names on one port. The adapters are given an address by number.
+  env.BASE_URL = `http://${serve ? "127.0.0.1" : "localhost"}:${base}`;
+  env.ADMIN_BASE_URL = `http://${serve ? "localhost" : "127.0.0.1"}:${base}`;
   const vars = {
     BASE_URL: env.BASE_URL,
     ADMIN_BASE_URL: env.ADMIN_BASE_URL,
@@ -122,6 +124,8 @@ if (target === "go") {
 await ready(`${env.BASE_URL}/healthz`, server);
 
 if (serve) {
+  server.stdout.pipe(process.stdout);
+  server.stderr.pipe(process.stderr);
   for (const key of ["TARGET", "BASE_URL", "ADMIN_BASE_URL", "DB_PATH", "GO_SESSION_BIN", "FAKE_DISCORD_URL"]) {
     if (env[key]) console.log(`export ${key}=${env[key]}`);
   }
