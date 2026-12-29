@@ -1,0 +1,18 @@
+// Local tests only. The entry point adds routes that run any SQL: never deploy it.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mmo-cpg-vault-test",
+  "main": "test-entry/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "build": { "command": "node scripts/gen-schema.mjs" },
+  "assets": {
+    "directory": "./test/assets",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "TestVaultDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestVaultDO"] }]
+}

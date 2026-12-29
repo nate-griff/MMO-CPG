@@ -1,0 +1,58 @@
+name: Worker CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "vault-worker/**"
+      # The black-box tests also run against the Go vault, and the schema
+      # starts from its migrations.
+      - "vault/**"
+      - "dashboard/**"
+      - "scripts/split-dashboard-dist.sh"
+      - ".github/workflows/ci-worker.yml"
+  push:
+    branches: [main]
+    paths:
+      - "vault-worker/**"
+      - "vault/**"
+      - "dashboard/**"
+      - "scripts/split-dashboard-dist.sh"
+      - ".github/workflows/ci-worker.yml"
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: vault/go.mod
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            vault-worker/package-lock.json
+            dashboard/package-lock.json
+      - run: npm ci
+        working-directory: vault-worker
+      - run: npm run typecheck
+        working-directory: vault-worker
+      - run: npm test
+        working-directory: vault-worker
+      # The same black-box tests, so the two vaults cannot drift apart.
+      - run: npm run test:go
+        working-directory: vault-worker
+      - run: npm run assets
+        working-directory: vault-worker
+      - run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/bundle"
+        working-directory: vault-worker
+      # The test-only routes run arbitrary SQL, so they must never ship.
+      - run: |
+          test -f "$RUNNER_TEMP/bundle/index.js"
+          ! grep -q '__test' "$RUNNER_TEMP/bundle/index.js"
