@@ -142,6 +142,21 @@ record Chest(int left, int top, int width, int height) {
         return bottom() - BOTTOM_ROW;
     }
 
+    // ---- Buttons under the details box ----
+
+    /** Top of button {@code i} of {@code count} stacked at the foot of the grid's height, right of the grid. */
+    int detailButtonY(int i, int count) {
+        return gridBottom() - (count - i) * (BUTTON_HEIGHT + 2) - 2;
+    }
+
+    /**
+     * Where the details box ends. With buttons it stops above them: the box is
+     * drawn after the widgets, so a button inside it would be painted over.
+     */
+    int detailBottom(int buttons) {
+        return buttons == 0 ? gridBottom() : detailButtonY(0, buttons) - 2;
+    }
+
     // ---- Scrolling a grid ----
 
     /**
@@ -193,11 +208,17 @@ record Chest(int left, int top, int width, int height) {
 
     /** The box on the right, with the item's picture and name. Returns where the lines under them start. */
     int drawDetail(GuiGraphicsExtractor graphics, Font font, ItemStack icon, String name) {
+        return drawDetail(graphics, font, icon, name, 0);
+    }
+
+    /** The same box, leaving room under it for that many buttons. */
+    int drawDetail(GuiGraphicsExtractor graphics, Font font, ItemStack icon, String name, int buttons) {
         int x = detailX();
         int y = gridY();
-        graphics.fill(x, y, x + detailWidth(), gridBottom(), INSET);
+        int bottom = detailBottom(buttons);
+        graphics.fill(x, y, x + detailWidth(), bottom, INSET);
         graphics.fill(x, y, x + detailWidth(), y + 1, SHADE);
-        graphics.fill(x, y, x + 1, gridBottom(), SHADE);
+        graphics.fill(x, y, x + 1, bottom, SHADE);
         if (icon == null) {
             drawWrapped(graphics, font, name, x + 4, y + 5, detailWidth() - 8, 8, MUTED);
             return y + 5;

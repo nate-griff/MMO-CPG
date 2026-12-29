@@ -264,10 +264,18 @@ abstract class ServerTab implements VaultTab {
     static void drawLines(
         GuiGraphicsExtractor graphics, VaultScreen screen, Chest chest, ItemStack icon, String name, List<String> lines
     ) {
-        int y = chest.drawDetail(graphics, screen.font(), icon, name);
+        drawLines(graphics, screen, chest, icon, name, lines, 0);
+    }
+
+    /** The same box for a tab with that many buttons under it. */
+    static void drawLines(
+        GuiGraphicsExtractor graphics, VaultScreen screen, Chest chest, ItemStack icon, String name, List<String> lines,
+        int buttons
+    ) {
+        int y = chest.drawDetail(graphics, screen.font(), icon, name, buttons);
         for (String line : lines) {
             int drawn = Chest.drawWrapped(graphics, screen.font(), line, chest.detailX() + 4, y,
-                chest.detailWidth() - 8, (chest.gridBottom() - y) / Chest.LINE, Chest.TEXT);
+                chest.detailWidth() - 8, (chest.detailBottom(buttons) - y) / Chest.LINE, Chest.TEXT);
             y += drawn * Chest.LINE;
         }
     }

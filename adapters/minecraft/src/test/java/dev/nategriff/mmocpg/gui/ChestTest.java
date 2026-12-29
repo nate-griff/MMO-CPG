@@ -31,6 +31,21 @@ class ChestTest {
     }
 
     @Test
+    void theDetailsBoxStopsAboveTheButtonsUnderIt() {
+        for (int[] size : SCREENS) {
+            Chest chest = Chest.of(size[0], size[1]);
+            String at = size[0] + "x" + size[1];
+            assertEquals(chest.gridBottom(), chest.detailBottom(0), at);
+            // The box is painted over the widgets, so any overlap hides a button.
+            assertTrue(chest.detailBottom(2) <= chest.detailButtonY(0, 2), at);
+            assertTrue(chest.detailButtonY(0, 2) + Chest.BUTTON_HEIGHT <= chest.detailButtonY(1, 2), at);
+            assertTrue(chest.detailButtonY(1, 2) + Chest.BUTTON_HEIGHT <= chest.gridBottom(), at);
+            // Still room for the picture and name, then the two prices and what is carried.
+            assertTrue(chest.detailBottom(2) - chest.gridY() >= 24 + 3 * Chest.LINE, at);
+        }
+    }
+
+    @Test
     void theGridFillsFromTheTopLeftNineToALine() {
         Chest chest = Chest.of(320, 240);
         assertEquals(chest.gridX(), chest.cellX(0));

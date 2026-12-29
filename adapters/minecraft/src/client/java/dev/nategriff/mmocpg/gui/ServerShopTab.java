@@ -166,7 +166,7 @@ final class ServerShopTab extends ServerTab {
         ServerGateway.Trade trade = new ServerGateway.Trade(listing.subcategory(), quantity);
 
         Button buy = Button.builder(Component.literal("Buy " + quantity), b -> gateway.act(Op.BUY, trade))
-            .bounds(chest.detailX() + 4, chest.gridBottom() - 38, chest.detailWidth() - 8, Chest.BUTTON_HEIGHT)
+            .bounds(chest.detailX() + 4, chest.detailButtonY(0, 2), chest.detailWidth() - 8, Chest.BUTTON_HEIGHT)
             .build();
         addToRow(buy);
         Button sell = Button.builder(
@@ -177,7 +177,7 @@ final class ServerShopTab extends ServerTab {
                 } else {
                     gateway.act(Op.SELL, trade);
                 }
-            }).bounds(chest.detailX() + 4, chest.gridBottom() - 20, chest.detailWidth() - 8, Chest.BUTTON_HEIGHT)
+            }).bounds(chest.detailX() + 4, chest.detailButtonY(1, 2), chest.detailWidth() - 8, Chest.BUTTON_HEIGHT)
             .build();
         sell.active = listing.sellPrice() > 0 && (!fromInventory || stack != null);
         addToRow(sell);
@@ -192,7 +192,7 @@ final class ServerShopTab extends ServerTab {
                 .filter(stack -> stack.item().nativeItemId().equals(listing.nativeItemId()))
                 .mapToLong(stack -> stack.item().quantity()).sum());
         }
-        drawLines(graphics, screen, chest, ItemIcons.of(listing.nativeItemId()), listing.subcategory(), lines);
+        drawLines(graphics, screen, chest, ItemIcons.of(listing.nativeItemId()), listing.subcategory(), lines, 2);
     }
 
     @Override

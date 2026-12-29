@@ -1190,9 +1190,9 @@ public class ShopTab implements VaultTab {
             return;
         }
         String subcategory = listings.get(chosen).subcategory();
-        addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy " + selectedQuantity, chest, chest.gridBottom() - 38,
+        addTradeButton(screen, BUY_KEY_PREFIX + subcategory, "Buy " + selectedQuantity, chest, chest.detailButtonY(0, 2),
             b -> onBuyPressed(subcategory, b));
-        addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell " + selectedQuantity, chest, chest.gridBottom() - 20,
+        addTradeButton(screen, SELL_KEY_PREFIX + subcategory, "Sell " + selectedQuantity, chest, chest.detailButtonY(1, 2),
             b -> onSellPressed(subcategory, b));
     }
 
@@ -2718,6 +2718,6 @@ public class ShopTab implements VaultTab {
             lines.add("You carry " + carried);
         }
         ServerTab.drawLines(graphics, currentScreen, chest, ItemIcons.of(listing.nativeItemId()),
-            listing.subcategory(), lines);
+            listing.subcategory(), lines, 2);
     }
 }
