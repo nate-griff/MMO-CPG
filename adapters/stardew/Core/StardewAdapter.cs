@@ -52,7 +52,7 @@ public sealed partial class StardewAdapter
         this.settings = settings;
         this.deliveries = deliveries;
         this.now = now;
-        this.refuseBesideMods = MidDaySaveMods.Ids
+        this.refuseBesideMods = MidDaySaveMods.All.Select(m => m.Id)
             .Concat(refuseBesideMods ?? Array.Empty<string>())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
