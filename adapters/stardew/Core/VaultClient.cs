@@ -39,8 +39,9 @@ public sealed class VaultClient : IVaultClient, IDisposable
 
     public void Dispose() => this.http.Dispose();
 
-    public Task<VaultResult<LinkCode>> LinkStart(CancellationToken cancel = default) =>
-        this.Send(HttpMethod.Post, "/api/adapter/link/start", new { gameId = GameId }, false, null, (text, _) =>
+    public Task<VaultResult<LinkCode>> LinkStart(LinkSubject subject, CancellationToken cancel = default) =>
+        this.Send(HttpMethod.Post, "/api/adapter/link/start",
+            new { gameId = GameId, subjectId = subject.Id, subjectName = subject.Name }, false, null, (text, _) =>
             Read<LinkCode>(text) is { Code: not null, ExpiresAt: not null } link ? link : null, cancel);
 
     public Task<VaultResult<LinkGrant>> LinkPoll(string code, CancellationToken cancel = default) =>

@@ -63,7 +63,7 @@ class VaultApiClientTest {
     @Test
     void linkStartParsesCodeAndExpiry() throws IOException, InterruptedException {
         respondJson("/api/adapter/link/start", "{\"code\":\"ABCD1234\",\"expiresAt\":\"2026-08-03T12:00:00Z\"}");
-        VaultApiClient.LinkStartResponse resp = client.linkStart();
+        VaultApiClient.LinkStartResponse resp = client.linkStart("id-1", "alex");
         assertEquals("ABCD1234", resp.code());
         assertEquals("2026-08-03T12:00:00Z", resp.expiresAt());
     }
@@ -409,7 +409,8 @@ class VaultApiClientTest {
             }
         });
 
-        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class, client::linkStart);
+        VaultApiClient.VaultApiException ex = assertThrows(VaultApiClient.VaultApiException.class,
+            () -> client.linkStart("id-1", "alex"));
         assertEquals(400, ex.statusCode);
         assertTrue(ex.getMessage().contains("invalid or expired code"));
     }

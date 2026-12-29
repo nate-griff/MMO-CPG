@@ -26,7 +26,7 @@ public sealed class HandRunCheckerTests : IDisposable
     public async Task PlayingThroughPassesEveryCheck()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
-        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+        await this.game.Adapter!.LinkAsync(FakeGame.Farmer, _ => Task.CompletedTask);
 
         this.game.Adapter.SellHeld();
         this.game.Adapter.Tick();
@@ -139,7 +139,7 @@ public sealed class HandRunCheckerTests : IDisposable
     public async Task TheReportHoldsNoToken()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
-        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+        await this.game.Adapter!.LinkAsync(FakeGame.Farmer, _ => Task.CompletedTask);
 
         Assert.DoesNotContain("token", this.game.Report);
     }

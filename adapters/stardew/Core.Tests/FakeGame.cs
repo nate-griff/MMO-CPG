@@ -75,6 +75,8 @@ internal sealed class FakeGame : IGameWorld, IDisposable
 
     public SaveFile OnDisk(string farmId) => this.disk[farmId];
 
+    public static readonly LinkSubject Farmer = new("-123456789", "Robin");
+
     public static VaultSettings Linked()
     {
         var settings = new VaultSettings { BaseUrl = "https://vault.example" };

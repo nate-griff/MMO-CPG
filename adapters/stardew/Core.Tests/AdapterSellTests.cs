@@ -230,7 +230,7 @@ public sealed class AdapterSellTests : IDisposable
         await this.game.CreateFarm("Farm_1");
         this.vault.Faults = _ => Fault.None;
 
-        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+        await this.game.Adapter!.LinkAsync(FakeGame.Farmer, _ => Task.CompletedTask);
 
         Assert.NotEmpty(this.game.Adapter.Shop);
     }
@@ -405,9 +405,10 @@ public sealed class AdapterSellTests : IDisposable
     {
         await this.game.CreateFarm("Farm_1");
 
-        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+        await this.game.Adapter!.LinkAsync(FakeGame.Farmer, _ => Task.CompletedTask);
         this.game.Adapter.Tick();
 
+        Assert.Equal(FakeGame.Farmer, this.vault.LinkedAs);
         Assert.Equal(new[] { "CODE" }, this.game.LinkCodes);
         Assert.DoesNotContain(this.game.Messages, m => m.Contains("CODE"));
         Assert.Equal("token", this.game.Settings.Token);
@@ -421,10 +422,10 @@ public sealed class AdapterSellTests : IDisposable
         var adapter = this.game.Adapter!;
         var entered = new TaskCompletionSource();
 
-        var linking = adapter.LinkAsync(_ => entered.Task);
+        var linking = adapter.LinkAsync(FakeGame.Farmer, _ => entered.Task);
         adapter.Tick();
         Assert.True(adapter.HasOpenLinkCode);
-        await adapter.LinkAsync(_ => Task.CompletedTask);
+        await adapter.LinkAsync(FakeGame.Farmer, _ => Task.CompletedTask);
         adapter.Tick();
 
         Assert.Equal(new[] { "CODE", "CODE" }, this.game.LinkCodes);

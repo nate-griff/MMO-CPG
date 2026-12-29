@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using MmoCpg.Stardew.Core;
@@ -237,7 +238,13 @@ internal sealed class VaultPage : IClickableMenu
         });
     }
 
-    private void Link() => this.run(cancel => this.adapter.LinkAsync(c => Task.Delay(TimeSpan.FromSeconds(3), c), cancel));
+    private void Link()
+    {
+        // Read here, since the link itself runs off the game thread.
+        var farmer = new LinkSubject(
+            Game1.player.UniqueMultiplayerID.ToString(CultureInfo.InvariantCulture), Game1.player.Name);
+        this.run(cancel => this.adapter.LinkAsync(farmer, c => Task.Delay(TimeSpan.FromSeconds(3), c), cancel));
+    }
 
     private void CopyCode()
     {
