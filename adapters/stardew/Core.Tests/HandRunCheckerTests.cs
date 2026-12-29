@@ -108,6 +108,19 @@ public sealed class HandRunCheckerTests : IDisposable
     }
 
     [Fact]
+    public async Task AStackNoSaveHeldDoesNotPassTheQuitCheck()
+    {
+        await this.game.CreateFarm("Farm_1");
+        this.game.Add(Parsnip, 5); // harvested since the last sleep
+        this.game.Adapter!.SellHeld();
+        this.game.Adapter.Tick();
+
+        await this.Reload();
+
+        Assert.Equal("NOT YET", this.Result("Quitting before sleep gives a boxed stack back"));
+    }
+
+    [Fact]
     public async Task AStackThatCannotComeBackDoesNotRewriteTheReportEveryTick()
     {
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
