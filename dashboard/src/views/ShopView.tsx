@@ -74,10 +74,15 @@ export default function ShopView({
     <div>
       <h2>{gameName(gameId)} Resource Shop</h2>
       <GamePicker value={gameId} onChange={chooseGame} disabled={submitting} />
-      <ul>
+      <ul className="shop-list">
         {listings.map((l) => (
-          <li key={l.subcategory}>
-            {l.subcategory} — sell {l.sellPrice} / buy {l.buyPrice}{" "}
+          <li key={l.subcategory} className="shop-row">
+            <span className="shop-item">
+              <strong>{l.subcategory}</strong>
+              <span className="shop-price">
+                — sell {l.sellPrice} / buy {l.buyPrice}
+              </span>
+            </span>{" "}
             <button onClick={() => handleSell(l.subcategory)} disabled={submitting}>
               Sell 1 {l.subcategory}
             </button>{" "}
@@ -87,7 +92,7 @@ export default function ShopView({
           </li>
         ))}
       </ul>
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
     </div>
   );
 }

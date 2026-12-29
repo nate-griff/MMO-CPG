@@ -50,7 +50,7 @@ export function GamePicker({
   disabled?: boolean;
 }) {
   return (
-    <p>
+    <p className="row">
       <label htmlFor="game">Game</label>{" "}
       <select
         id="game"

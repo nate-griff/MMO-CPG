@@ -126,10 +126,10 @@ export default function CheckoutView({
           );
         })}
       </ul>
-      <button onClick={handleCheckout} disabled={selected.size === 0 || submitting}>
+      <button className="primary" onClick={handleCheckout} disabled={selected.size === 0 || submitting}>
         Start Checkout
       </button>
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
     </div>
   );
 }

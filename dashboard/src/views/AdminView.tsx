@@ -56,20 +56,25 @@ export default function AdminView() {
     };
   }, []);
 
-  if (status === "loading") return <p>Loading…</p>;
-  if (status === "denied") return <p>You don't have admin access.</p>;
+  if (status === "loading") return <p className="page-message">Loading…</p>;
+  if (status === "denied") return <p className="page-message">You don't have admin access.</p>;
   if (status === "unauthenticated")
     return (
-      <p>
-        <a href="/auth/discord/login">Log in with Discord</a>
+      <p className="signin">
+        <a className="button" href="/auth/discord/login">
+          Log in with Discord
+        </a>
       </p>
     );
-  if (status === "error") return <p>Error: {error}</p>;
+  if (status === "error") return <p className="page-message">Error: {error}</p>;
 
   return (
-    <div>
-      <h2>Admin</h2>
-      <nav>
+    <div className="admin">
+      <header className="topbar">
+        <span className="brand">MMO CPG</span>
+        <h2>Admin</h2>
+      </header>
+      <nav className="tabs">
         <button aria-pressed={tab === "vault"} onClick={() => setTab("vault")}>
           Vault
         </button>

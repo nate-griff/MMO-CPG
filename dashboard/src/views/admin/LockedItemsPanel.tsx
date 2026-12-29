@@ -51,11 +51,11 @@ export default function LockedItemsPanel() {
     }
   }
 
-  if (loading) return <p>Loading locked items…</p>;
-  if (loadError) return <p>{loadError}</p>;
+  if (loading) return <p className="panel">Loading locked items…</p>;
+  if (loadError) return <p className="panel">{loadError}</p>;
 
   return (
-    <section>
+    <section className="panel">
       <h3>Locked items</h3>
       <p>
         The vault could not tell what happened to these: it lost contact with the game, an item it sent was never seen to
@@ -65,43 +65,45 @@ export default function LockedItemsPanel() {
       {items.length === 0 ? (
         <p>No locked items.</p>
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th>Owner</th>
-              <th>Category</th>
-              <th>Subcategory</th>
-              <th>Material</th>
-              <th>Quantity</th>
-              <th>Origin game</th>
-              <th>Session</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item) => (
-              <tr key={item.id}>
-                <td title={item.ownerId}>{item.ownerUsername}</td>
-                <td>{item.category}</td>
-                <td>{item.subcategory}</td>
-                <td>{item.material}</td>
-                <td>{item.quantity}</td>
-                <td>{item.originGame}</td>
-                <td>{item.sessionId}</td>
-                <td>
-                  <button type="button" disabled={resolvingId !== null} onClick={() => handleResolve(item, "return")}>
-                    Return to vault
-                  </button>
-                  <button type="button" disabled={resolvingId !== null} onClick={() => handleResolve(item, "discard")}>
-                    Discard
-                  </button>
-                </td>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Owner</th>
+                <th>Category</th>
+                <th>Subcategory</th>
+                <th>Material</th>
+                <th>Quantity</th>
+                <th>Origin game</th>
+                <th>Session</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {items.map((item) => (
+                <tr key={item.id}>
+                  <td title={item.ownerId}>{item.ownerUsername}</td>
+                  <td>{item.category}</td>
+                  <td>{item.subcategory}</td>
+                  <td>{item.material}</td>
+                  <td>{item.quantity}</td>
+                  <td>{item.originGame}</td>
+                  <td>{item.sessionId}</td>
+                  <td>
+                    <button type="button" disabled={resolvingId !== null} onClick={() => handleResolve(item, "return")}>
+                      Return to vault
+                    </button>
+                    <button type="button" className="danger" disabled={resolvingId !== null} onClick={() => handleResolve(item, "discard")}>
+                      Discard
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-      {status && <p>{status}</p>}
+      {status && <p className="notice">{status}</p>}
     </section>
   );
 }
