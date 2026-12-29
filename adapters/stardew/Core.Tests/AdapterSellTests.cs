@@ -152,6 +152,18 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
+    public async Task LinkingFetchesThePricesAtOnce()
+    {
+        this.vault.Faults = name => name == "GetShop" ? Fault.Offline : Fault.None; // unlinked, so no prices yet
+        await this.game.CreateFarm("Farm_1");
+        this.vault.Faults = _ => Fault.None;
+
+        await this.game.Adapter!.LinkAsync(_ => Task.CompletedTask);
+
+        Assert.NotEmpty(this.game.Adapter.Shop);
+    }
+
+    [Fact]
     public async Task AStackCanBeTakenBackBeforeSleep()
     {
         await this.Box();
