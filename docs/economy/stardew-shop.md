@@ -1,6 +1,6 @@
 # Stardew Valley's shop
 
-What the Stardew shop lists and why it costs that (migration 00020, [#198](https://github.com/nate-griff/MMO-CPG/issues/198)). The seven crops it started with are unchanged ([crop pricing](crop-pricing.md)). Prices are this project's own, not the game's. Only normal quality is bought.
+What the Stardew shop lists and why it costs that (migration 00022, [#198](https://github.com/nate-griff/MMO-CPG/issues/198)). The seven crops it started with are unchanged ([crop pricing](crop-pricing.md)). Prices are this project's own, not the game's. Only normal quality is bought.
 
 ## Rules
 
@@ -11,7 +11,7 @@ What the Stardew shop lists and why it costs that (migration 00020, [#198](https
 3. **Crops follow the [crop method](crop-pricing.md#method)**: a farm tile earns about 18.6 coins per hour of real play. A crop that regrows is counted to its last harvest in the seasons it grows in.
 4. **Gems sell low**, because a crystalarium copies them with no further work. A diamond takes it five days, which is worth 22 coins on a tile by the crop method, against Minecraft's 2,200.
 5. **Crab pot catch and weeds sell for 4**, because they come with no further work.
-6. **Everything else gathered or raised is priced by how hard it is to get**, on the scale of goods the shop already had: 4 for what lies about, 13 for an ordinary fish or animal product (like Minecraft's cod), 22 and 44 for harder ones, 88 for the hardest. Tree fruit matches Minecraft's apple. These are judgement calls, not measurements.
+6. **Everything else gathered or raised is priced by how hard it is to get**, on the scale of goods the shop already had: 4 for what lies about, 13 for an ordinary fish or animal product (like Minecraft's cod), 22 and 44 for harder ones, 88 for the hardest. Tree fruit sells for 13, apart from the apple, which sells for Minecraft's 7. These are judgement calls, not measurements.
 7. **Buy price** is twice the sell price, or three times from a sell price of 100. Goods that sell for 4 buy at 10, and for 13 at 28, as their Minecraft likes do. Fire Quartz buys at 52, because a heavy furnace can turn five into twenty Refined Quartz.
 8. **Seeds cost about half what the crop sells for**, and a sapling 130.
 
@@ -60,7 +60,7 @@ Sell / buy in coins.
 
 ### Fruit
 
-Apple* 13 / 28, Apricot 13 / 28, Orange 13 / 28, Peach 13 / 28, Pomegranate 13 / 28, Cherry 13 / 28, Banana 13 / 28, Mango 13 / 28, Coconut – / 28, Salmonberry 4 / 10, Blackberry 4 / 10, Spice Berry 4 / 10, Wild Plum 4 / 10, Crystal Fruit 13 / 28.
+Apple* 7 / 28, Apricot 13 / 28, Orange 13 / 28, Peach 13 / 28, Pomegranate 13 / 28, Cherry 13 / 28, Banana 13 / 28, Mango 13 / 28, Coconut – / 28, Salmonberry 4 / 10, Blackberry 4 / 10, Spice Berry 4 / 10, Wild Plum 4 / 10, Crystal Fruit 13 / 28.
 
 ### Forage
 

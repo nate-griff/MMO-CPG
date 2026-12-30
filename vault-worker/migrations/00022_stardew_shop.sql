@@ -40,7 +40,7 @@ INSERT INTO stardew_goods VALUES
     ('(O)454', 'AncientFruit', 43, 86, 7),
     ('(O)90', 'CactusFruit', 0, 40, 5),
     ('(O)832', 'Pineapple', 47, 94, 7),
-    ('(O)613', 'Apple', 13, 28, 5),
+    ('(O)613', 'Apple', 7, 28, 3),
     ('(O)634', 'Apricot', 13, 28, 5),
     ('(O)635', 'Orange', 13, 28, 5),
     ('(O)636', 'Peach', 13, 28, 5),

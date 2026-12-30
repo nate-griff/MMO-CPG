@@ -58,7 +58,8 @@ const checksums = {
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
   "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
-  "00020_stardew_shop.sql": "d8ecf5df9c12b4fb683a08a2036877296daa79c9710e258f88c212412382f810",
+  "00020_villager_loop_prices.sql": "26055d5ba59d27528c5194080febfb362ca74f96d786e87299f3f0bc3003ce6e",
+  "00022_stardew_shop.sql": "0853695feec21641782b543b461c8273e613a7c637f3e98ca8392f9f92e292d4",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -94,6 +95,27 @@ test("Minecraft prices are those in docs/economy/initial-economy-table.csv, and 
   const table = new Map(lines.map((line) => [line[name], [Number(line[sell]), Number(line[buy])]]));
   // Migration 14 raised what these cost, to match Stardew Valley's.
   const crops = { Wheat: 62, Carrot: 30, Potato: 32, Beetroot: 22 };
+  // Migration 20 lowered what these sell for, to close villager trades.
+  const lowered = {
+    Emerald: 25,
+    EmeraldBlock: 225,
+    LapisLazuli: 30,
+    LapisBlock: 270,
+    Glowstone: 123,
+    GlowstoneDust: 30,
+    EnderPearl: 154,
+    EnderEye: 224,
+    ExperienceBottle: 92,
+    QuartzBlock: 30,
+    GoldenCarrot: 30,
+    PumpkinPie: 7,
+    Apple: 7,
+    Bread: 5,
+    CookedPorkchop: 6,
+    CookedChicken: 3,
+    Arrow: 1,
+    Charcoal: 30,
+  };
   const listings = db.all(
     `SELECT l.subcategory, l.sell_price, l.buy_price, m.base_tier FROM shop_listings l
      JOIN game_item_mappings m ON m.game_id = l.game_id AND m.category = l.category AND m.subcategory = l.subcategory
@@ -101,7 +123,8 @@ test("Minecraft prices are those in docs/economy/initial-economy-table.csv, and 
   );
   assert.equal(listings.length, 161);
   for (const { subcategory, sell_price, buy_price, base_tier } of listings) {
-    const [wantSell, wantBuy] = table.get(subcategory.toLowerCase()) ?? [];
+    const [tableSell, wantBuy] = table.get(subcategory.toLowerCase()) ?? [];
+    const wantSell = lowered[subcategory] ?? tableSell;
     assert.deepEqual([sell_price, buy_price, base_tier], [wantSell, crops[subcategory] ?? wantBuy, tierOf(wantSell)], subcategory);
   }
 });
@@ -313,8 +336,18 @@ test("a repricing leaves an administrator's prices alone", () => {
   assert.deepEqual([db.price("minecraft", "Diamond"), tier("minecraft:diamond")], [[999, 1999], 10]);
   assert.deepEqual([db.price("minecraft", "Coal"), tier("minecraft:coal")], [[4, 7], 7]);
   assert.deepEqual([db.price("minecraft", "Cobblestone"), tier("minecraft:cobblestone")], [[1, 5], 2]);
-  assert.deepEqual([db.price("minecraft", "Emerald"), tier("minecraft:emerald")], [[220, 660], 4]);
+  assert.deepEqual([db.price("minecraft", "Emerald"), tier("minecraft:emerald")], [[25, 660], 4]);
   assert.deepEqual([db.price("minecraft", "IronIngot"), tier("minecraft:iron_ingot")], [[73, 148], 8]);
+});
+
+test("a listing an administrator changed keeps its price when villager loops are closed", () => {
+  const db = open().upTo(19);
+  db.exec("UPDATE shop_listings SET buy_price = 400 WHERE game_id = 'minecraft' AND subcategory = 'PumpkinPie'");
+  db.upTo();
+  const tier = (id) => db.one("SELECT base_tier FROM game_item_mappings WHERE native_item_id = ?", id).base_tier;
+  assert.deepEqual([db.price("minecraft", "PumpkinPie"), tier("minecraft:pumpkin_pie")], [[121, 400], tierOf(121)]);
+  assert.deepEqual([db.price("minecraft", "Emerald"), tier("minecraft:emerald")], [[25, 660], tierOf(25)]);
+  assert.deepEqual(db.price("minecraft", "EmeraldBlock"), [225, 7288]);
 });
 
 test("the crop repricing leaves a crop alone in every game if one listing of it was edited", () => {
