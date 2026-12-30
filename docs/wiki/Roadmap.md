@@ -2,7 +2,7 @@
 
 Phased, not dated: sequence matters more than deadlines. Half-numbered phases were added later, so existing numbers never change.
 
-**Where things stand (2026-12-29):** Phases 0 to 1.5 are done. Phase 2 (Stardew Valley) has an early test build; nobody has yet spent coins across the two games.
+**Where things stand (2026-12-30):** Phases 0 to 1.6 are done. Phase 2 (Stardew Valley) has an early test build. A real public server and spending coins across two games are [postponed](#postponed). The [milestones](https://github.com/nate-griff/MMO-CPG/milestones) hold the issues.
 
 ## ✅ Phase 0 — Foundation
 
@@ -30,11 +30,9 @@ The same jar runs on a Fabric server. The server changes inventories itself afte
 
 An automated test runs a real client against a dedicated server over plain `http://` with the account check off. Real accounts, HTTPS, several players and a person looking at the screens are untried.
 
-## Phase 1.6 — Minecraft: unmodded clients
+## ✅ Phase 1.6 — Sign-in, shared items and hardening
 
-Let a vanilla client join a Phase 1.5 server, link with a chat command, check its balance and use the shop, through a chest screen or chat commands. Both choices are open ([Decisions](Decisions) K and L). Full item import and checkout stay with the mod.
-
-**Done when:** a vanilla player can link, check their balance and sell an item on the server.
+Released in [v0.4.2](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.4.2): sign-in with Discord, passkeys or both; one shared item list; a hardening review with a [threat model](https://github.com/nate-griff/MMO-CPG/blob/main/docs/threat-model.md); Minecraft 26.4. Unmodded clients moved to Phase 2.5.
 
 ## Phase 2 — Stardew Valley: first cross-game demo
 
@@ -44,31 +42,63 @@ A singleplayer SMAPI mod with no hosting needed. The first version sells crops a
 
 **Done when:** you sell an ore in Minecraft and spend the coins in Stardew's shop.
 
-## Phase 3 — Rust: first server-only game
+## Phase 2.5 — Minecraft: server plugin
 
-An Oxide or Carbon plugin with a resource shop. Tests the server model under PvP, and import rules that block weapons and explosives at the farm-game border.
+Runs alongside Phase 2. One dual server for vanilla and modded players: vanilla players get a vault command and a native screen, modded players keep the client mod's richer screen. The first step is proving the client mod can talk to a Paper plugin.
 
-**Done when:** coins earned in Minecraft or Stardew buy things you can build with on a Rust server.
+**Done when:** both kinds of player use the vault on one server.
 
-## Phase 4 — Fallout 4: heavy-RPG stress test
+## Phase 3 — Terraria
 
-A singleplayer F4SE / Creation Kit adapter, meant to find where the item schema breaks. Adds a shop and coins-to-caps conversion.
+A server-side adapter on TShock. Starts once Stardew Valley works well.
 
-**Done when:** Minecraft coins buy Fallout 4 materials or caps, with quest and faction items excluded.
+**Done when:** coins move to and from a Terraria server.
 
-## Phase 5 — Hardening
+## Phase 4 — Open to others
 
-Harden crash recovery with real server data, write self-hosting docs for a stranger, and start a community Discord. (The repo is already public.)
+Self-hosting (Cloudflare first-party, Docker too), backups, crash recovery, moderation and economy tuning. Parts of this have shipped already.
 
-**Done when:** someone else can self-host and run an adapter without asking a question.
+**Done when:** someone else can host it without asking questions.
 
-## Phase 5.5 — Community hosting
+## Phase 4.5 — Community hosting
 
-Let volunteers run official game servers against the one official vault: a packaged server, a proxy that hides the host's IP, community standards and attribution by Discord identity ([Decisions](Decisions) #12, G and H).
+Volunteer and always-on game servers behind one vault, their standards, and many servers that sleep when idle ([Decisions](Decisions) #12, G and H).
 
-## Phase 6 — Expansion
+**Done when:** a community member can host an official server without exposing their address.
 
-As many games as reasonably possible ([Games](Games)). Also here: the [auction house](Economy#auction-house-unscheduled), a first-person hub client (very long term), avatar portability, and federation if communities want it.
+## Phase 5 — Rust
+
+A server plugin with a resource shop. Tests the server model under PvP, and import rules that block weapons and explosives at the farm-game border.
+
+**Done when:** coins earned in another game buy building materials on a Rust server.
+
+## Phase 6 — Subnautica
+
+A singleplayer adapter with a shop.
+
+**Done when:** coins move to and from a Subnautica save without copying items on reload.
+
+## Phase 7 — Fallout 4
+
+A singleplayer adapter with a shop and coins-to-caps conversion, meant to find where the item schema breaks.
+
+**Done when:** coins from another game buy materials or caps, with quest and faction items excluded.
+
+## Phase 8 — Dune: Awakening
+
+Single player and self-hosted only, without BattlEye.
+
+**Done when:** items can be added and removed safely and coins move both ways.
+
+## Postponed
+
+A real server and spending coins across games have no date.
+
+**Done when:** you sell in one game and buy in the other on released builds.
+
+## Later, unscheduled
+
+Item transfer, the [auction house](Economy#auction-house-unscheduled), avatar portability, a first-person hub client, federation, account merging and [other games](Games).
 
 ## Not planned
 

@@ -2,93 +2,59 @@
 
 How to run your own vault. Each community runs its own; vaults don't connect to each other ([Architecture](Architecture#5-hosting--self-hosting-model)).
 
-## What you need
+The vault is one Cloudflare Worker with a SQLite Durable Object. Run it one of two ways. The repository's guides have the full steps and are the place to follow.
 
-- **Docker** with Compose.
-- **A Discord application** for login, made in the [developer portal](https://discord.com/developers/applications). You need its OAuth2 **Client ID** and **Client Secret**.
-- **A public address with TLS**, only if others will use it. `http://localhost:8080` is fine locally.
+| Way | What you need | Guide |
+|---|---|---|
+| **Cloudflare Workers** (first-party) | A Cloudflare account, a domain, a GitHub fork and a Discord application | [vault-worker/README.md](https://github.com/nate-griff/MMO-CPG/blob/main/vault-worker/README.md#deploying) |
+| **Docker**, without Cloudflare | Docker with Compose 2.18 or newer and a Discord application | [vault-worker/selfhost/README.md](https://github.com/nate-griff/MMO-CPG/blob/main/vault-worker/selfhost/README.md) |
 
-## Quick start
+On Cloudflare, pushing a `v*` tag deploys the vault. For Docker you build the image from source; none is published. Docker runs the same vault code on [workerd](https://github.com/cloudflare/workerd), which calls its on-disk storage experimental, so keep backups. Run only one container per database.
 
-1. Get the code and copy the example config:
+The older Go vault and its published Docker images stop at `v0.3.0`.
 
-   ```
-   git clone https://github.com/nate-griff/MMO-CPG.git
-   cd MMO-CPG
-   cp .env.example .env
-   ```
+## Addresses and settings
 
-2. Fill in `.env`. The vault will not start without these four:
+- A vault has two sites with **different host names**: the player dashboard (`BASE_URL`) and the [admin site](Admin-Dashboard) (`ADMIN_BASE_URL`).
+- In your [Discord application](https://discord.com/developers/applications), add `<address>/auth/discord/callback` as a redirect for both.
+- Name yourself in `ADMIN_DISCORD_IDS` (your numeric Discord user ID) or `ADMIN_PLAYER_IDS` (your account ID). With neither set, nobody is an administrator.
+- Serve both sites over HTTPS before anyone outside your own machine uses them.
+- On Cloudflare, keep Bot Fight Mode off for the player host name, or the mods are blocked. An access rule, if you add one, goes on the admin host name only.
+- Behind your own proxy (Docker), follow the [proxy notes](https://github.com/nate-griff/MMO-CPG/blob/main/vault-worker/selfhost/README.md#with-your-own-reverse-proxy): the proxy must pass the `Host` header and set the client's address, or everyone shares one rate limit.
 
-   | Variable | What it is |
-   |---|---|
-   | `DISCORD_CLIENT_ID` | From your Discord application |
-   | `DISCORD_CLIENT_SECRET` | From your Discord application. Keep it secret |
-   | `BASE_URL` | The address players type to reach the vault, such as `https://vault.example.com` |
-   | `ADMIN_BASE_URL` | The admin dashboard's address, such as `http://localhost:8081`. Required even if you never use it |
+## Accounts and signing in
 
-   Optional: `PORT` (8080), `ADMIN_PORT` (8081), `DB_PATH` (`vault.db`, stored in `/data`), `ADMIN_DISCORD_IDS`, and the two [proxy settings](#putting-it-on-the-internet).
+- Players sign in with **Discord, a passkey, or both**. A new account, either way, waits for an administrator to approve it on the **Players** tab.
+- Passkey accounts get **recovery codes** for a lost passkey.
+- The **Account** tab adds or removes passkeys, adds Discord and makes new recovery codes. These need a sign-in from the last ten minutes.
+- A player with a passkey can **unlink Discord**. The name stays, the Discord picture is removed and other browsers are signed out. An administrator named only in `ADMIN_DISCORD_IDS` adds their account ID to `ADMIN_PLAYER_IDS` first.
+- Both sites have a **Log out** button.
+- A passkey is tied to a domain, so read [Sign-in](https://github.com/nate-griff/MMO-CPG/blob/main/vault-worker/README.md#sign-in) before you change your address. Passkeys need HTTPS or `localhost`.
 
-3. In your Discord application, add the redirect `<BASE_URL>/auth/discord/callback`, exactly.
-4. Run `docker compose up --build -d`.
-5. Open `BASE_URL` and log in. `GET /healthz` returns `200` when the vault is up.
-
-Your data is one SQLite file in the `vault-data` volume. **To back up, stop the vault first,** then copy `vault.db` with any `vault.db-wal` and `vault.db-shm` beside it.
+Passkeys are covered by automated tests; they have not been tried with a real phone or password manager, or in Safari or Firefox.
 
 ## Connecting the game mods
 
 - **Minecraft:** players set your `BASE_URL` under **Vault Settings** on the title screen ([Minecraft Adapter](Minecraft-Adapter)). To let players use a dedicated server without operator rights, add it under [Game servers](Admin-Dashboard#game-servers) and follow the [server setup](https://github.com/nate-griff/MMO-CPG/blob/main/docs/minecraft-server.md).
 - **Stardew Valley:** players put your address in the mod's `config.json` ([Stardew Adapter](Stardew-Adapter#installing)).
 
-## Putting it on the internet
+Before running a public server, read [#120](https://github.com/nate-griff/MMO-CPG/issues/120): questions about Mojang's usage terms are still open. The [threat model](https://github.com/nate-griff/MMO-CPG/blob/main/docs/threat-model.md) says who the vault trusts with what.
 
-The vault serves plain HTTP. Put a reverse proxy or tunnel (Caddy, nginx, Cloudflare Tunnel) in front to terminate HTTPS and forward to `PORT`.
+## Backups
 
-- Set `BASE_URL` to the public HTTPS address and register its callback with Discord.
-- Browser writes from any other address are refused with `403`. If your proxy rewrites `Host`, make sure `BASE_URL` and `ADMIN_BASE_URL` are the addresses you actually use.
-- With the proxy on the same machine, set `PLAYER_PUBLISH=127.0.0.1:8080` so the proxy is the only way in, and `CLIENT_IP_HEADER` to the header carrying the player's address (`CF-Connecting-IP` for Cloudflare). Set the header only when nothing can bypass the proxy.
-- With the proxy on another machine, use a firewall. Note that [Docker's published ports bypass ufw](https://docs.docker.com/engine/network/packet-filtering-firewalls/).
-
-Details are in [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#self-hosting-behind-a-reverse-proxy-or-tunnel). The proxy settings have not been tried with a real tunnel.
-
-Before running a public server, read [#120](https://github.com/nate-griff/MMO-CPG/issues/120): questions about Mojang's usage terms are still open.
-
-## Exposing the admin surface
-
-The [admin dashboard](Admin-Dashboard) is **unreachable from outside the host by default**. To expose it you need all three:
-
-1. Set `ADMIN_BASE_URL` to its own hostname, such as `https://vault-admin.example.com` (not a path or port on `BASE_URL`).
-2. Add `<ADMIN_BASE_URL>/auth/discord/callback` as a second redirect on the same Discord application.
-3. Point a reverse proxy at `ADMIN_PORT`. The shipped `docker-compose.yml` publishes it on loopback only, so a proxy on another machine means editing that mapping.
-
-Then add your ID to `ADMIN_DISCORD_IDS` and restart ([getting in](Admin-Dashboard#getting-in)).
+The admin site's **Backup** tab downloads the whole vault as one file and restores it, including into a new vault, on Cloudflare or in Docker. Keep the file private. A restore takes the vault back to the moment of the file but cannot take items back out of games. Read [Backups and restore](https://github.com/nate-griff/MMO-CPG/blob/main/docs/backups.md) before your first one.
 
 ## Upgrading
 
-1. Stop the vault and back up.
-2. `git fetch`, check out the release tag and run `docker compose up --build -d`.
-3. Database changes apply at startup. To roll back, restore the backup and run the old version.
-
-Each release is also published as `ghcr.io/nate-griff/mmo-cpg-vault:<version>`; `latest` moves only on full releases.
-
-### Upgrade notes
-
-Always update the vault before the mods. Full notes are in [RELEASING.md](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
+Back up first. Update the vault before the mods; database changes apply when it starts. Read the [upgrade notes](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#upgrade-notes).
 
 | Coming from | What to know |
 |---|---|
-| `v0.2.1` | Items, coins and links are kept. A `v0.2.1` Minecraft jar still works |
-| `v0.2.0` | Crop prices change. A crop you edited, added or removed in any game keeps its old prices |
-| `v0.1.2` | Older mods keep working, but players need the new mod to use a server's vault. Stacks may take more slots. Saving the Minecraft shop may be refused until you change that crop's Stardew price too |
-| `v0.1.2-rc.2` or earlier | Update every Minecraft install. Some default prices change |
-
-The rows add up: coming from an older version, read the rows above yours too.
+| `v0.3.0` or older (Go vault) | The new vault **starts empty**: no items, coins or links carry over. Take items out of the old vault first, then set the new address in each mod and link again |
+| `v0.4.x` | A Minecraft mod release works with one Minecraft version ([which](Minecraft-Adapter#requirements)). Update the mod along with the vault, because of the [selling limits](Economy#selling-limits). Some shipped sell prices are lower, to close villager trading loops |
 
 ## Troubleshooting
 
-- **`missing required environment variables`:** fill them in `.env`. `ADMIN_BASE_URL` is the one people forget.
-- **Discord `redirect_uri` error:** the registered redirect must match `<BASE_URL>/auth/discord/callback` exactly, and `BASE_URL` must be how you reach the site.
-- **Admin page won't load or denies you:** check the three steps above and that `ADMIN_DISCORD_IDS` holds your numeric ID.
-- **Port already in use:** set `PLAYER_PUBLISH` to another port, or edit the admin mapping in `docker-compose.yml`.
-- **`CHECK constraint failed` after upgrading from before `v0.1.2-rc.2`:** a shop listing has a negative price ([fix](https://github.com/nate-griff/MMO-CPG/blob/main/RELEASING.md#v012-rc2-vault-fails-to-start-with-a-check-constraint-failed-error)).
-- **Anything else:** `docker compose logs vault`.
+- **Discord `redirect_uri` error:** the registered redirect must match `<address>/auth/discord/callback` exactly, for both addresses.
+- **The admin site denies you:** check that `ADMIN_DISCORD_IDS` holds your numeric ID, or `ADMIN_PLAYER_IDS` your account ID.
+- **Waiting for approval:** approve the account on the admin site's **Players** tab.
