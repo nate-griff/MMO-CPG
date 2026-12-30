@@ -51,6 +51,7 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByText("Welcome, tester")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
     expect(screen.getByText("No items yet.")).toBeInTheDocument();
     expect(screen.getByText("Coins: 0")).toBeInTheDocument();
     expect(screen.getByText("Vault: 0/25 slots")).toBeInTheDocument();

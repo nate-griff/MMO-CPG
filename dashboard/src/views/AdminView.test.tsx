@@ -80,6 +80,7 @@ describe("AdminView", () => {
     render(<AdminView />);
 
     expect(await screen.findByText("You don't have admin access.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeInTheDocument();
   });
 
   it("shows a generic error message on a non-403 failure", async () => {

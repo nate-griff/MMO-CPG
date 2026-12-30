@@ -16,6 +16,7 @@ import PlayersPanel from "./admin/PlayersPanel";
 import LogPanel from "./admin/LogPanel";
 import BackupPanel from "./admin/BackupPanel";
 import SignIn from "./SignIn";
+import LogOutButton from "./LogOutButton";
 import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
@@ -61,7 +62,15 @@ export default function AdminView() {
   }, []);
 
   if (status === "loading") return <p className="page-message">Loading…</p>;
-  if (status === "denied") return <p className="page-message">You don't have admin access.</p>;
+  // Logging out is how to come back as an account that has it.
+  if (status === "denied") {
+    return (
+      <div className="page-message">
+        <p>You don't have admin access.</p>
+        <LogOutButton />
+      </div>
+    );
+  }
   if (status === "unauthenticated") return <SignIn title="MMO CPG Admin" />;
   if (status === "error") return <p className="page-message">Error: {error}</p>;
 
@@ -70,6 +79,7 @@ export default function AdminView() {
       <header className="topbar">
         <span className="brand">MMO CPG</span>
         <h2>Admin</h2>
+        <LogOutButton />
       </header>
       <nav className="tabs">
         <button aria-pressed={tab === "vault"} onClick={() => setTab("vault")}>
