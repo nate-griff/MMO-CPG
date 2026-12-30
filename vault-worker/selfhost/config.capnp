@@ -34,6 +34,8 @@ const vault :Workerd.Worker = (
     (name = "DISCORD_CLIENT_ID", fromEnvironment = "DISCORD_CLIENT_ID"),
     (name = "DISCORD_CLIENT_SECRET", fromEnvironment = "DISCORD_CLIENT_SECRET"),
     (name = "ADMIN_DISCORD_IDS", fromEnvironment = "ADMIN_DISCORD_IDS"),
+    (name = "ADMIN_PLAYER_IDS", fromEnvironment = "ADMIN_PLAYER_IDS"),
+    (name = "WEBAUTHN_RP_ID", fromEnvironment = "WEBAUTHN_RP_ID"),
     (name = "VERSION", fromEnvironment = "VERSION"),
     (name = "CLIENT_ADDRESS_HEADER", fromEnvironment = "CLIENT_ADDRESS_HEADER"),
   ],

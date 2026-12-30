@@ -249,7 +249,7 @@ describe("adminApi", () => {
   });
 
   it.each([
-    { name: "adds a player", call: () => addPlayer("123"), url: "/admin/players", method: "POST" },
+    { name: "adds a player", call: () => addPlayer({ discordId: "123" }), url: "/admin/players", method: "POST" },
     { name: "removes a player", call: () => removePlayer("123"), url: "/admin/players/123", method: "DELETE" },
     {
       name: "dismisses a request",
