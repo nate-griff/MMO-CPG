@@ -46,6 +46,14 @@ The admin site downloads and restores the whole vault: see
 is not told to leave out, so a new table is backed up without further work. Add
 it to `left` there only if it holds sign-ins or one-time codes.
 
+## Moderation
+
+On the admin site's **Players** tab, **Look** shows a player's vault, coin
+history and checkouts. An administrator can suspend them there: the vault then
+refuses them on the dashboard and in games, keeps everything they have, and
+still takes back items already out in a game. **Remove** takes them off the list
+instead. Neither changes their items or coins.
+
 ## Tests
 
     npm ci

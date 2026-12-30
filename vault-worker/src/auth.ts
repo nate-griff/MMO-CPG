@@ -32,13 +32,16 @@ export function allowGame(caller: Caller, gameId: string): void {
   throw new HttpError(403, "this link is for another game");
 }
 
+export const isSuspended = (db: Db, playerId: string) =>
+  db.first("SELECT 1 AS one FROM suspensions WHERE player_id = ?", playerId) !== undefined;
+
+/** An administrator, or a player on the list who is not suspended. */
 export function isAllowed(db: Db, env: Env, playerId: string): boolean {
   const player = db.first<{ discord_id: string }>("SELECT discord_id FROM players WHERE id = ?", playerId);
   if (!player) return false;
-  return (
-    adminIds(env).has(player.discord_id) ||
-    db.first("SELECT 1 AS one FROM allowed_players WHERE discord_id = ?", player.discord_id) !== undefined
-  );
+  if (adminIds(env).has(player.discord_id)) return true;
+  if (isSuspended(db, playerId)) return false;
+  return db.first("SELECT 1 AS one FROM allowed_players WHERE discord_id = ?", player.discord_id) !== undefined;
 }
 
 export function cookie(request: Request, name: string): string {
