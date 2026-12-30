@@ -2,6 +2,7 @@
 
 The vault: one Worker and one SQLite Durable Object. It holds every player's
 items and coins, and serves the dashboard and the API that the mods use.
+It is hosted on Cloudflare, or [in a container without it](selfhost/README.md).
 
 ## Layout
 
@@ -14,6 +15,7 @@ items and coins, and serves the dashboard and the API that the mods use.
 - `migrations/`: the schema and the seeded catalog and prices, applied in order
   when the object starts. Never edit a shipped one. Only the part above
   `-- +goose Down` runs.
+- `selfhost/`: the container for hosting without Cloudflare.
 - `test-entry/`: test-only routes. It is never deployed.
 
 ## Rules for a route
@@ -66,7 +68,7 @@ also check the SQL and the arithmetic directly.
 Players sign in at `http://localhost:8080`, which is also the mods' default
 address. The admin site is the same server at `http://127.0.0.1:8080`. The data
 is in `.wrangler/`. This is for development: to host a vault for others, deploy
-it. For live reload of the dashboard, also run `npm run dev` in `../dashboard`.
+it or [run the container](selfhost/README.md). For live reload of the dashboard, also run `npm run dev` in `../dashboard`.
 
 ## Deploying
 

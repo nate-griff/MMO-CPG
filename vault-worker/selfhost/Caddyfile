@@ -1,0 +1,6 @@
+# The player address and the admin address, from .env.
+{$BASE_URL}, {$ADMIN_BASE_URL} {
+	reverse_proxy vault:8080 {
+		header_up X-Real-IP {remote_host}
+	}
+}

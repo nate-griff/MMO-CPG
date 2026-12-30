@@ -10,7 +10,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 **Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.4.1`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
-The vault runs on Cloudflare Workers. To run your own, or to try it on your machine, see [vault-worker/README.md](vault-worker/README.md).
+The vault runs on Cloudflare Workers. To run your own there, or to develop it, see [vault-worker/README.md](vault-worker/README.md). To run it in Docker without Cloudflare, see [vault-worker/selfhost/README.md](vault-worker/selfhost/README.md).
 
 Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, from `v0.2.0`; not yet tried with real accounts).
 

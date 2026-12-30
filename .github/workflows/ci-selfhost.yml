@@ -1,0 +1,56 @@
+name: Self-host CI
+
+# The container for hosting the vault without Cloudflare (vault-worker/selfhost).
+# Nothing is published, and release.yml and the deploys do not depend on it.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "vault-worker/**"
+      - "dashboard/**"
+      - "scripts/split-dashboard-dist.sh"
+      - ".github/workflows/ci-selfhost.yml"
+  push:
+    branches: [main]
+    paths:
+      - "vault-worker/**"
+      - "dashboard/**"
+      - "scripts/split-dashboard-dist.sh"
+      - ".github/workflows/ci-selfhost.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  selfhost:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: vault-worker/package-lock.json
+      - run: docker build -f vault-worker/selfhost/Dockerfile -t mmo-cpg-vault .
+      # For the test bundle and the test runner.
+      - run: npm ci
+        working-directory: vault-worker
+      - run: npm test
+        working-directory: vault-worker
+        env:
+          VAULT_IMAGE: mmo-cpg-vault
+      # The image as shipped, started the documented way.
+      - name: Start it with Compose
+        working-directory: vault-worker/selfhost
+        run: |
+          sed 's/^DISCORD_CLIENT_ID=.*/DISCORD_CLIENT_ID=ci/; s/^DISCORD_CLIENT_SECRET=.*/DISCORD_CLIENT_SECRET=ci/' env.example > .env
+          docker compose -f compose.yaml -f compose.https.yaml config --quiet
+          docker compose up -d --no-build
+          for _ in $(seq 30); do curl -sf http://localhost:8080/healthz && break; sleep 1; done
+          curl -sf http://localhost:8080/ | grep -q '<title>MMO CPG</title>'
+          curl -sf http://127.0.0.1:8080/ | grep -q 'MMO CPG Admin'
+          # The test-only routes run arbitrary SQL, so they must never ship.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/__test/sql -d '{"statements":[]}')" = 405
+      - if: failure()
+        working-directory: vault-worker/selfhost
+        run: docker compose logs

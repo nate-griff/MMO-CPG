@@ -16,7 +16,8 @@ CODE_OF_CONDUCT.md      Contributor Covenant
 AGENTS.md               this file
 RELEASING.md            version-tagging convention, what a tag publishes (see .github/workflows/release.yml)
 vault-worker/           vault service (TypeScript): a Cloudflare Worker and one SQLite Durable Object;
-                        also serves the dashboard build
+                        also serves the dashboard build. vault-worker/selfhost/ runs it in
+                        Docker without Cloudflare
 dashboard/              web dashboard (React/Vite SPA)
 adapters/
   minecraft/             Minecraft adapter (Fabric mod, Java)
@@ -31,6 +32,7 @@ docs/
   ISSUE_TEMPLATE/       bug report, feature request, game adapter proposal, design decision
   workflows/             per-area CI (ci-worker.yml, ci-dashboard.yml, ci-minecraft.yml,
                          ci-stardew.yml, each path-filtered to only run on changes to its own area),
+                         the self-hosted image's CI (ci-selfhost.yml),
                          tagged-release (release.yml), the vault's deploy (deploy-worker.yml)
                          and the dev site's deploy from main (deploy-dev.yml)
 ```
