@@ -38,7 +38,8 @@ then are back on the list, and links ended since then work again, so check the
 
 Deploy it, sign in as an administrator and restore. A new vault holds nothing, so
 it asks for no confirmation. Mods stay linked if the new vault has the same
-address.
+address. This also moves a vault between Cloudflare and
+[a self-hosted container](../vault-worker/selfhost/README.md).
 
 ## Without a backup, on Cloudflare
 
