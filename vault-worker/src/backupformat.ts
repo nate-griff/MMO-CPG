@@ -49,12 +49,15 @@ export class BadBackup extends Error {}
 
 const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
-/** The tables of the vault's own, leaving out SQLite's and Cloudflare's. */
+/**
+ * The vault's own tables. SQLite's start with sqlite_, and those Cloudflare and
+ * the local runtime add start with an underscore, such as __miniflare_do_name.
+ */
 function allTables(db: Database): string[] {
   return db
     .query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     .rows.map((row) => String(row[0]))
-    .filter((name) => !name.startsWith("sqlite_") && !name.startsWith("_cf_"));
+    .filter((name) => !name.startsWith("sqlite_") && !name.startsWith("_"));
 }
 
 export function schemaVersion(db: Database): number {
