@@ -60,7 +60,9 @@ Leave `compose.https.yaml` out and forward both host names to
   `.env`. Without it, everyone shares one rate limit.
 
 With nginx, that is `proxy_set_header Host $http_host;` and
-`proxy_set_header X-Real-IP $remote_addr;`.
+`proxy_set_header X-Real-IP $remote_addr;`. For the admin address, also set
+`client_max_body_size 32m;`: nginx refuses uploads over 1 MB by default, and a
+restore on the **Backup** tab can be up to 32 MiB.
 
 ## Back up and restore
 

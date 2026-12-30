@@ -9,3 +9,4 @@
 **/.dev.vars
 **/.env
 vault-worker/public
+**/vault-backup*
