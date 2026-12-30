@@ -100,7 +100,8 @@ counted, since its offers are random and rare.
 Sand smelted to glass and cut to panes buys an emerald from a cartographer for
 about 25 coins, which is the cheapest emerald. That is why emeralds sell for 25,
 and why goods villagers sell for emeralds (pumpkin pies, quartz blocks, bread,
-golden carrots and others) sell for little. Discounts lower the cost of a trade
-further, down to a single item, so a discounted villager can pay more than the
-rule allows. A fuller balance of the economy is still to be done.
+golden carrots and others) sell for little. What a traded block drops counts
+too: a fisherman's campfire breaks into two charcoal, so charcoal sells for 30.
+Discounts lower the cost of a trade further, down to a single item, so a
+discounted villager can pay more than the rule allows. A fuller balance of the economy is still to be done.
 

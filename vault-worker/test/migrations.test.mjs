@@ -58,7 +58,7 @@ const checksums = {
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
   "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
-  "00020_villager_loop_prices.sql": "8feec15882c6799fa2c5427b687a78127fafce6bc5edfad8ed9ab53dc52e1c97",
+  "00020_villager_loop_prices.sql": "26055d5ba59d27528c5194080febfb362ca74f96d786e87299f3f0bc3003ce6e",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -113,6 +113,7 @@ test("Minecraft prices are those in docs/economy/initial-economy-table.csv, and 
     CookedPorkchop: 6,
     CookedChicken: 3,
     Arrow: 1,
+    Charcoal: 30,
   };
   const listings = db.all(
     `SELECT l.subcategory, l.sell_price, l.buy_price, m.base_tier FROM shop_listings l

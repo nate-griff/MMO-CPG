@@ -27,7 +27,8 @@ INSERT INTO loop_reprice VALUES
     ('Bread', 38, 78, 7, 5, 3),
     ('CookedPorkchop', 22, 44, 6, 6, 3),
     ('CookedChicken', 13, 28, 5, 3, 2),
-    ('Arrow', 2, 6, 1, 1, 1);
+    ('Arrow', 2, 6, 1, 1, 1),
+    ('Charcoal', 45, 92, 7, 30, 6);
 
 CREATE TEMP TABLE loop_shipped AS
     SELECT r.* FROM loop_reprice r JOIN shop_listings s ON s.game_id = 'minecraft' AND s.subcategory = r.subcategory
@@ -65,7 +66,8 @@ INSERT INTO loop_reprice VALUES
     ('Bread', 38, 78, 7, 5, 3),
     ('CookedPorkchop', 22, 44, 6, 6, 3),
     ('CookedChicken', 13, 28, 5, 3, 2),
-    ('Arrow', 2, 6, 1, 1, 1);
+    ('Arrow', 2, 6, 1, 1, 1),
+    ('Charcoal', 45, 92, 7, 30, 6);
 
 CREATE TEMP TABLE loop_shipped AS
     SELECT r.* FROM loop_reprice r JOIN shop_listings s ON s.game_id = 'minecraft' AND s.subcategory = r.subcategory

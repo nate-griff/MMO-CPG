@@ -66,6 +66,14 @@ test("goods a villager sells for a traded emerald count too", () => {
   ]);
 });
 
+test("what a traded block drops when broken counts too", () => {
+  // Two emeralds buy a fisherman's campfire, which breaks into two charcoal.
+  const found = coinLoops("minecraft", shop({ rabbit: [6, 14], charcoal: [71, 92] }));
+  assert.deepEqual(found.map((loop) => [loop.how, loop.from, loop.to, loop.cost, loop.paid]), [
+    ["Trade to a butcher, then Trade emeralds with a fisherman, then Break a campfire", { rabbit: 8 }, { charcoal: 2 }, 112, 142],
+  ]);
+});
+
 test("a later, cheaper way replaces an earlier one", () => {
   // Nine emeralds from rabbits make a block that sells for more than they cost.
   const found = coinLoops("minecraft", shop({ rabbit: [6, 14], emerald: [55, 660], emerald_block: [1821, 7288] }));
