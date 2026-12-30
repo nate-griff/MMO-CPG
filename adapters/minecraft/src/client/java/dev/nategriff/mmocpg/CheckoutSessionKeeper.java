@@ -4,6 +4,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -181,11 +182,12 @@ public class CheckoutSessionKeeper {
     private final LinkManager linkManager;
 
     /**
-     * Sessions the linked vault does not know. Their reports are kept, because
-     * they may belong to another vault or account, but not sent again until the
-     * game restarts.
+     * Sessions whose report the linked vault will not take now: it does not know
+     * them, another game holds the claim, or it calls the report wrong. The
+     * reports are kept, because they may belong to another vault or account, but
+     * not sent again until the game restarts.
      */
-    private final Set<String> unknownToVault = ConcurrentHashMap.newKeySet();
+    private final Set<String> notSentAgain = ConcurrentHashMap.newKeySet();
 
     public CheckoutSessionKeeper(LinkManager linkManager) {
         this.linkManager = linkManager;
@@ -292,6 +294,7 @@ public class CheckoutSessionKeeper {
                 }
             }
             deliverLateReports(client, activeId);
+            releaseEarlierClaims(client);
         } catch (InterruptedException e) {
             // Re-assert rather than swallow, matching the rest of this package —
             // whatever owns this thread's interruption policy still needs it.
@@ -313,7 +316,7 @@ public class CheckoutSessionKeeper {
         PendingReconcileTracker tracker = PendingReconcileTracker.INSTANCE;
         for (String sessionId : tracker.pendingSessionIds()) {
             List<VaultApiClient.LiveItemState> states = tracker.pendingClaimedStates(sessionId);
-            if (sessionId.equals(activeId) || states == null || unknownToVault.contains(sessionId)) {
+            if (sessionId.equals(activeId) || states == null || notSentAgain.contains(sessionId)) {
                 continue;
             }
             try {
@@ -326,13 +329,45 @@ public class CheckoutSessionKeeper {
                     MmoCpgMod.LOGGER.warn("the vault gave up checkout session {} and no longer accepts what arrived "
                         + "from it; an administrator can settle anything still locked", sessionId);
                 } else {
-                    if (e.statusCode == HTTP_NOT_FOUND) {
-                        unknownToVault.add(sessionId);
+                    // 409 here is "claimed by another game client": stop, as for 400 (CON-7).
+                    if (e.statusCode == HTTP_NOT_FOUND || e.statusCode == 409 || e.statusCode == 400) {
+                        notSentAgain.add(sessionId);
                     }
                     MmoCpgMod.LOGGER.debug("late report for checkout session {} failed", sessionId, e);
                 }
             } catch (IOException e) {
                 MmoCpgMod.LOGGER.debug("late report for checkout session {} failed", sessionId, e);
+            }
+        }
+    }
+
+    /**
+     * Releases the claims an earlier run of the game asked for, or tried to
+     * release, without hearing back. Nothing was given under them, so their
+     * items go back to the vault, also if the vault has Locked them since.
+     */
+    private void releaseEarlierClaims(VaultApiClient client) throws InterruptedException {
+        PendingReconcileTracker tracker = PendingReconcileTracker.INSTANCE;
+        for (Map.Entry<String, String> claim : tracker.earlierClaims().entrySet()) {
+            String sessionId = claim.getKey();
+            // A report or a claim under way settles the session itself.
+            if (tracker.pendingClaimedStates(sessionId) != null || tracker.isClaimInFlight(sessionId)
+                    || notSentAgain.contains(sessionId)) {
+                continue;
+            }
+            try {
+                client.reconcile(sessionId, List.of(), claim.getValue());
+                tracker.clear(sessionId);
+                MmoCpgMod.LOGGER.info("returned the items of unfinished checkout session {}", sessionId);
+            } catch (VaultApiClient.VaultApiException e) {
+                // Abandoned under another claim id, or claimed by another game: nothing of ours is left.
+                if (e.isAbandonedSession() || e.statusCode == 409) {
+                    tracker.clear(sessionId);
+                } else if (e.statusCode == HTTP_NOT_FOUND) {
+                    notSentAgain.add(sessionId);
+                }
+            } catch (IOException e) {
+                MmoCpgMod.LOGGER.debug("could not release checkout session {}", sessionId, e);
             }
         }
     }

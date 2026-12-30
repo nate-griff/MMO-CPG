@@ -37,6 +37,13 @@ items and coins, and serves the dashboard and the API that the mods use.
   **Log** tab. A new admin route that writes calls `logAdmin` in its
   transaction.
 
+## Backups
+
+The admin site downloads and restores the whole vault: see
+[docs/backups.md](../docs/backups.md). `src/backupformat.ts` takes every table it
+is not told to leave out, so a new table is backed up without further work. Add
+it to `left` there only if it holds sign-ins or one-time codes.
+
 ## Moderation
 
 On the admin site's **Players** tab, **Look** shows a player's vault, coin

@@ -68,7 +68,8 @@ test("a suspended player cannot use the vault until it is lifted, and keeps ever
   const signedIn = await api("GET", `/auth/discord/callback?code=${player.discordId}&state=${state}`, {
     headers: { Cookie: `oauth_state=${state}`, "CF-Connecting-IP": `test-${player.id}` },
   });
-  assert.ok(signedIn.status < 400, String(signedIn.status));
+  assert.equal(signedIn.status, 403);
+  assert.match(signedIn.body, /Waiting for approval/);
   assert.equal(await one("SELECT discord_id FROM access_requests WHERE discord_id = ?", player.discordId), undefined);
   // Only the one made above by hand.
   assert.equal((await one("SELECT COUNT(*) AS n FROM web_sessions WHERE player_id = ?", player.id)).n, 1);

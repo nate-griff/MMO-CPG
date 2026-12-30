@@ -34,15 +34,15 @@ export function empty(status = 200, headers: Record<string, string> = {}): Respo
 export const maxBodyBytes = 1 << 20;
 export const invalidBody = () => new HttpError(400, "invalid request body");
 
-/** The request body as text, refused past 1 MiB. */
-export async function readText(request: Request): Promise<string> {
-  if (Number(request.headers.get("Content-Length") ?? 0) > maxBodyBytes) throw invalidBody();
+/** The request body as text, refused past `limit` bytes. */
+export async function readText(request: Request, limit = maxBodyBytes): Promise<string> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > limit) throw invalidBody();
   const chunks: Uint8Array[] = [];
   let size = 0;
   if (request.body) {
     for await (const chunk of request.body) {
       size += chunk.byteLength;
-      if (size > maxBodyBytes) throw invalidBody();
+      if (size > limit) throw invalidBody();
       chunks.push(chunk);
     }
   }

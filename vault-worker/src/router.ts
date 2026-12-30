@@ -1,4 +1,5 @@
 import type { Caller } from "./auth";
+import type { Database } from "./backupformat";
 import type { Db } from "./db";
 import type { Env, Surface } from "./env";
 import type { RateLimiter } from "./ratelimit";
@@ -18,6 +19,8 @@ export interface Ctx {
   url: URL;
   env: Env;
   db: Db;
+  /** The same storage, table by table, for backups. */
+  storage: Database;
   /** One SQLite transaction. Only a throw rolls it back; a return commits. No await inside. */
   tx<T>(work: () => T): T;
   /** Runs work in a transaction that is always rolled back, and returns its result. */
