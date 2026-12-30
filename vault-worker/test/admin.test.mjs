@@ -65,13 +65,14 @@ test("a wrong method on an admin route is 405", async () => {
 });
 
 const configPath = "/admin/economy-config";
-const config = (bandBaseCost) => ({ startingSlots: 10, slotsPerBand: 2, bandBaseCost, bandGrowthPercent: 10, maxSlots: 500 });
+const limits = { sellItemsPerMinute: 2000, sellItemsPerHour: 10000, sellCoinsPerHour: 500000 };
+const config = (bandBaseCost) => ({ startingSlots: 10, slotsPerBand: 2, bandBaseCost, bandGrowthPercent: 10, maxSlots: 500, ...limits });
 
 test("economy config: read, save and stale copies", async (t) => {
   const original = await send("GET", configPath);
   t.after(() => save(configPath, original.body));
   expect(original, 200);
-  assert.deepEqual(Object.keys(original.body), ["startingSlots", "slotsPerBand", "bandBaseCost", "bandGrowthPercent", "maxSlots"]);
+  assert.deepEqual(Object.keys(original.body), ["startingSlots", "slotsPerBand", "bandBaseCost", "bandGrowthPercent", "maxSlots", ...Object.keys(limits)]);
   const loaded = original.headers.get("etag");
   assert.match(loaded, /^"[0-9a-f]{64}"$/);
 
@@ -95,6 +96,7 @@ test("economy config: refused values change nothing", async () => {
   const before = await etagOf(configPath);
   const bad = [
     { startingSlots: 0 }, { slotsPerBand: 0 }, { bandBaseCost: 0 }, { bandGrowthPercent: -1 }, { maxSlots: 9 }, { maxSlots: null },
+    { sellItemsPerMinute: 0 }, { sellItemsPerHour: 1999 }, { sellCoinsPerHour: 0 },
   ];
   for (const change of bad) {
     expect(await save(configPath, { ...config(30), ...change }), 400, "invalid economy config values");

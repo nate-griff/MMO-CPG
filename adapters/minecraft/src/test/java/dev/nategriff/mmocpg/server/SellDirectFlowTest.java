@@ -86,6 +86,15 @@ class SellDirectFlowTest {
     }
 
     @Test
+    void aSaleOverTheSellingLimitIsKeptForLater() throws InterruptedException {
+        vault.on(SELL, 429, "selling limit reached");
+        FlowResult result = run(COAL);
+        assertEquals(Result.UNRESOLVED, result.result());
+        assertTrue(result.lines().get(0).contains("not taking"), result.lines().toString());
+        assertEquals(1, port.journal.size());
+    }
+
+    @Test
     void aPlayerWithoutALinkSellsNothing() throws InterruptedException {
         vault.on("/api/players/me/wallet", 403, "forbidden");
         FlowResult result = run(COAL);

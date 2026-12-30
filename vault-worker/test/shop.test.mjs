@@ -270,7 +270,11 @@ for (const [name, item] of [["buy", { subcategory: "Coal" }], ["sell", { subcate
     assert.equal(await balanceOf(player), 1000);
   });
 
-  test(`${name} takes 10,000 at once`, async () => {
+  test(`${name} takes 10,000 at once`, async (t) => {
+    // The selling limits start lower than the most one request may trade.
+    const set = (perMinute) => sql(["UPDATE economy_config SET sell_items_per_minute = ?", perMinute]);
+    await set(10_000);
+    t.after(() => set(2000));
     const { game, player } = await start({ balance: 720_000 });
     await storeCoal(game, player, 10_000);
     assert.equal((await send(game, { token: player.token, body: { ...item, quantity: 10_000 } })).status, 200);

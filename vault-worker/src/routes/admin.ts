@@ -43,6 +43,11 @@ async function readRows<T>(request: Request, read: (row: Record<string, unknown>
 
 // Economy config
 
+interface ShopPrice {
+  subcategory: string;
+  sell_price: number;
+}
+
 function loadConfig(db: Db) {
   const row = db.first<EconomyConfig>("SELECT * FROM economy_config WHERE id = 1")!;
   return {
@@ -51,25 +56,38 @@ function loadConfig(db: Db) {
     bandBaseCost: row.band_base_cost,
     bandGrowthPercent: row.band_growth_percent,
     maxSlots: row.max_slots,
+    sellItemsPerMinute: row.sell_items_per_minute,
+    sellItemsPerHour: row.sell_items_per_hour,
+    sellCoinsPerHour: row.sell_coins_per_hour,
   };
 }
 
 async function putConfig(ctx: Ctx): Promise<Response> {
   const body = await readObject(ctx.request);
   const number = (name: string) => field(body, name, isInteger) ?? 0;
+  // A save that does not name a selling limit keeps it.
+  const current = loadConfig(ctx.db);
+  const limit = (name: "sellItemsPerMinute" | "sellItemsPerHour" | "sellCoinsPerHour") =>
+    field(body, name, isInteger) ?? current[name];
   const config = {
     startingSlots: number("startingSlots"),
     slotsPerBand: number("slotsPerBand"),
     bandBaseCost: number("bandBaseCost"),
     bandGrowthPercent: number("bandGrowthPercent"),
     maxSlots: number("maxSlots"),
+    sellItemsPerMinute: limit("sellItemsPerMinute"),
+    sellItemsPerHour: limit("sellItemsPerHour"),
+    sellCoinsPerHour: limit("sellCoinsPerHour"),
   };
   if (
     config.startingSlots < 1 ||
     config.slotsPerBand < 1 ||
     config.bandBaseCost < 1 ||
     config.bandGrowthPercent < 0 ||
-    config.maxSlots < config.startingSlots
+    config.maxSlots < config.startingSlots ||
+    config.sellItemsPerMinute < 1 ||
+    config.sellItemsPerHour < config.sellItemsPerMinute ||
+    config.sellCoinsPerHour < 1
   ) {
     throw bad("invalid economy config values");
   }
@@ -80,14 +98,24 @@ async function putConfig(ctx: Ctx): Promise<Response> {
       before,
       "The economy config was changed after you loaded it, so nothing was saved. Reload it and make your changes again.",
     );
+    const dearest = ctx.db.first<ShopPrice>("SELECT subcategory, sell_price FROM shop_listings ORDER BY sell_price DESC LIMIT 1");
+    if (dearest && config.sellCoinsPerHour < dearest.sell_price) {
+      throw bad(
+        `The hourly coin limit cannot be below ${dearest.sell_price}, what the shop pays for ${dearest.subcategory}, or it could not be sold.`,
+      );
+    }
     ctx.db.run(
       `UPDATE economy_config SET starting_slots = ?, slots_per_band = ?, band_base_cost = ?,
-       band_growth_percent = ?, max_slots = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
+       band_growth_percent = ?, max_slots = ?, sell_items_per_minute = ?, sell_items_per_hour = ?,
+       sell_coins_per_hour = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
       config.startingSlots,
       config.slotsPerBand,
       config.bandBaseCost,
       config.bandGrowthPercent,
       config.maxSlots,
+      config.sellItemsPerMinute,
+      config.sellItemsPerHour,
+      config.sellCoinsPerHour,
     );
     const after = loadConfig(ctx.db);
     logAdmin(ctx, "Saved the economy config", changedFields(before, after) || "no changes");
@@ -252,6 +280,14 @@ async function putShop(ctx: Ctx): Promise<Response> {
       "The shop listings were changed after you loaded them, so nothing was saved. Reload them and make your changes again.",
     );
     checkOtherGames(ctx.db, gameId, rows);
+    const { sellCoinsPerHour } = loadConfig(ctx.db);
+    const over = rows.find((row) => row.sellPrice > sellCoinsPerHour);
+    if (over) {
+      throw bad(
+        `${JSON.stringify(over.subcategory)} could not be sold, because one pays more than the hourly coin limit of ` +
+          `${sellCoinsPerHour}. Raise the limit in the economy config first.`,
+      );
+    }
     ctx.db.run("DELETE FROM shop_listings WHERE game_id = ?", gameId);
     pruneSharedList(ctx.db);
     // A price covers every material of its subcategory, so it adds a name of
