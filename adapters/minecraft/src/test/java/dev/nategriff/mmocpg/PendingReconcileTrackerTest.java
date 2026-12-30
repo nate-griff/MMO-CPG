@@ -906,4 +906,39 @@ class PendingReconcileTrackerTest {
         assertTrue(appender.loggedWarnWithThrowable("failed to persist"),
             "a write that fails every attempt must be logged at warn with its throwable, not swallowed silently");
     }
+
+    @Test
+    void anUnresolvedClaimIsLeftForTheNextRunToReleaseNotToClaimAgain(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.markClaimInFlight("sess-1");
+        String claimId = first.claimIdFor("sess-1");
+        first.markClaimUnresolved("sess-1");
+        first.clearClaimInFlight("sess-1");
+
+        PendingReconcileTracker second = new PendingReconcileTracker(storageDir);
+
+        assertEquals(java.util.Map.of("sess-1", claimId), second.earlierClaims());
+        assertFalse(second.isClaimUnresolved("sess-1"));
+
+        second.clear("sess-1");
+        assertTrue(new PendingReconcileTracker(storageDir).earlierClaims().isEmpty());
+    }
+
+    @Test
+    void claimingAgainInTheSameRunLeavesNothingToRelease(@TempDir Path storageDir) {
+        PendingReconcileTracker first = new PendingReconcileTracker(storageDir);
+        first.markClaimUnresolved("sess-1");
+        first.markClaimInFlight("sess-1");
+
+        assertTrue(new PendingReconcileTracker(storageDir).earlierClaims().isEmpty());
+    }
+
+    @Test
+    void aClaimThatCannotBeWrittenDownIsReported(@TempDir Path dir) throws java.io.IOException {
+        // A file where the directory should be, so that nothing can be written under it.
+        Path blocked = java.nio.file.Files.writeString(dir.resolve("blocked"), "");
+
+        assertFalse(new PendingReconcileTracker(blocked).markClaimInFlight("sess-1"));
+        assertTrue(new PendingReconcileTracker(dir).markClaimInFlight("sess-1"));
+    }
 }

@@ -14,6 +14,7 @@ import GameServersPanel from "./admin/GameServersPanel";
 import RefusedModsPanel from "./admin/RefusedModsPanel";
 import PlayersPanel from "./admin/PlayersPanel";
 import LogPanel from "./admin/LogPanel";
+import BackupPanel from "./admin/BackupPanel";
 import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
@@ -29,7 +30,7 @@ type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
 // signal that the panels below will load too.
 export default function AdminView() {
   const [gameId, setGameId] = useGame();
-  const [tab, setTab] = useState<"vault" | "players" | "log">("vault");
+  const [tab, setTab] = useState<"vault" | "players" | "log" | "backup">("vault");
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
   const [economyConfig, setEconomyConfig] = useState<VersionedEconomyConfig | null>(null);
@@ -87,6 +88,9 @@ export default function AdminView() {
         <button aria-pressed={tab === "log"} onClick={() => setTab("log")}>
           Log
         </button>
+        <button aria-pressed={tab === "backup"} onClick={() => setTab("backup")}>
+          Backup
+        </button>
       </nav>
       {/* Hidden rather than unmounted, so that a look at the players keeps unsaved rows. */}
       <div hidden={tab !== "vault"}>
@@ -105,6 +109,7 @@ export default function AdminView() {
       {tab === "players" && <PlayersPanel />}
       {/* Loaded each time it is opened, so it includes changes just made. */}
       {tab === "log" && <LogPanel />}
+      {tab === "backup" && <BackupPanel />}
     </div>
   );
 }

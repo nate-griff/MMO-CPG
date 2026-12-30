@@ -232,7 +232,16 @@ public final class PendingReconcileTracker {
      */
     private final Set<String> claimInFlight = ConcurrentHashMap.newKeySet();
 
-    private final Set<String> unresolvedClaims = ConcurrentHashMap.newKeySet();
+    /** Claims the vault may hold although nothing was given, with the claim id each was made with. */
+    private final Map<String, String> unresolvedClaims = new ConcurrentHashMap<>();
+
+    /**
+     * Unresolved claims an earlier run of the game left. They are only ever
+     * released, never claimed again with the same id (SAFE-5): a new claim uses
+     * this run's id, which the vault refuses while the old one is recorded, so
+     * a release cannot take back items a new claim has given.
+     */
+    private final Map<String, String> earlierClaims = new ConcurrentHashMap<>();
 
     /**
      * When each {@link #pending} entry was recorded ({@link
@@ -293,6 +302,7 @@ public final class PendingReconcileTracker {
         Map<String, Long> claimInFlight = new LinkedHashMap<>();
         /** Absent from files written before claims had ids. */
         Map<String, String> claimIds = new LinkedHashMap<>();
+        Map<String, String> unresolved = new LinkedHashMap<>();
     }
 
     /** One {@link #pending} entry: {@link #recordFailure}'s exact list, plus when it was recorded. */
@@ -441,6 +451,13 @@ public final class PendingReconcileTracker {
                     }
                 }
             }
+            if (state.unresolved != null) {
+                for (Map.Entry<String, String> e : state.unresolved.entrySet()) {
+                    if (e.getValue() != null) {
+                        addEarlierClaim(e.getKey(), e.getValue());
+                    }
+                }
+            }
             if (state.claimIds != null) {
                 for (Map.Entry<String, String> e : state.claimIds.entrySet()) {
                     if (e.getValue() != null && (pending.containsKey(e.getKey()) || claimInFlight.contains(e.getKey()))) {
@@ -507,9 +524,10 @@ public final class PendingReconcileTracker {
      * ever sees it — see that method's own javadoc for why {@code
      * ATOMIC_MOVE} itself is never dropped as part of the retry.
      */
-    private void persistToDisk() {
+    /** @return {@code false} if the file could not be written. */
+    private boolean persistToDisk() {
         if (storageFile == null) {
-            return;
+            return true;
         }
         DiskState state = new DiskState();
         for (Map.Entry<String, List<VaultApiClient.LiveItemState>> e : pending.entrySet()) {
@@ -524,6 +542,8 @@ public final class PendingReconcileTracker {
             state.claimInFlight.put(sessionId, timestamp != null ? timestamp : System.currentTimeMillis());
         }
         state.claimIds.putAll(claimIds);
+        state.unresolved.putAll(earlierClaims);
+        state.unresolved.putAll(unresolvedClaims);
 
         try {
             Path parent = storageFile.getParent();
@@ -533,6 +553,7 @@ public final class PendingReconcileTracker {
             Path tmp = storageFile.resolveSibling(storageFile.getFileName().toString() + ".tmp");
             Files.writeString(tmp, gson.toJson(state));
             moveIntoPlace(tmp);
+            return true;
         } catch (IOException e) {
             MmoCpgMod.LOGGER.warn(
                 "PendingReconcileTracker failed to persist " + storageFile + " after "
@@ -541,6 +562,7 @@ public final class PendingReconcileTracker {
                     + "write. If this keeps happening, claim-in-flight/failed-reconcile protection across "
                     + "a relaunch is degraded.",
                 e);
+            return false;
         }
     }
 
@@ -704,9 +726,10 @@ public final class PendingReconcileTracker {
         if (sessionId == null) {
             return;
         }
-        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
+            unresolvedClaims.remove(sessionId);
+            earlierClaims.remove(sessionId);
             pending.remove(sessionId);
             pendingTimestamps.remove(sessionId);
             forgetClaimIdIfUnused(sessionId);
@@ -720,17 +743,34 @@ public final class PendingReconcileTracker {
      * Records that the vault may hold a claim on {@code sessionId} although
      * nothing was given out, for example because its answer was lost. The
      * keeper heartbeats such a session so the sweeper does not Lock its items
-     * while the player can still retry or leave the world. Kept in memory only:
-     * a process that ends takes its retry with it.
+     * while the player can still retry or leave the world. Kept on disk, so that
+     * a later run of the game can release it ({@link #earlierClaims()}).
      */
     public void markClaimUnresolved(String sessionId) {
-        if (sessionId != null) {
-            unresolvedClaims.add(sessionId);
+        if (sessionId == null) {
+            return;
+        }
+        diskLock.lock();
+        try {
+            unresolvedClaims.put(sessionId, claimIdFor(sessionId));
+            persistToDisk();
+        } finally {
+            diskLock.unlock();
         }
     }
 
+    /** Package-private so tests can stand in for an earlier run. */
+    void addEarlierClaim(String sessionId, String claimId) {
+        earlierClaims.put(sessionId, claimId);
+    }
+
+    /** The claims an earlier run left unresolved: claim id by session id. */
+    public Map<String, String> earlierClaims() {
+        return Map.copyOf(earlierClaims);
+    }
+
     public boolean isClaimUnresolved(String sessionId) {
-        return sessionId != null && unresolvedClaims.contains(sessionId);
+        return sessionId != null && unresolvedClaims.containsKey(sessionId);
     }
 
     /**
@@ -754,18 +794,21 @@ public final class PendingReconcileTracker {
      * made right before the first {@code /give} is dispatched, so it must be
      * durable on disk before that {@code /give} can possibly land, not just
      * in memory.
+     *
+     * @return {@code false} if it could not be written. Nothing may be given
+     *         then: a restart would not know of the claim (SAFE-2).
      */
-    public void markClaimInFlight(String sessionId) {
+    public boolean markClaimInFlight(String sessionId) {
         if (sessionId == null) {
-            return;
+            return true;
         }
-        unresolvedClaims.remove(sessionId);
         diskLock.lock();
         try {
+            unresolvedClaims.remove(sessionId);
             claimInFlight.add(sessionId);
             claimInFlightTimestamps.put(sessionId, System.currentTimeMillis());
             claimIds.put(sessionId, PROCESS_CLAIM_ID);
-            persistToDisk();
+            return persistToDisk();
         } finally {
             diskLock.unlock();
         }
