@@ -5,12 +5,14 @@
 // PORT_BASE (default 8700) picks the ports, so two runs can share a machine.
 // --serve starts the vault at http://127.0.0.1:PORT_BASE and waits, printing the
 // environment to use. The adapters' tests run against it.
-import { spawn } from "node:child_process";
+// VAULT_IMAGE=<image> runs the self-hosted container instead of wrangler dev.
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { containerArgs } from "./container.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const args = process.argv.slice(2);
@@ -19,6 +21,8 @@ const files = args.filter((a) => !a.startsWith("--"));
 const base = Number(process.env.PORT_BASE ?? 8700);
 const temp = mkdtempSync(join(tmpdir(), "vault-test-"));
 const children = [];
+const image = process.env.VAULT_IMAGE;
+const container = `vault-test-${base}`;
 
 // A stand-in for Discord: the code a test sends to the callback is the Discord ID,
 // but "no-id" gets an answer without one and "never-answer" gets none.
@@ -61,6 +65,7 @@ function stop() {
       process.kill(-child.pid, "SIGTERM");
     } catch {}
   }
+  if (image) spawnSync("docker", ["rm", "--force", "--volumes", container], { stdio: "ignore" });
   discord.close();
   rmSync(temp, { recursive: true, force: true });
 }
@@ -89,16 +94,22 @@ const vars = {
   ADMIN_DISCORD_IDS: "test-admin",
   FAKE_DISCORD_URL: env.FAKE_DISCORD_URL,
 };
-const server = start(
-  join(root, "node_modules", ".bin", "wrangler"),
-  [
-    "dev", "-c", "wrangler.test.jsonc", "--ip", "127.0.0.1", "--port", String(base),
-    "--inspector-port", String(base + 2), "--persist-to", join(temp, "state"),
-    "--show-interactive-dev-session=false",
-    ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]),
-  ],
-  { cwd: root, env: { ...env, WRANGLER_SEND_METRICS: "false", CI: "true" } },
-);
+if (image) {
+  env.VAULT_CONTAINER = container;
+  spawnSync("docker", ["rm", "--force", "--volumes", container], { stdio: "ignore" });
+}
+const server = image
+  ? start("docker", containerArgs({ root, temp, image, name: container, port: base, vars }), { cwd: root })
+  : start(
+      join(root, "node_modules", ".bin", "wrangler"),
+      [
+        "dev", "-c", "wrangler.test.jsonc", "--ip", "127.0.0.1", "--port", String(base),
+        "--inspector-port", String(base + 2), "--persist-to", join(temp, "state"),
+        "--show-interactive-dev-session=false",
+        ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]),
+      ],
+      { cwd: root, env: { ...env, WRANGLER_SEND_METRICS: "false", CI: "true" } },
+    );
 await ready(`${env.BASE_URL}/healthz`, server);
 
 if (serve) {

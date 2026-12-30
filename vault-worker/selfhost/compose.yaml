@@ -1,0 +1,19 @@
+# The vault on this machine, at http://localhost:8080. For an address others can
+# reach, add compose.https.yaml. See README.md.
+name: mmo-cpg-vault
+
+services:
+  vault:
+    build:
+      context: ../..
+      dockerfile: vault-worker/selfhost/Dockerfile
+    image: mmo-cpg-vault
+    env_file: .env
+    # Only this machine can connect.
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: ["vault-data:/data"]
+    init: true
+    restart: unless-stopped
+
+volumes:
+  vault-data:
