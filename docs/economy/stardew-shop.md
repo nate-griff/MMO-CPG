@@ -12,10 +12,10 @@ What the Stardew shop lists and why it costs that (migration 00020, [#198](https
 4. **Gems sell low**, because a crystalarium copies them with no further work. A diamond takes it five days, which is worth 22 coins on a tile by the crop method, against Minecraft's 2,200.
 5. **Crab pot catch and weeds sell for 4**, because they come with no further work.
 6. **Everything else gathered or raised is priced by how hard it is to get**, on the scale of goods the shop already had: 4 for what lies about, 13 for an ordinary fish or animal product (like Minecraft's cod), 22 and 44 for harder ones, 88 for the hardest. Tree fruit matches Minecraft's apple. These are judgement calls, not measurements.
-7. **Buy price** is twice the sell price, or three times from a sell price of 100. Goods that sell for 4 buy at 10, and for 13 at 28, as their Minecraft likes do.
+7. **Buy price** is twice the sell price, or three times from a sell price of 100. Goods that sell for 4 buy at 10, and for 13 at 28, as their Minecraft likes do. Fire Quartz buys at 40, because one smelts into three Refined Quartz.
 8. **Seeds cost about half what the crop sells for**, and a sapling 130.
 
-No bought good can be smelted or crafted into one that sells for more than its parts cost; a vault test holds the recipes. Selling one good in one game never pays for buying it in another.
+No bought good can be smelted or crafted into one that sells for more than its parts cost, even with coal counted as free; a vault test holds the recipes. Selling one good in one game never pays for buying it in another.
 
 Not listed: legendary fish, flowers that are only grown, cooked and artisan goods, geodes, monster drops and equipment.
 
@@ -76,7 +76,7 @@ Egg* 2 / 6, Brown Egg 2 / 6, Large Egg 4 / 10, Large Brown Egg 4 / 10, Duck Egg 
 
 ### Mining
 
-Coal* – / 72, Copper Ore – / 18, Iron Ore – / 24, Gold Ore – / 76, Iridium Ore 44 / 88, Copper Ingot* – / 104, Iron Ingot* – / 148, Gold Ingot* – / 708, Iridium Bar 240 / 720, Refined Quartz 13 / 28, Quartz* 4 / 154, Earth Crystal 4 / 10, Frozen Tear 4 / 10, Fire Quartz 4 / 10, Amethyst 4 / 10, Topaz 4 / 10, Aquamarine 13 / 28, Jade 13 / 28, Ruby 13 / 28, Emerald* 13 / 660, Diamond* 22 / 11000.
+Coal* – / 72, Copper Ore – / 18, Iron Ore – / 24, Gold Ore – / 76, Iridium Ore 44 / 88, Copper Ingot* – / 104, Iron Ingot* – / 148, Gold Ingot* – / 708, Iridium Bar 240 / 720, Refined Quartz 13 / 28, Quartz* 4 / 154, Earth Crystal 4 / 10, Frozen Tear 4 / 10, Fire Quartz 4 / 40, Amethyst 4 / 10, Topaz 4 / 10, Aquamarine 13 / 28, Jade 13 / 28, Ruby 13 / 28, Emerald* 13 / 660, Diamond* 22 / 11000.
 
 ### Building
 

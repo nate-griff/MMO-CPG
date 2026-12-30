@@ -58,7 +58,7 @@ const checksums = {
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
   "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
-  "00020_stardew_shop.sql": "24477254ec516ba051b1705cb7c438151f85051389becc989aa3b726cc48ff55",
+  "00020_stardew_shop.sql": "535c4d67c02ab3b7d28c225f195c4ab864a9317c0705f3a637af42e9cf32178e",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -187,8 +187,8 @@ test("a name two games list costs the same to buy in both", () => {
 });
 
 // Every recipe in the game that turns listed goods into another listed good the
-// shop buys back. Bars from ore, gems copied over time and crops from seeds take
-// real time; the first is here all the same.
+// shop buys back. Coal counts as free: players get it for gold or wood, so it
+// costs them no coins. Crops and gems copied over time are not here.
 test("smelting and crafting bought Stardew goods makes no coins", () => {
   const db = open().upTo();
   const recipes = [
@@ -203,7 +203,7 @@ test("smelting and crafting bought Stardew goods makes no coins", () => {
     [{ IronIngot: 2 }, "GoldIngot", 1],
   ];
   for (const [parts, made, count] of recipes) {
-    const cost = Object.entries(parts).reduce((sum, [name, n]) => sum + db.price("stardew", name)[1] * n, 0);
+    const cost = Object.entries(parts).reduce((sum, [name, n]) => sum + (name === "Coal" ? 0 : db.price("stardew", name)[1] * n), 0);
     assert.ok(db.price("stardew", made)[0] * count <= cost, made);
   }
 });

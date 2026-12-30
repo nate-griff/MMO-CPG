@@ -168,7 +168,7 @@ INSERT INTO stardew_goods VALUES
     ('(O)80', 'Quartz', 4, 154, 2),
     ('(O)86', 'EarthCrystal', 4, 10, 2),
     ('(O)84', 'FrozenTear', 4, 10, 2),
-    ('(O)82', 'FireQuartz', 4, 10, 2),
+    ('(O)82', 'FireQuartz', 4, 40, 2),
     ('(O)66', 'Amethyst', 4, 10, 2),
     ('(O)68', 'Topaz', 4, 10, 2),
     ('(O)62', 'Aquamarine', 13, 28, 5),
