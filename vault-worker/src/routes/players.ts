@@ -1,4 +1,5 @@
 // Who may use this vault: the allowlist, and the people waiting to get on it.
+import { logAdmin } from "../adminlog";
 import type { Db } from "../db";
 import { adminIds } from "../env";
 import { empty, field, HttpError, isString, json, readObject } from "../http";
@@ -117,14 +118,15 @@ function list({ db, env }: Ctx): Response {
 async function add(ctx: Ctx): Promise<Response> {
   const discordId = (field(await readObject(ctx.request), "discordId", isString) ?? "").trim();
   if (!/^[0-9]{1,32}$/.test(discordId)) throw new HttpError(400, "a Discord ID is 1 to 32 digits");
-  ctx.tx(() =>
-    ctx.db.run(
+  ctx.tx(() => {
+    const added = ctx.db.change(
       `INSERT INTO allowed_players (discord_id, added_by) VALUES (?, (SELECT discord_id FROM players WHERE id = ?))
        ON CONFLICT (discord_id) DO NOTHING`,
       discordId,
       ctx.caller!.playerId,
-    ),
-  );
+    );
+    if (added > 0) logAdmin(ctx, "Allowed a player", `Discord ID ${discordId}`);
+  });
   console.log(`admin allowed Discord ID ${discordId}`);
   return empty();
 }
@@ -142,6 +144,7 @@ function remove(ctx: Ctx): Response {
     ctx.db.run("DELETE FROM web_sessions WHERE player_id IN (SELECT id FROM players WHERE discord_id = ?)", discordId);
     // Or an approved request that was never used would be waiting again.
     ctx.db.run("DELETE FROM access_requests WHERE discord_id = ?", discordId);
+    logAdmin(ctx, "Removed a player", `Discord ID ${discordId}`);
   });
   console.log(`admin removed Discord ID ${discordId}`);
   return empty();
@@ -154,6 +157,7 @@ function dismiss(ctx: Ctx): Response {
     if (ctx.db.change("DELETE FROM access_requests WHERE discord_id = ?", discordId) === 0) {
       throw new HttpError(404, "that request is gone");
     }
+    logAdmin(ctx, "Dismissed an access request", `Discord ID ${discordId}`);
   });
   console.log(`admin dismissed the request of Discord ID ${discordId}`);
   return empty();

@@ -37,6 +37,17 @@ For any tag matching `v*`:
 - The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
 - The **vault**, deployed to Cloudflare Workers once its tests pass. Every tag goes straight to production, pre-releases included.
 
+### Checking a download
+
+Beside each jar and zip is a `.sha256` file, and the release workflow signs a record of which run of this repository built the file (a [build attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)). To check a download, with both files in one folder:
+
+```
+sha256sum -c mmo-cpg-minecraft-<version>.jar.sha256
+gh attestation verify mmo-cpg-minecraft-<version>.jar --repo <owner>/<repo>
+```
+
+The first shows the file arrived whole. The second shows this repository's workflow built it, and needs the [GitHub CLI](https://cli.github.com/). On Windows, `certutil -hashfile <file> SHA256` prints the number to compare with the `.sha256` file. Releases up to `v0.4.1` have neither.
+
 A tag is not needed to try the vault or the web pages: every push to `main` also deploys, once the tests pass, a [dev site](vault-worker/README.md#dev-site) with its own Workers and data.
 
 ## Iterating on a pre-release during active testing

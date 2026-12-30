@@ -20,6 +20,9 @@ export class VaultDO extends DurableObject<Env> {
   private readonly limiters = {
     linkStart: new RateLimiter(10_000, 5),
     serverLinkStart: new RateLimiter(10_000, 5),
+    // A mod asks every few seconds while it waits, and several may share an address.
+    linkPoll: new RateLimiter(500, 120),
+    signIn: new RateLimiter(5_000, 20),
   };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -73,6 +76,11 @@ export class VaultDO extends DurableObject<Env> {
     const swept = sweep(this.db(), this.tx, Date.now());
     if (swept > 0) console.log(`abandon sweep: flipped ${swept} stale session(s) to Abandoned`);
     if (hasSweepWork(this.db())) await this.ctx.storage.setAlarm(Date.now() + sweepIntervalMs);
+  }
+
+  /** Whether this address may try another sign-in, which makes the vault call Discord. */
+  allowSignIn(address: string): boolean {
+    return this.limiters.signIn.allow(address);
   }
 
   /** The Discord callback, after Discord has said who this is. */

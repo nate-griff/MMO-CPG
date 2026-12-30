@@ -1,7 +1,7 @@
 // Signing in with Discord, and who gets in. In test/run.mjs the code sent to
 // the callback is the Discord ID.
 import assert from "node:assert/strict";
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { adminBase, adminDiscordId, api, base, one, sql } from "./harness.mjs";
 
@@ -23,10 +23,11 @@ async function startLogin(admin) {
   return { url: new URL(response.headers.get("location")), cookie: cookies(response).oauth_state };
 }
 
-const finish = (code, state, cookie, options = {}) =>
+// Sign-ins are limited by address, so each has one of its own unless a test says.
+const finish = (code, state, cookie, { address = `test-${randomUUID()}`, ...options } = {}) =>
   api("GET", `/auth/discord/callback?${new URLSearchParams({ code, state })}`, {
     ...options,
-    headers: cookie ? { Cookie: `oauth_state=${cookie}` } : {},
+    headers: { "CF-Connecting-IP": address, ...(cookie ? { Cookie: `oauth_state=${cookie}` } : {}) },
   });
 
 async function signIn(discordId, options = {}) {
@@ -64,6 +65,15 @@ test("a callback with a missing or wrong state is refused", async () => {
     assert.equal(cookies(response).session, undefined);
   }
   assert.equal(await count("access_requests", id), 0);
+});
+
+test("sign-in callbacks are limited by address", async () => {
+  const address = "203.0.113.9";
+  const seen = [];
+  for (let i = 0; i < 25; i++) seen.push((await finish("x", "wrong", "other", { address })).status);
+  assert.deepEqual(seen.slice(0, 20), Array(20).fill(400));
+  assert.equal(seen.at(-1), 429);
+  assert.equal((await finish("x", "wrong", "other")).status, 400);
 });
 
 test("a code Discord refuses is a 502", async () => {

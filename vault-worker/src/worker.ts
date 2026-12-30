@@ -4,6 +4,7 @@
 import { cookie } from "./auth";
 import { callback, login, logoutCookie, type Endpoints } from "./discord";
 import { missingSettings, type Env, type Surface } from "./env";
+import { setSecurityHeaders } from "./headers";
 import { plain } from "./http";
 import { crossOriginAllowed } from "./origin";
 
@@ -46,6 +47,7 @@ export function makeWorker(endpoints: (env: Env) => Endpoints) {
       if (request.method !== method) return new Response(null, { status: 405 });
       if (path === "/auth/discord/login") return login(env, surface, endpoints(env));
       if (path === "/auth/discord/callback") {
+        if (!(await vault(env).allowSignIn(request.headers.get("CF-Connecting-IP") ?? ""))) return plain(429, "too many requests");
         return callback(request, env, surface, endpoints(env), (profile, previous) => vault(env).signIn(profile, previous));
       }
       const token = cookie(request, "session");
@@ -63,27 +65,34 @@ export function makeWorker(endpoints: (env: Env) => Endpoints) {
     return asset(env, surface, url, request);
   }
 
+  async function answer(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const missing = missingSettings(env);
+    if (missing.length > 0) return plain(503, `missing settings: ${missing.join(", ")}`);
+    const surface: Surface | undefined =
+      url.host === host(env.BASE_URL) ? "player" : url.host === host(env.ADMIN_BASE_URL) ? "admin" : undefined;
+    if (!surface) return plain(404, "404 page not found");
+
+    let response: Response;
+    try {
+      response = await route(request, env, surface, url);
+    } catch (error) {
+      console.error(`${request.method} ${url.pathname}: ${error}`);
+      response = plain(500, "internal error");
+    }
+    // The mods believe only an answer that carries this, so every one does.
+    response = new Response(response.body, response);
+    response.headers.set("X-Request-Keys", "1");
+    return response;
+  }
+
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
-      const url = new URL(request.url);
-      const missing = missingSettings(env);
-      if (missing.length > 0) return plain(503, `missing settings: ${missing.join(", ")}`);
-      const surface: Surface | undefined =
-        url.host === host(env.BASE_URL) ? "player" : url.host === host(env.ADMIN_BASE_URL) ? "admin" : undefined;
-      if (!surface) return plain(404, "404 page not found");
-
-      let response: Response;
-      try {
-        response = await route(request, env, surface, url);
-      } catch (error) {
-        console.error(`${request.method} ${url.pathname}: ${error}`);
-        response = plain(500, "internal error");
-      }
-      // The mods believe only an answer that carries this, so every one does.
-      response = new Response(response.body, response);
-      response.headers.set("X-Request-Keys", "1");
+      // A new Response, because the headers of a static file's answer are fixed.
+      const from = await answer(request, env);
+      const response = new Response(from.body, from);
+      setSecurityHeaders(response.headers);
       return response;
     },
   } satisfies ExportedHandler<Env>;
 }
-

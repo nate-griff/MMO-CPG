@@ -86,6 +86,7 @@ const modLink = (db: Db, code: string) =>
 
 /** 202 until the player approves, then the token, once. */
 async function pollMod(ctx: Ctx): Promise<Response> {
+  if (!ctx.limiters.linkPoll.allow(ctx.request.headers.get("CF-Connecting-IP") ?? "")) throw tooMany();
   const { code } = await readCode(ctx);
   const { db } = ctx;
   return ctx.tx(() => {

@@ -339,3 +339,20 @@ export async function dismissAccessRequest(discordId: string): Promise<void> {
   );
   if (!res.ok) throw new Error(await errorMessage(res, `DELETE access request failed: ${res.status}`));
 }
+
+// One change an administrator made, as the vault recorded it.
+export interface LogEntry {
+  id: number;
+  at: string;
+  adminDiscordId: string;
+  adminUsername: string | null;
+  action: string;
+  detail: string;
+}
+
+/** The latest changes, newest first. */
+export async function getAdminLog(): Promise<LogEntry[]> {
+  const res = checkAdminResponse(await adminFetch("/admin/log"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET log failed: ${res.status}`));
+  return res.json();
+}
