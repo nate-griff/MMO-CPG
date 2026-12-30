@@ -282,22 +282,24 @@ export interface PlayerLink {
   lastUsedAt: string | null;
 }
 
-// username and avatarUrl are empty for someone added by ID who has not signed
-// in yet.
+// An entry with no accountId is a Discord ID that has not signed in yet, and
+// username and avatarUrl may be empty for it. An account that signs in with
+// passkeys only has no discordId.
 export interface AllowedPlayer {
-  discordId: string;
-  /** Missing until they first sign in, or from an older vault. */
-  playerId?: string | null;
-  suspended?: boolean;
+  accountId: string | null;
+  discordId: string | null;
   username: string | null;
   avatarUrl: string | null;
   admin: boolean;
+  passkeys: number;
+  suspended: boolean;
   addedAt: string;
   links: PlayerLink[];
 }
 
 export interface AccessRequest {
-  discordId: string;
+  accountId: string | null;
+  discordId: string | null;
   username: string | null;
   avatarUrl: string | null;
   requestedAt: string;
@@ -320,28 +322,27 @@ export async function getPlayers(): Promise<PlayerList | null> {
   return res.json();
 }
 
-// addPlayer approves a waiting request, or adds someone who has not asked yet.
-export async function addPlayer(discordId: string): Promise<void> {
+// addPlayer approves a waiting account, or a Discord ID that has not asked yet.
+export async function addPlayer(who: { accountId: string } | { discordId: string }): Promise<void> {
   const res = checkAdminResponse(
     await adminFetch("/admin/players", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ discordId }),
+      body: JSON.stringify(who),
     }),
   );
   if (!res.ok) throw new Error(await errorMessage(res, `POST players failed: ${res.status}`));
 }
 
-export async function removePlayer(discordId: string): Promise<void> {
-  const res = checkAdminResponse(
-    await adminFetch(`/admin/players/${encodeURIComponent(discordId)}`, { method: "DELETE" }),
-  );
+// id is an account ID, or the Discord ID of someone without an account.
+export async function removePlayer(id: string): Promise<void> {
+  const res = checkAdminResponse(await adminFetch(`/admin/players/${encodeURIComponent(id)}`, { method: "DELETE" }));
   if (!res.ok) throw new Error(await errorMessage(res, `DELETE player failed: ${res.status}`));
 }
 
-export async function dismissAccessRequest(discordId: string): Promise<void> {
+export async function dismissAccessRequest(id: string): Promise<void> {
   const res = checkAdminResponse(
-    await adminFetch(`/admin/access-requests/${encodeURIComponent(discordId)}`, { method: "DELETE" }),
+    await adminFetch(`/admin/access-requests/${encodeURIComponent(id)}`, { method: "DELETE" }),
   );
   if (!res.ok) throw new Error(await errorMessage(res, `DELETE access request failed: ${res.status}`));
 }
@@ -350,7 +351,9 @@ export async function dismissAccessRequest(discordId: string): Promise<void> {
 export interface LogEntry {
   id: number;
   at: string;
-  adminDiscordId: string;
+  /** Null only for a change by someone with no account left to name. */
+  adminAccountId: string | null;
+  adminDiscordId: string | null;
   adminUsername: string | null;
   action: string;
   detail: string;

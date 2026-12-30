@@ -6,8 +6,9 @@ const maxDetail = 4_000;
 
 export function logAdmin(ctx: Ctx, action: string, detail: string): void {
   ctx.db.run(
-    `INSERT INTO admin_log (admin_discord_id, action, detail)
-     VALUES ((SELECT discord_id FROM players WHERE id = ?), ?, ?)`,
+    `INSERT INTO admin_log (admin_player_id, admin_discord_id, action, detail)
+     VALUES (?, (SELECT discord_id FROM players WHERE id = ?), ?, ?)`,
+    ctx.caller!.playerId,
     ctx.caller!.playerId,
     action,
     detail.length > maxDetail ? `${detail.slice(0, maxDetail)}…` : detail,

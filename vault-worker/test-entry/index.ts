@@ -1,7 +1,10 @@
 // TESTS ONLY. Adds routes that run any SQL, and points sign-in at a fake
 // Discord. wrangler.jsonc never builds this file.
-import { VaultDO } from "../src/vault";
+import { migrate } from "../src/backupformat";
+import { database } from "../src/db";
 import type { Env } from "../src/env";
+import { migrations } from "../src/schema.gen";
+import { VaultDO } from "../src/vault";
 import { makeWorker } from "../src/worker";
 
 export class TestVaultDO extends VaultDO {
@@ -10,6 +13,16 @@ export class TestVaultDO extends VaultDO {
       const db = this.db();
       return statements.map(([query, ...params]) => db.all(query, ...params));
     });
+  }
+
+  /** Empties this object, brings it to migration `from`, runs `seed`, then applies the rest. */
+  async testUpgrade(from: number, seed: [string, ...unknown[]][], queries: [string, ...unknown[]][]): Promise<unknown[][]> {
+    await this.ctx.storage.deleteAll();
+    const run = (upTo: number) => migrate(database(this.ctx.storage.sql), migrations, upTo, this.tx);
+    run(from);
+    this.testSql(seed);
+    run(Infinity);
+    return this.testSql(queries);
   }
 
   async testAlarm(): Promise<void> {
@@ -34,6 +47,20 @@ export default {
         const { statements } = (await request.json()) as { statements: [string, ...unknown[]][] };
         try {
           return Response.json({ results: await stub.testSql(statements) });
+        } catch (error) {
+          return new Response(String(error), { status: 500 });
+        }
+      }
+      if (path === "/__test/upgrade") {
+        const { from, seed, queries } = (await request.json()) as {
+          from: number;
+          seed: [string, ...unknown[]][];
+          queries: [string, ...unknown[]][];
+        };
+        // An object of its own, so that the vault under test is left alone.
+        const spare = vaults.get(vaults.idFromName("upgrade"));
+        try {
+          return Response.json({ results: await spare.testUpgrade(from, seed, queries) });
         } catch (error) {
           return new Response(String(error), { status: 500 });
         }

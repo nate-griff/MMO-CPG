@@ -12,11 +12,20 @@ export const maxRestoreBytes = 32 << 20;
 const summary = (t: Totals) => `${t.players} players, ${t.items} items (${t.units} in all), ${t.coins} coins`;
 
 /** Who is asking, read before a restore can take their account away. */
-const discordIdOf = (ctx: Ctx) =>
-  ctx.db.first<{ discord_id: string }>("SELECT discord_id FROM players WHERE id = ?", ctx.caller!.playerId)!.discord_id;
+const whoIs = (ctx: Ctx) => ({
+  id: ctx.caller!.playerId,
+  discordId: ctx.db.first<{ discord_id: string | null }>("SELECT discord_id FROM players WHERE id = ?", ctx.caller!.playerId)!
+    .discord_id,
+});
 
-function record(ctx: Ctx, discordId: string, action: string, detail: string): void {
-  ctx.db.run("INSERT INTO admin_log (admin_discord_id, action, detail) VALUES (?, ?, ?)", discordId, action, detail);
+function record(ctx: Ctx, who: ReturnType<typeof whoIs>, action: string, detail: string): void {
+  ctx.db.run(
+    "INSERT INTO admin_log (admin_player_id, admin_discord_id, action, detail) VALUES (?, ?, ?, ?)",
+    who.id,
+    who.discordId,
+    action,
+    detail,
+  );
 }
 
 /** Whether there is anything a restore could destroy. */
@@ -25,7 +34,7 @@ const holdsSomething = (ctx: Ctx) =>
 
 function download(ctx: Ctx): Response {
   const backup = ctx.tx(() => {
-    record(ctx, discordIdOf(ctx), "Downloaded a backup", summary(totals(ctx.storage)));
+    record(ctx, whoIs(ctx), "Downloaded a backup", summary(totals(ctx.storage)));
     return makeBackup(ctx.storage, new Date());
   });
   const name = `vault-backup-${backup.madeAt.slice(0, 19).replace(/:/g, "-")}.json`;
@@ -49,7 +58,7 @@ async function restore(ctx: Ctx): Promise<Response> {
     if (!replace && holdsSomething(ctx)) {
       throw new HttpError(409, "this vault is not empty, so nothing was restored. Say that you want to replace it.");
     }
-    const who = discordIdOf(ctx);
+    const who = whoIs(ctx);
     const had = summary(totals(ctx.storage));
     try {
       restoreBackup(ctx.storage, migrations, file);

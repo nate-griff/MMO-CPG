@@ -376,6 +376,25 @@ code {
 .signin p {
   margin: 0;
 }
+.signin-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.signin form,
+.signin .notice,
+.signin .recovery-codes,
+.signin > button {
+  margin-top: 16px;
+}
+.signin code {
+  overflow-wrap: anywhere;
+}
+.recovery-codes ul {
+  font-family: ui-monospace, monospace;
+  list-style: none;
+  padding: 0;
+}
 
 a.button {
   display: inline-block;

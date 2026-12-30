@@ -20,7 +20,7 @@ const badCode = () => new HttpError(400, "invalid or expired code");
 const validSubjectId = (id: string) => /^[A-Za-z0-9_-]{1,64}$/.test(id);
 
 /** Refuses characters that do not print, which could make a name read as something else. */
-function validDisplayName(name: string): boolean {
+export function validDisplayName(name: string): boolean {
   return name.trim() !== "" && [...name].length <= maxDisplayNameLength && /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u.test(name);
 }
 

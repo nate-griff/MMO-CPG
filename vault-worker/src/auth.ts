@@ -1,8 +1,9 @@
 // Who is calling. Everything here is synchronous.
 import type { Db } from "./db";
-import { adminIds, type Env } from "./env";
+import { isAdmin, type Env } from "./env";
 import { sha256Hex } from "./hash";
 import { HttpError } from "./http";
+import type { PlayerRow } from "./model";
 import type { Route } from "./router";
 import { sqlTime } from "./time";
 
@@ -35,13 +36,17 @@ export function allowGame(caller: Caller, gameId: string): void {
 export const isSuspended = (db: Db, playerId: string) =>
   db.first("SELECT 1 AS one FROM suspensions WHERE player_id = ?", playerId) !== undefined;
 
-/** An administrator, or a player on the list who is not suspended. */
+/** An administrator, or an approved account that is not suspended. */
 export function isAllowed(db: Db, env: Env, playerId: string): boolean {
-  const player = db.first<{ discord_id: string }>("SELECT discord_id FROM players WHERE id = ?", playerId);
+  const player = db.first<PlayerRow>("SELECT * FROM players WHERE id = ?", playerId);
   if (!player) return false;
-  if (adminIds(env).has(player.discord_id)) return true;
+  if (isAdmin(env, player)) return true;
   if (isSuspended(db, playerId)) return false;
-  return db.first("SELECT 1 AS one FROM allowed_players WHERE discord_id = ?", player.discord_id) !== undefined;
+  return (
+    player.allowed_at !== null ||
+    (player.discord_id !== null &&
+      db.first("SELECT 1 AS one FROM allowed_players WHERE discord_id = ?", player.discord_id) !== undefined)
+  );
 }
 
 export function cookie(request: Request, name: string): string {
@@ -52,8 +57,7 @@ export function cookie(request: Request, name: string): string {
   return "";
 }
 
-export function sessionPlayer(db: Db, request: Request): string | undefined {
-  const token = cookie(request, "session");
+export function sessionPlayer(db: Db, token: string): string | undefined {
   if (!token) return undefined;
   return db.first<{ player_id: string }>(
     "SELECT player_id FROM web_sessions WHERE token_hash = ? AND expires_at > ?",
@@ -80,7 +84,7 @@ function requireServer(db: Db, request: Request): { id: string; game_id: string 
 }
 
 function playerCaller(db: Db, request: Request): Caller {
-  const sessionId = sessionPlayer(db, request);
+  const sessionId = sessionPlayer(db, cookie(request, "session"));
   if (sessionId) return { playerId: sessionId, kind: "dashboard", gameId: "" };
 
   const header = request.headers.get("Authorization") ?? "";
@@ -123,12 +127,12 @@ export function authorize(db: Db, env: Env, request: Request, route: Route): { c
       return { serverId: requireServer(db, request).id };
     case "signedIn":
     case "admin": {
-      const playerId = sessionPlayer(db, request);
+      const playerId = sessionPlayer(db, cookie(request, "session"));
       if (!playerId) throw unauthorized();
       const caller: Caller = { playerId, kind: "dashboard", gameId: "" };
       if (route.access === "admin") {
-        const player = db.first<{ discord_id: string }>("SELECT discord_id FROM players WHERE id = ?", playerId);
-        if (!player || !adminIds(env).has(player.discord_id)) throw new HttpError(403, "forbidden");
+        const player = db.first<PlayerRow>("SELECT * FROM players WHERE id = ?", playerId);
+        if (!player || !isAdmin(env, player)) throw new HttpError(403, "forbidden");
       } else if (!route.allowRemoved && !isAllowed(db, env, playerId)) {
         throw unauthorized();
       }

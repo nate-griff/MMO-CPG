@@ -8,5 +8,6 @@ import { routes as link } from "./link";
 import { routes as moderation } from "./moderation";
 import { routes as players } from "./players";
 import { routes as shop } from "./shop";
+import { routes as signin } from "./signin";
 
-export const routes: Route[] = [...account, ...admin, ...backup, ...checkout, ...inventory, ...link, ...moderation, ...players, ...shop];
+export const routes: Route[] = [...account, ...admin, ...backup, ...checkout, ...inventory, ...link, ...moderation, ...players, ...shop, ...signin];

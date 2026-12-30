@@ -77,7 +77,7 @@ test("a player's live links are listed, with unknown names null", async () => {
   );
 
   const found = await playerOf(player.discordId);
-  assert.deepEqual(Object.keys(found), ["discordId", "playerId", "suspended", "username", "avatarUrl", "admin", "addedAt", "links"]);
+  assert.deepEqual(Object.keys(found), ["accountId", "discordId", "username", "avatarUrl", "admin", "passkeys", "suspended", "addedAt", "links"]);
   assert.equal(found.username, player.id);
   assert.equal(found.avatarUrl, "https://cdn.example/a.png");
   assert.equal(found.admin, false);
@@ -104,7 +104,7 @@ test("someone can be added by Discord ID before they sign in", async () => {
   expect(await send("POST", "/admin/players", { discordId: id }), 200);
   const { addedAt, ...rest } = await playerOf(id);
   assert.match(addedAt, time);
-  assert.deepEqual(rest, { discordId: id, playerId: null, suspended: false, username: null, avatarUrl: null, admin: false, links: [] });
+  assert.deepEqual(rest, { accountId: null, discordId: id, username: null, avatarUrl: null, admin: false, passkeys: 0, suspended: false, links: [] });
   assert.equal((await one("SELECT added_by FROM allowed_players WHERE discord_id = ?", id)).added_by, adminDiscordId);
 });
 
@@ -125,7 +125,7 @@ test("requests are listed until they are approved, dismissed or old", async () =
   const { requestedAt, lastAttemptAt, ...rest } = await requestOf(approved);
   assert.match(requestedAt, time);
   assert.match(lastAttemptAt, time);
-  assert.deepEqual(rest, { discordId: approved, username: "Ann", avatarUrl: "https://cdn.example/ann.png" });
+  assert.deepEqual(rest, { accountId: null, discordId: approved, username: "Ann", avatarUrl: "https://cdn.example/ann.png" });
   assert.equal(await requestOf(old), undefined);
   assert.equal(await playerOf(approved), undefined);
 
@@ -175,7 +175,7 @@ test("removing one player leaves the others signed in", async () => {
 });
 
 test("an administrator cannot be removed", async () => {
-  const message = "an administrator cannot be removed here: take them out of ADMIN_DISCORD_IDS first";
+  const message = "an administrator cannot be removed here: take them out of ADMIN_DISCORD_IDS or ADMIN_PLAYER_IDS first";
   expect(await send("DELETE", `/admin/players/${adminDiscordId}`), 400, message);
   assert.equal((await playerOf(adminDiscordId)).admin, true);
 });

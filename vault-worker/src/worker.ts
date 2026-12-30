@@ -1,11 +1,13 @@
 // The front of the vault: picks the surface by hostname, refuses cross-site
-// writes, runs the Discord sign-in, passes API calls to the object and serves
+// writes, runs the Discord sign-in, passes sign-ins and API calls to the object and serves
 // the two dashboard apps.
 import { cookie } from "./auth";
-import { callback, login, logoutCookie, type Endpoints } from "./discord";
-import { missingSettings, type Env, type Surface } from "./env";
+import { linkStatePrefix } from "./accounts";
+import { authorization, callback, login, logoutCookie, type Endpoints } from "./discord";
+import { baseUrl, missingSettings, type Env, type Surface } from "./env";
+import { randomHex } from "./hash";
 import { setSecurityHeaders } from "./headers";
-import { plain } from "./http";
+import { json, plain } from "./http";
 import { crossOriginAllowed } from "./origin";
 
 const host = (value: string) => {
@@ -30,12 +32,27 @@ async function asset(env: Env, surface: Surface, url: URL, request: Request): Pr
 export function makeWorker(endpoints: (env: Env) => Endpoints) {
   async function route(request: Request, env: Env, surface: Surface, url: URL): Promise<Response> {
     const path = url.pathname;
-    const baseUrl = surface === "admin" ? env.ADMIN_BASE_URL : env.BASE_URL;
-    if (!crossOriginAllowed(request, baseUrl)) return plain(403, "cross-origin request refused");
+    if (!crossOriginAllowed(request, baseUrl(env, surface))) return plain(403, "cross-origin request refused");
 
     if (path === "/healthz" && surface === "player") {
       if (request.method !== "GET") return new Response(null, { status: 405 });
       return new Response("ok", { headers: { "X-Vault-Version": env.VERSION ?? "dev" } });
+    }
+    // Lets the admin site, on its own host name, use passkeys made for the player site.
+    if (path === "/.well-known/webauthn" && request.method === "GET") {
+      return json({ origins: [new URL(env.BASE_URL).origin, new URL(env.ADMIN_BASE_URL).origin] });
+    }
+    if (path === "/auth/discord/link" && surface === "player") {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const state = linkStatePrefix + randomHex(16);
+      const refused = await vault(env).startDiscordLink(cookie(request, "session"), state);
+      if (refused) return plain(refused.status, refused.error);
+      const { url: to, cookie: stateCookie } = authorization(env, surface, endpoints(env), state);
+      // Not a redirect: the content security policy stops a form that leads off the site.
+      return json({ url: to }, 200, { "Set-Cookie": stateCookie });
+    }
+    if (path.startsWith("/auth/passkey/") || path === "/auth/recovery") {
+      return (await vault(env).handle(request, surface)) ?? plain(404, "404 page not found");
     }
     const authRoutes: Record<string, string> = {
       "/auth/discord/login": "GET",
@@ -48,7 +65,9 @@ export function makeWorker(endpoints: (env: Env) => Endpoints) {
       if (path === "/auth/discord/login") return login(env, surface, endpoints(env));
       if (path === "/auth/discord/callback") {
         if (!(await vault(env).allowSignIn(request.headers.get("CF-Connecting-IP") ?? ""))) return plain(429, "too many requests");
-        return callback(request, env, surface, endpoints(env), (profile, previous) => vault(env).signIn(profile, previous));
+        return callback(request, env, surface, endpoints(env), (profile, previousToken, state) =>
+          vault(env).finishDiscord({ profile, previousToken, state }),
+        );
       }
       const token = cookie(request, "session");
       if (token) await vault(env).signOut(token);

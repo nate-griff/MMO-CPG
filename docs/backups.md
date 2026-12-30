@@ -9,8 +9,9 @@ On the admin site, open **Backup** and choose **Download backup**. You get one
 JSON file.
 
 - Keep it private: it names every player and their Discord ID. It holds no
-  passwords or secrets, only hashes of the links that mods and game servers use.
-- Sign-ins and one-time link codes are left out.
+  passwords or secrets, only hashes of the links that mods and game servers use
+  and of recovery codes, and the public halves of passkeys.
+- Open sign-ins and one-time link codes are left out.
 - Do it before every update, and on whatever schedule you can live with losing:
   a restore takes the vault back to the moment of the file.
 
@@ -20,7 +21,8 @@ JSON file.
    shows with the vault's.
 2. If the vault holds anything, type `replace`. A copy of the vault as it is now
    downloads first, so a restore of the wrong file can be undone.
-3. Choose **Restore**, then sign in again.
+3. Choose **Restore**, then sign in again. An administrator without Discord
+   can only do that if the file holds their passkey.
 4. Check the totals on the **Backup** tab, and look at the locked items on the
    **Vault** tab: whatever was checked out when the file was made ends up there.
 

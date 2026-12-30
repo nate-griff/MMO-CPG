@@ -37,7 +37,9 @@ export default function LogPanel() {
               {entries.map((entry) => (
                 <tr key={entry.id}>
                   <td>{new Date(entry.at).toLocaleString()}</td>
-                  <td title={entry.adminDiscordId}>{entry.adminUsername || entry.adminDiscordId}</td>
+                  <td title={entry.adminDiscordId || entry.adminAccountId || undefined}>
+                    {entry.adminUsername || entry.adminDiscordId || entry.adminAccountId}
+                  </td>
                   <td>{entry.action}</td>
                   <td>{entry.detail}</td>
                 </tr>

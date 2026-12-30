@@ -18,6 +18,7 @@ function textResponse(text: string, status: number) {
 }
 
 const admin = {
+  accountId: "acc-boss",
   discordId: "100",
   username: "boss",
   avatarUrl: "https://cdn.discordapp.com/avatars/100/a.png",
@@ -26,6 +27,7 @@ const admin = {
   links: [],
 };
 const miner = {
+  accountId: "acc-miner",
   discordId: "200",
   username: "miner",
   avatarUrl: null,
@@ -53,6 +55,7 @@ const miner = {
   ],
 };
 const request = {
+  accountId: null,
   discordId: "300",
   username: "newcomer",
   avatarUrl: "",
@@ -101,7 +104,7 @@ describe("PlayersPanel", () => {
     render(<PlayersPanel />);
 
     const row = (await screen.findByText("boss")).closest("tr")!;
-    expect(within(row).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: /remove/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Remove miner" })).toBeInTheDocument();
   });
 
@@ -138,6 +141,24 @@ describe("PlayersPanel", () => {
     expect(calledUrl).toBe(url);
     expect(init.method).toBe(method);
     if (method === "POST") expect(JSON.parse(init.body)).toEqual({ discordId: "300" });
+  });
+
+  it("approves a passkey account by its account ID", async () => {
+    const user = userEvent.setup();
+    const passkeyRequest = { ...request, accountId: "acc-new", discordId: null };
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => jsonResponse({ players: [], requests: [passkeyRequest] }))
+      .mockImplementationOnce(() => textResponse("", 200))
+      .mockImplementationOnce(() => jsonResponse({ players: [], requests: [] }));
+    globalThis.fetch = fetchMock;
+
+    render(<PlayersPanel />);
+    expect(await screen.findByText("acc-new")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve newcomer" }));
+
+    expect(await screen.findByText("Approved newcomer.")).toBeInTheDocument();
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ accountId: "acc-new" });
   });
 
   it("adds a player by Discord ID", async () => {
@@ -188,7 +209,7 @@ describe("PlayersPanel", () => {
     expect(confirmSpy).toHaveBeenCalledWith(expect.stringMatching(/items and coins are kept/));
     expect(await screen.findByText("Removed miner.")).toBeInTheDocument();
     expect(screen.queryByText("miner")).not.toBeInTheDocument();
-    expect(fetchMock.mock.calls[1][0]).toBe("/admin/players/200");
+    expect(fetchMock.mock.calls[1][0]).toBe("/admin/players/acc-miner");
     expect(fetchMock.mock.calls[1][1].method).toBe("DELETE");
   });
 

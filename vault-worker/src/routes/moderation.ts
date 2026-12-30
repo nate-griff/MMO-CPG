@@ -1,7 +1,7 @@
 // Looking at one player's vault and history, and suspending them.
 import { logAdmin } from "../adminlog";
 import type { Db } from "../db";
-import { adminIds } from "../env";
+import { isAdmin } from "../env";
 import { empty, field, HttpError, isString, json, readObject } from "../http";
 import type { ItemRow, PlayerRow } from "../model";
 import type { Ctx, Route } from "../router";
@@ -110,7 +110,7 @@ async function suspend(ctx: Ctx): Promise<Response> {
   if ([...reason].length > maxReasonLength) throw new HttpError(400, `a reason is at most ${maxReasonLength} characters`);
   ctx.tx(() => {
     const player = findPlayer(ctx.db, ctx.params.id!);
-    if (adminIds(ctx.env).has(player.discord_id)) throw new HttpError(400, "an administrator cannot be suspended");
+    if (isAdmin(ctx.env, player)) throw new HttpError(400, "an administrator cannot be suspended");
     ctx.db.run(
       "INSERT INTO suspensions (player_id, reason) VALUES (?, ?) ON CONFLICT (player_id) DO UPDATE SET reason = excluded.reason",
       player.id,

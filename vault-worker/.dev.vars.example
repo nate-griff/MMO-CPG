@@ -10,3 +10,8 @@ DISCORD_CLIENT_SECRET=
 
 # Your own Discord user ID. Comma separated for more than one.
 ADMIN_DISCORD_IDS=
+
+# Optional. Account IDs of administrators who sign in with a passkey only.
+# ADMIN_PLAYER_IDS=
+# Optional. The domain passkeys are made for; the player site's host name if unset.
+# WEBAUTHN_RP_ID=

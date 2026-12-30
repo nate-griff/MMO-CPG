@@ -1,3 +1,5 @@
+import { makePasskey } from "./passkey";
+
 export interface Player {
   id: string;
   username: string;
@@ -252,4 +254,53 @@ export function sellShopItem(
   quantity: number,
 ): Promise<{ balance: number }> {
   return shopTransact(`/api/shop/${gameId}/sell`, subcategory, quantity);
+}
+
+// The ways this account signs in.
+
+export interface Passkey {
+  id: string;
+  name: string;
+  domain: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface SignInMethods {
+  discord: boolean;
+  passkeys: Passkey[];
+  recoveryCodesLeft: number;
+}
+
+async function accountCall(path: string, method: string, body?: unknown): Promise<Response> {
+  const res = await apiFetch(path, {
+    method,
+    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  if (!res.ok) throw new Error((await res.text()).trim() || `${method} ${path} failed: ${res.status}`);
+  return res;
+}
+
+export async function getSignInMethods(): Promise<SignInMethods> {
+  return (await accountCall("/api/players/me/sign-in", "GET")).json();
+}
+
+/** Returns recovery codes with an account's first passkey, and none after. */
+export async function addPasskey(name: string): Promise<string[]> {
+  const options = await (await accountCall("/api/players/me/passkeys/start", "POST")).json();
+  const passkey = await makePasskey(options);
+  return (await (await accountCall("/api/players/me/passkeys", "POST", { ...passkey, name })).json()).recoveryCodes;
+}
+
+export async function removePasskey(id: string): Promise<void> {
+  await accountCall(`/api/players/me/passkeys/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function newRecoveryCodes(): Promise<string[]> {
+  return (await (await accountCall("/api/players/me/recovery-codes", "POST")).json()).recoveryCodes;
+}
+
+/** Discord's page that adds it to this account. */
+export async function startDiscordLink(): Promise<string> {
+  return (await (await accountCall("/auth/discord/link", "POST")).json()).url;
 }

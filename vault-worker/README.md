@@ -7,6 +7,8 @@ It is hosted on Cloudflare, or [in a container without it](selfhost/README.md).
 ## Layout
 
 - `src/worker.ts`: hosts, cross-site check, sign-in, static dashboard apps.
+- `src/accounts.ts`, `src/discord.ts`, `src/webauthn.ts`: accounts and the two
+  ways to sign in. The passkey routes are in `src/routes/signin.ts`.
 - `src/vault.ts`: the Durable Object. It owns the database.
 - `src/forward.ts`: the dev site's admin address. Production does not use it.
 - `src/routes/`: one file per area, each exporting `routes`.
@@ -26,13 +28,32 @@ It is hosted on Cloudflare, or [in a container without it](selfhost/README.md).
 - Released mods read the error text, status codes and JSON field names, so do not
   change them.
 
+## Sign-in
+
+An account signs in with Discord, with passkeys, or with both. A new one waits
+for an administrator either way. Recovery codes cover a lost passkey.
+
+A passkey is tied to a domain: `WEBAUTHN_RP_ID`, or the player site's host name.
+The admin site has another host name, so the vault lists both sites at
+`/.well-known/webauthn` (Related Origin Requests). Chrome, Safari and Firefox
+152 or newer read it. Where `WEBAUTHN_RP_ID` is a domain above both sites, no
+browser needs the list. Changing the domain leaves existing passkeys working
+only while the old address still serves the list with the new site in it, so
+keep the old one up until players have added new passkeys.
+
+Passkeys need HTTPS or `localhost`, so the admin site at `127.0.0.1` in local
+development signs in with Discord only.
+
+An administrator without Discord is named by account ID. Make the account on the
+player site, copy the ID it shows into `ADMIN_PLAYER_IDS`, deploy, then sign in.
+
 ## Headers, limits and the admin log
 
 - Every answer carries the headers in `src/headers.ts`, including a content
   security policy. A page that loads anything from another site needs that site
   added there.
-- Link codes, a mod's polling and sign-in callbacks are limited by client
-  address, read from `CF-Connecting-IP`. Cloudflare sets it. A vault run without
+- Link codes, a mod's polling, sign-ins and new passkey accounts are limited by
+  client address, read from `CF-Connecting-IP`. Cloudflare sets it. A vault run without
   Cloudflare must have its proxy set that header, and overwrite any the client
   sent, or all clients share one allowance.
 - Every change on the admin site is recorded in `admin_log`, shown on its
@@ -107,6 +128,8 @@ Cloudflare dashboard, since the next deploy replaces them.
 | `CLOUDFLARE_ACCOUNT_ID` | variable | The account to deploy to |
 | `DISCORD_CLIENT_SECRET` | secret | The Discord application's client secret |
 | `ADMIN_DISCORD_IDS` | secret | Administrators' Discord user IDs, comma separated |
+| `ADMIN_PLAYER_IDS` | variable | Optional: account IDs of administrators without Discord |
+| `WEBAUTHN_RP_ID` | variable | Optional: the passkey domain, if not the player host name |
 | `CLOUDFLARE_API_TOKEN` | secret | Token from the "Edit Cloudflare Workers" template, limited to one account and one zone |
 
 Before the first deploy:
@@ -149,6 +172,7 @@ Before the first deploy:
 - Allow only `main` to use the `dev` environment.
 
 There is no Cloudflare Access rule in front of the admin address: only the
-Discord IDs in `ADMIN_DISCORD_IDS` get in. A token from the template can also
+accounts in `ADMIN_DISCORD_IDS` or `ADMIN_PLAYER_IDS` get in. `ADMIN_PLAYER_IDS`
+and `WEBAUTHN_RP_ID` are optional here too. A token from the template can also
 change the production Worker. After the first deploy, it can be replaced by one
 scoped to the two dev Workers only.

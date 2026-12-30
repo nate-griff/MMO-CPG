@@ -41,6 +41,8 @@ npx wrangler deploy --config wrangler.devsite.jsonc ${DRY_RUN:+--dry-run} \
   --var "BASE_URL:https://$player" \
   --var "ADMIN_BASE_URL:https://$admin" \
   --var "DISCORD_CLIENT_ID:$DISCORD_CLIENT_ID" \
+  --var "ADMIN_PLAYER_IDS:${ADMIN_PLAYER_IDS:-}" \
+  --var "WEBAUTHN_RP_ID:${WEBAUTHN_RP_ID:-}" \
   --var "VERSION:$VERSION" \
   --secrets-file "$secrets"
 
