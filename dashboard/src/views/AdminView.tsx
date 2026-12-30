@@ -7,6 +7,7 @@ import {
 } from "../adminApi";
 import EconomyConfigPanel from "./admin/EconomyConfigPanel";
 import ShopListingsPanel from "./admin/ShopListingsPanel";
+import CoinLoopsPanel from "./admin/CoinLoopsPanel";
 import ItemCatalogPanel from "./admin/ItemCatalogPanel";
 import LockedItemsPanel from "./admin/LockedItemsPanel";
 import GameServersPanel from "./admin/GameServersPanel";
@@ -95,6 +96,7 @@ export default function AdminView() {
         <GamePicker value={gameId} onChange={setGameId} />
         {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
         <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
+        <CoinLoopsPanel key={`loops-${gameId}`} gameId={gameId} />
         <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
         <LockedItemsPanel />
         <GameServersPanel />

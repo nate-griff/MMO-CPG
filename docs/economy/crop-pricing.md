@@ -80,3 +80,14 @@ Read on 2026-12-28.
 - Minecraft random ticks and growth chance: <https://mccalc.wiki/guides/crop-growth-mechanics>, <https://minecraftnerds.com/redstone-farms/crop-growth-random-tick-math/>. The beetroot time here is worked from the game's two rolls (advance on 2 of 3 random ticks, then the usual 1/3); the second page gives a figure twice as long.
 - Minecraft drops: <https://minecraft.fandom.com/wiki/Carrot>, <https://minecraft.fandom.com/wiki/Potato>
 - Minecraft stem fruit: <https://chunkbase.com/tutorials/theory/melon-pumpkin-growth> (written for an old version)
+
+## Coin loops
+
+The **Coin loops** check on the admin site lists crafts and villager trades that
+turn bought goods into more coins than they cost, at the saved prices
+(`vault-worker/src/coinloops.ts`). At the shipped prices no craft does. Eleven
+villager trades do, all because the shop pays 220 for the emerald a villager
+gives. A sell price of 55 or less for emeralds, and nine times that or less for
+emerald blocks, closes them at full villager prices. Discounts lower the cost of
+a trade further, down to a single item.
+

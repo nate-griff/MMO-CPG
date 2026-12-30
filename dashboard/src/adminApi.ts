@@ -356,3 +356,18 @@ export async function getAdminLog(): Promise<LogEntry[]> {
   if (!res.ok) throw new Error(await errorMessage(res, `GET log failed: ${res.status}`));
   return res.json();
 }
+
+/** A craft or trade in the game that pays more coins than its ingredients cost. */
+export interface CoinLoop {
+  how: string;
+  from: Record<string, number>;
+  to: Record<string, number>;
+  cost: number;
+  paid: number;
+}
+
+export async function getCoinLoops(gameId: string): Promise<CoinLoop[]> {
+  const res = checkAdminResponse(await adminFetch(`/admin/shop/${gameId}/loops`));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET loops failed: ${res.status}`));
+  return ((await res.json()) as { loops: CoinLoop[] }).loops;
+}

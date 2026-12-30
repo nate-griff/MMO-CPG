@@ -2,6 +2,7 @@
 // items, game servers and refused mods. Every change goes in the admin log.
 import { changedFields, changedRows, logAdmin } from "../adminlog";
 import { pruneSharedList, sharedList, type ItemName, type Mapping } from "../catalog";
+import { coinLoops, type Price } from "../coinloops";
 import type { Db } from "../db";
 import type { EconomyConfig } from "../economy";
 import { newToken, sha256Hex } from "../hash";
@@ -280,6 +281,23 @@ async function putShop(ctx: Ctx): Promise<Response> {
   });
 }
 
+/** Crafts and trades in the game that turn shop goods into more coins than they cost. */
+function loops(ctx: Ctx): Response {
+  const gameId = ctx.params.gameId!;
+  const prices = new Map(
+    ctx.db
+      .all<{ native_item_id: string; sell: number; buy: number }>(
+        `SELECT m.native_item_id, l.sell_price AS sell, l.buy_price AS buy
+         FROM game_item_mappings m JOIN shop_listings l
+           ON l.game_id = m.game_id AND l.category = m.category AND l.subcategory = m.subcategory
+         WHERE m.game_id = ? AND m.material = ''`,
+        gameId,
+      )
+      .map((row): [string, Price] => [row.native_item_id.replace(/^minecraft:/, ""), row]),
+  );
+  return json({ loops: coinLoops(gameId, (item) => prices.get(item)) });
+}
+
 // Locked items: ones the sweep set aside when it lost contact with their game.
 // Only an administrator may settle them, because the player may still hold the
 // item in the game.
@@ -468,6 +486,7 @@ export const routes: Route[] = [
   { ...admin, method: "PUT", path: "/admin/game-item-mappings/:gameId", handler: putCatalog },
   { ...admin, method: "GET", path: "/admin/shop/:gameId", handler: (ctx) => tagged(loadShop(ctx.db, ctx.params.gameId!)) },
   { ...admin, method: "PUT", path: "/admin/shop/:gameId", handler: putShop },
+  { ...admin, method: "GET", path: "/admin/shop/:gameId/loops", handler: loops },
   { ...admin, method: "GET", path: "/admin/locked-items", handler: listLocked },
   { ...admin, method: "POST", path: "/admin/locked-items/:id/resolve", handler: resolveLocked },
   { ...admin, method: "GET", path: "/admin/servers", handler: listServers },
