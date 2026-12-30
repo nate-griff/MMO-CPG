@@ -17,7 +17,7 @@ With it you can link your game to a vault account, **import** items, **check out
 2. Put Fabric API and the latest `mmo-cpg-minecraft-*.jar` from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) in your `mods` folder.
 3. Launch the Fabric profile.
 
-The newest release is [v0.3.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.3.0). A `v0.2.1` mod works with a `v0.3.0` vault, but pictures of items waiting in the vault need a `v0.3.0` vault (and on a server, the `v0.3.0` mod there too).
+A `v0.2.1` mod works with a `v0.3.0` vault, but pictures of items waiting in the vault need a `v0.3.0` vault (and on a server, the `v0.3.0` mod there too).
 
 ### Pointing it at your vault
 
