@@ -11,6 +11,7 @@ public sealed class VaultClient : IVaultClient, IDisposable
     private const string GameId = "stardew";
     private const string RequestKeyHeader = "Idempotency-Key";
     private const string RequestKeysHeader = "X-Request-Keys";
+    private const int MaxShownMessage = 200;
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static readonly Regex ValidKey = new("^[A-Za-z0-9-]{16,64}$", RegexOptions.CultureInvariant);
@@ -177,12 +178,14 @@ public sealed class VaultClient : IVaultClient, IDisposable
             return new VaultResult<T>(VaultOutcome.NoAnswer, null);
         }
         var message = text.Trim();
+        // A refusal is shown to the player, so only the start of a long one is kept.
+        var shown = message.Length > MaxShownMessage ? message[..MaxShownMessage] : message;
         return status switch
         {
             HttpStatusCode.OK when !isWebPage && read(text, baseUrl) is { } value => new VaultResult<T>(VaultOutcome.Ok, value),
             HttpStatusCode.Accepted => new VaultResult<T>(VaultOutcome.Pending, null),
-            HttpStatusCode.BadRequest => new VaultResult<T>(VaultOutcome.Refused, null, message),
-            HttpStatusCode.NotFound or HttpStatusCode.Gone => new VaultResult<T>(VaultOutcome.NotFound, null, message),
+            HttpStatusCode.BadRequest => new VaultResult<T>(VaultOutcome.Refused, null, shown),
+            HttpStatusCode.NotFound or HttpStatusCode.Gone => new VaultResult<T>(VaultOutcome.NotFound, null, shown),
             HttpStatusCode.Conflict => new VaultResult<T>(VaultOutcome.Conflict, null, message),
             _ => new VaultResult<T>(VaultOutcome.NoAnswer, null),
         };

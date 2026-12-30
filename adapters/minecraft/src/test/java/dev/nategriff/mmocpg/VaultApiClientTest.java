@@ -552,4 +552,21 @@ class VaultApiClientTest {
             release.countDown();
         }
     }
+
+    @Test
+    void anAnswerTooLongToBeTheVaultsIsNotRead() {
+        respondJson("/api/players/me/wallet",
+            " ".repeat(VaultApiClient.MAX_ANSWER_BYTES) + "{\"balance\":1}");
+
+        IOException refused = assertThrows(IOException.class, () -> client.getWallet());
+
+        assertTrue(refused.getMessage().contains("too long"), refused.getMessage());
+    }
+
+    @Test
+    void aLongAnswerWithinTheLimitIsRead() throws IOException, InterruptedException {
+        respondJson("/api/players/me/wallet", " ".repeat(1_000_000) + "{\"balance\":7}");
+
+        assertEquals(7, client.getWallet().balance());
+    }
 }

@@ -16,6 +16,8 @@ The vault runs on Cloudflare Workers. To run your own there, or to develop it, s
 
 Running a Minecraft server? The same mod works there too, so that players need no operator rights: [server setup](docs/minecraft-server.md) (Phase 1.5, from `v0.2.0`; not yet tried with real accounts).
 
+**Check a download:** releases after `v0.4.1` come with a checksum and a signed record of the build. [How to check them](RELEASING.md) before you install a mod.
+
 ## Learn more — start with the wiki
 
 The full design lives on the [wiki](../../wiki):

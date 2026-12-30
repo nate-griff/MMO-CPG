@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -18,7 +19,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Flow;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -154,6 +157,9 @@ public class VaultApiClient {
         .version(HttpClient.Version.HTTP_2)
         .connectTimeout(CONNECT_TIMEOUT)
         .build();
+
+    /** The longest answer read. A vault's own are far smaller; with no limit, one answer could fill the game's memory. */
+    static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 
     private final Gson gson = new Gson();
 
@@ -424,7 +430,8 @@ public class VaultApiClient {
      */
     private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
         CompletableFuture<HttpResponse<String>> exchange =
-            http.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+            http.sendAsync(request,
+                info -> new LimitedBody(HttpResponse.BodyHandlers.ofString().apply(info)));
         try {
             return exchange.get(answerTimeoutMillis, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
@@ -440,6 +447,60 @@ public class VaultApiClient {
     }
 
     /** A base URL is often pasted with a trailing slash; doubling it would miss every API route. */
+    /** Passes an answer on to be read, and gives up on one longer than {@link #MAX_ANSWER_BYTES}. */
+    private static final class LimitedBody implements HttpResponse.BodySubscriber<String> {
+        private final HttpResponse.BodySubscriber<String> body;
+        private Flow.Subscription subscription;
+        private long received;
+        private boolean tooLong;
+
+        private LimitedBody(HttpResponse.BodySubscriber<String> body) {
+            this.body = body;
+        }
+
+        @Override
+        public CompletionStage<String> getBody() {
+            return body.getBody();
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            body.onSubscribe(subscription);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> buffers) {
+            if (tooLong) {
+                return;
+            }
+            for (ByteBuffer buffer : buffers) {
+                received += buffer.remaining();
+            }
+            if (received > MAX_ANSWER_BYTES) {
+                tooLong = true;
+                body.onError(new IOException("the answer was too long to be the vault's"));
+                subscription.cancel();
+                return;
+            }
+            body.onNext(buffers);
+        }
+
+        @Override
+        public void onError(Throwable error) {
+            if (!tooLong) {
+                body.onError(error);
+            }
+        }
+
+        @Override
+        public void onComplete() {
+            if (!tooLong) {
+                body.onComplete();
+            }
+        }
+    }
+
     private URI endpoint(String path) {
         return URI.create(String.valueOf(baseUrl).trim().replaceAll("/+$", "") + path);
     }
