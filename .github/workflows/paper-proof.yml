@@ -77,7 +77,8 @@ jobs:
           gradle=$!
           pid=
           for _ in $(seq 180); do
-            pid=$(pgrep -f -- 'fabric[.]dli[.]env=client|devlaunchinjector' | head -n 1) && break
+            pid=$(pgrep -f -- 'fabric[.]dli[.]env=client|devlaunchinjector' | head -n 1)
+            [ -n "$pid" ] && break
             kill -0 "$gradle" 2>/dev/null || break
             sleep 1
           done
