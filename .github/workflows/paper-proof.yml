@@ -1,0 +1,130 @@
+name: Paper proof
+
+# Spike for issues #212 and #213 (adapters/paper-proof). Only its own branch runs it.
+on:
+  push:
+    branches: [claude/paper-proof]
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      WORK: /tmp/proof
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3  # v4
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - name: Virtual display and software renderer
+        run: |
+          mkdir -p "$WORK"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-vulkan-drivers libgl1-mesa-dri imagemagick
+      - name: Build the plugin, the mod and the client with no mods
+        timeout-minutes: 15
+        run: |
+          run() { "$@" > "$WORK/step.log" 2>&1 || { echo "::error title=Build::$(grep -E 'error:|What went wrong|FAILED|Could not' -A3 "$WORK/step.log" | head -30 | awk '{printf "%s%%0A", $0}')"; cat "$WORK/step.log"; exit 1; }; }
+          run adapters/minecraft/gradlew -p adapters/paper-proof build --no-daemon
+          run adapters/minecraft/gradlew -p adapters/minecraft build compileGametestJava -x test -x runGameTest --no-daemon
+          run adapters/minecraft/gradlew -p adapters/paper-proof/vanilla-probe classes downloadAssets --no-daemon
+      - name: Start a Paper server
+        timeout-minutes: 10
+        run: |
+          api=https://fill.papermc.io/v3/projects/paper
+          get() { curl -sS --fail-with-body -H 'User-Agent: paper-proof-ci/1.0' "$@"; }
+          for v in 26.4 26.4.1; do
+            summary=$(get "$api/versions/$v/builds" | jq -r '[group_by(.channel)[] | "\(.[0].channel): \(length) builds, newest \(map(.id) | max) on \(max_by(.id).time[0:10])"] | join("; ")')
+            echo "::notice title=Paper $v::$summary"
+          done
+          build=$(get "$api/versions/26.4.1/builds" | jq 'max_by(.id)')
+          echo "::notice title=Paper build used::26.4.1 build $(jq -r '"\(.id) (\(.channel))"' <<< "$build")"
+          mkdir -p "$WORK/server/plugins/bStats"
+          cd "$WORK/server"
+          get -o paper.jar "$(jq -r '.downloads["server:default"].url' <<< "$build")"
+          echo "$(jq -r '.downloads["server:default"].checksums.sha256' <<< "$build")  paper.jar" | sha256sum -c
+          cp "$GITHUB_WORKSPACE"/adapters/paper-proof/build/libs/paper-proof.jar plugins/
+          # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server,
+          # as ci-minecraft.yml does.
+          echo "eula=true" > eula.txt
+          # The test clients have no Minecraft account, so nobody's identity is checked.
+          printf 'online-mode=false\nwhite-list=false\nenforce-secure-profile=false\nlevel-type=minecraft\\:flat\ndifficulty=peaceful\nview-distance=4\n' > server.properties
+          printf 'settings:\n  connection-throttle: -1\n' > bukkit.yml
+          printf 'enabled: false\n' > plugins/bStats/config.yml
+          # The split format needs this packet's number, which the game's own report gives.
+          java -DbundlerMainClass=net.minecraft.data.Main -jar paper.jar --reports > "$WORK/reports.log" 2>&1
+          packet=$(jq -r '.play.clientbound["minecraft:custom_payload"].protocol_id' generated/reports/packets.json)
+          echo "custom_payload id: $packet"
+          mkfifo "$WORK/console"
+          (tail -f "$WORK/console" | java -Xmx2G -Dproof.customPayloadId="$packet" -jar paper.jar nogui > "$WORK/server.log" 2>&1 &)
+          for _ in $(seq 240); do grep -q 'Done (' "$WORK/server.log" && break; sleep 1; done
+          grep -q 'Done (' "$WORK/server.log" || { cat "$WORK/server.log"; exit 1; }
+          grep 'PROOF ready' "$WORK/server.log"
+      - name: Join with a client that has no mods
+        timeout-minutes: 8
+        working-directory: adapters/paper-proof/vanilla-probe
+        run: |
+          mkdir -p run
+          printf 'onboardAccessibility:false\nskipMultiplayerWarning:true\npauseOnLostFocus:false\ntutorialStep:none\nmaxFps:10\nrenderDistance:2\nsoundCategory_master:0.0\n' > run/options.txt
+          Xvfb :98 -screen 0 1280x720x24 > "$WORK/xvfb.log" 2>&1 &
+          # Gradle starts it once, to learn the command. Then it runs without Gradle.
+          DISPLAY=:98 ../../minecraft/gradlew runClient --no-daemon > "$WORK/probe-gradle.log" 2>&1 &
+          gradle=$!
+          pid=
+          for _ in $(seq 180); do
+            pid=$(pgrep -f -- 'fabric[.]dli[.]env=client|devlaunchinjector' | head -n 1) && break
+            kill -0 "$gradle" 2>/dev/null || break
+            sleep 1
+          done
+          [ -n "$pid" ] || { cat "$WORK/probe-gradle.log"; exit 1; }
+          cat "/proc/$pid/cmdline" > "$WORK/probe-command"
+          dir=$(readlink "/proc/$pid/cwd")
+          kill -TERM "$pid"
+          wait "$gradle" || true
+          (cd "$dir" && DISPLAY=:98 nohup xargs -0 -a "$WORK/probe-command" env > "$WORK/probe.log" 2>&1 &)
+          for _ in $(seq 180); do grep -q 'PROOF joined player=NoModPlayer' "$WORK/server.log" && break; sleep 1; done
+          grep 'PROOF joined player=NoModPlayer' "$WORK/server.log" || { tail -n 80 "$WORK/probe.log"; tail -n 40 "$WORK/server.log"; exit 1; }
+          sleep 10
+          DISPLAY=:98 import -window root "$WORK/no-mod-client.png"
+      - name: Play with the mod while the other client stays on
+        timeout-minutes: 12
+        working-directory: adapters/minecraft
+        env:
+          MMOCPG_PAPER_TEST: "true"
+        run: |
+          set -o pipefail
+          timeout --kill-after=15 660 xvfb-run -a -s "-screen 0 1280x720x24" \
+            ./gradlew runClientGameTest --no-daemon 2>&1 | tee "$WORK/client.log"
+          grep -qF 'PAPER PROOF complete' "$WORK/client.log"
+      - name: Is the client with no mods still on, and did Paper complain
+        if: ${{ !cancelled() }}
+        run: |
+          echo list > "$WORK/console"
+          sleep 3
+          grep -E 'players online' -A1 "$WORK/server.log" | tail -n 3 > "$WORK/list.txt" || true
+          DISPLAY=:98 import -window root "$WORK/no-mod-client-after.png" || true
+          grep -q 'PROOF quit player=NoModPlayer' "$WORK/server.log" && echo "::error::The client with no mods left"
+          exit 0
+      - name: Summarise
+        if: ${{ !cancelled() }}
+        run: |
+          say() { echo "::notice title=$1::$(printf '%s' "$2" | tail -c 3800 | awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}')"; }
+          say "client" "$(grep -oE 'PAPER PROOF.*' "$WORK/client.log" | cut -c1-200)"
+          say "server" "$(grep -oE 'PROOF (joined|hello|greeted|link|sent|quit|ready).*' "$WORK/server.log" | cut -c1-200)"
+          say "online at the end" "$(sed -E 's/^\[[^]]*\]:? *//' "$WORK/list.txt")"
+          say "server warnings" "$(grep -E ' (WARN|ERROR)\]|Exception|lost connection' "$WORK/server.log" | cut -c1-220 | head -30)"
+          say "client trouble" "$(grep -E 'AssertionError|Exception|Caused by|at dev\.|What went wrong|DecoderException' "$WORK/client.log" | cut -c1-220 | head -30)"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: paper-proof
+          retention-days: 14
+          path: |
+            /tmp/proof/*.log
+            /tmp/proof/*.png
+            adapters/minecraft/build/run/clientGameTest/screenshots

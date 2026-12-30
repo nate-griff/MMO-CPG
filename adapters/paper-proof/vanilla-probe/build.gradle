@@ -1,0 +1,17 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version '1.19.7'
+}
+
+loom {
+	runs {
+		client {
+			programArgs '--quickPlayMultiplayer', 'localhost:25565', '--username', 'NoModPlayer'
+		}
+	}
+}
+
+dependencies {
+	// Keep in step with adapters/minecraft/gradle.properties.
+	minecraft 'com.mojang:minecraft:26.4.1'
+	implementation 'net.fabricmc:fabric-loader:0.20.1'
+}

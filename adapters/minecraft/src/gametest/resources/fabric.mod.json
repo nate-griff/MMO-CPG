@@ -12,7 +12,7 @@
 			"dev.nategriff.mmocpg.server.HandlersGameTest"
 		],
 		"fabric-client-gametest": [
-			"dev.nategriff.mmocpg.ServerRoundTripClientTest"
+			"dev.nategriff.mmocpg.PaperProofClientTest"
 		]
 	}
 }

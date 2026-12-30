@@ -1,0 +1,4 @@
+name: MmoCpgPaperProof
+version: 0.0.1
+main: dev.nategriff.mmocpg.paperproof.ProofPlugin
+api-version: '26.4'
