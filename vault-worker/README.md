@@ -24,6 +24,19 @@ items and coins, and serves the dashboard and the API that the mods use.
 - Released mods read the error text, status codes and JSON field names, so do not
   change them.
 
+## Headers, limits and the admin log
+
+- Every answer carries the headers in `src/headers.ts`, including a content
+  security policy. A page that loads anything from another site needs that site
+  added there.
+- Link codes, a mod's polling and sign-in callbacks are limited by client
+  address, read from `CF-Connecting-IP`. Cloudflare sets it. A vault run without
+  Cloudflare must have its proxy set that header, and overwrite any the client
+  sent, or all clients share one allowance.
+- Every change on the admin site is recorded in `admin_log`, shown on its
+  **Log** tab. A new admin route that writes calls `logAdmin` in its
+  transaction.
+
 ## Tests
 
     npm ci

@@ -638,6 +638,12 @@ td input[type='number'] {
   border-radius: 50%;
 }
 
+/* Details can run long, and hold ids with nowhere to break. */
+.log-table td:last-child {
+  min-width: 240px;
+  overflow-wrap: anywhere;
+}
+
 .player-links {
   display: grid;
   gap: 8px;
@@ -667,6 +673,14 @@ td input[type='number'] {
   }
   .table-scroll th:last-child {
     background: var(--surface-2);
+  }
+  /* The log's last column is text, not actions, so it scrolls with the rest. */
+  .table-scroll .log-table tr > :last-child {
+    position: static;
+    box-shadow: none;
+  }
+  .table-scroll .log-table td:last-child {
+    background: transparent;
   }
   .table-scroll td:last-child button {
     display: block;

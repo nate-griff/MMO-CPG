@@ -492,6 +492,17 @@ test("a mod's start is limited, whatever it sends", async () => {
   for (const response of seen.slice(0, 5)) answers(response, 400, badBody);
   answers(seen[5], 429, "too many requests");
   answers(await send("198.51.100.2"), 400, badBody);
-  // Polling is not limited.
+  // Polling has its own, much larger, allowance.
   answers(await pollMod(newCode()), 404, "unknown code");
+});
+
+test("a mod's polling is limited by address", async () => {
+  const send = (address = "198.51.100.3") => api("POST", "/api/adapter/link/poll", { raw: "{", headers: from(address) });
+  let allowed = 0;
+  let response = await send();
+  // It refills while this runs, so count rather than expect an exact number.
+  while (response.status === 400 && allowed < 400) [allowed, response] = [allowed + 1, await send()];
+  answers(response, 429, "too many requests");
+  assert.ok(allowed >= 120, `only ${allowed} were allowed`);
+  answers(await send("198.51.100.4"), 400, badBody);
 });

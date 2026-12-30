@@ -51,8 +51,11 @@ jobs:
     name: Build and publish mod jar
     needs: version-guard
     runs-on: ubuntu-latest
+    # id-token and attestations are for the signed record of who built the file.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
@@ -66,6 +69,14 @@ jobs:
 
       - run: ./gradlew build
         working-directory: adapters/minecraft
+
+      # Before the release exists, so that a failure here publishes nothing.
+      - name: Sign the jar
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: |
+            adapters/minecraft/build/libs/mmo-cpg-minecraft-*.jar
+            !adapters/minecraft/build/libs/*-sources.jar
 
       - name: Create GitHub release and upload mod jar
         env:
@@ -95,6 +106,8 @@ jobs:
               *-sources.jar) continue ;;
             esac
             gh release upload "$TAG" "$jar"
+            (cd "$(dirname "$jar")" && sha256sum "$(basename "$jar")") > "$jar.sha256"
+            gh release upload "$TAG" "$jar.sha256"
           done
 
   # Reuses ci-stardew.yml, so no zip is attached for code that failed its tests.
@@ -110,6 +123,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
@@ -133,10 +148,20 @@ jobs:
           VERSION: ${{ needs.version-guard.outputs.version }}
         run: adapters/stardew/package.sh "$GITHUB_WORKSPACE/.game-refs" "$RUNNER_TEMP/stardew-zip" "$VERSION"
 
+      - name: Sign the zip
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/stardew-zip/*.zip
+
       - name: Upload it to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/stardew-zip/*.zip
+        run: |
+          cd "$RUNNER_TEMP/stardew-zip"
+          for zip in *.zip; do
+            sha256sum "$zip" > "$zip.sha256"
+            gh release upload "$GITHUB_REF_NAME" "$zip" "$zip.sha256"
+          done
 
   # Reuse the pull request jobs, so that nothing is deployed that failed its tests.
   dashboard-tests:

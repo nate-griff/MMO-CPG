@@ -30,7 +30,7 @@ export interface Ctx {
   serverId?: string;
   /** Whether this player is an administrator or on the allowlist. */
   isAllowed(playerId: string): boolean;
-  limiters: { linkStart: RateLimiter; serverLinkStart: RateLimiter };
+  limiters: { linkStart: RateLimiter; serverLinkStart: RateLimiter; linkPoll: RateLimiter };
 }
 
 export interface Route {

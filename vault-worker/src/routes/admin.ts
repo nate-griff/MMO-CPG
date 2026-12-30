@@ -1,5 +1,6 @@
 // The administrator's settings: economy, item catalog, shop prices, locked
-// items, game servers and refused mods.
+// items, game servers and refused mods. Every change goes in the admin log.
+import { changedFields, changedRows, logAdmin } from "../adminlog";
 import type { Mapping } from "../catalog";
 import type { Db } from "../db";
 import type { EconomyConfig } from "../economy";
@@ -72,9 +73,10 @@ async function putConfig(ctx: Ctx): Promise<Response> {
     throw bad("invalid economy config values");
   }
   return ctx.tx(() => {
+    const before = loadConfig(ctx.db);
     checkIfMatch(
       ctx.request,
-      loadConfig(ctx.db),
+      before,
       "The economy config was changed after you loaded it, so nothing was saved. Reload it and make your changes again.",
     );
     ctx.db.run(
@@ -86,7 +88,9 @@ async function putConfig(ctx: Ctx): Promise<Response> {
       config.bandGrowthPercent,
       config.maxSlots,
     );
-    return tagged(loadConfig(ctx.db));
+    const after = loadConfig(ctx.db);
+    logAdmin(ctx, "Saved the economy config", changedFields(before, after) || "no changes");
+    return tagged(after);
   });
 }
 
@@ -136,9 +140,10 @@ async function putCatalog(ctx: Ctx): Promise<Response> {
   }
 
   return ctx.tx(() => {
+    const before = loadCatalog(ctx.db, gameId);
     checkIfMatch(
       ctx.request,
-      loadCatalog(ctx.db, gameId),
+      before,
       "The item catalog was changed after you loaded it, so nothing was saved. Reload it and make your changes again.",
     );
     ctx.db.run("DELETE FROM game_item_mappings WHERE game_id = ?", gameId);
@@ -158,7 +163,9 @@ async function putCatalog(ctx: Ctx): Promise<Response> {
         row.maxDurability,
       );
     }
-    return empty(200, { ETag: etagOf(loadCatalog(ctx.db, gameId)) });
+    const after = loadCatalog(ctx.db, gameId);
+    logAdmin(ctx, `Saved the ${gameId} item catalog`, changedRows(before, after, (row) => row.nativeItemId));
+    return empty(200, { ETag: etagOf(after) });
   });
 }
 
@@ -222,9 +229,10 @@ async function putShop(ctx: Ctx): Promise<Response> {
   }
 
   return ctx.tx(() => {
+    const before = loadShop(ctx.db, gameId);
     checkIfMatch(
       ctx.request,
-      loadShop(ctx.db, gameId),
+      before,
       "The shop listings were changed after you loaded them, so nothing was saved. Reload them and make your changes again.",
     );
     checkOtherGames(ctx.db, gameId, rows);
@@ -240,7 +248,9 @@ async function putShop(ctx: Ctx): Promise<Response> {
         row.buyPrice,
       );
     }
-    return empty(200, { ETag: etagOf(loadShop(ctx.db, gameId)) });
+    const after = loadShop(ctx.db, gameId);
+    logAdmin(ctx, `Saved the ${gameId} shop listings`, changedRows(before, after, (row) => row.subcategory));
+    return empty(200, { ETag: etagOf(after) });
   });
 }
 
@@ -282,6 +292,11 @@ async function resolveLocked(ctx: Ctx): Promise<Response> {
       "UPDATE canonical_items SET vault_state = ?, checked_out_to_game_id = NULL, checked_out_to_session_id = NULL WHERE id = ?",
       state,
       id,
+    );
+    logAdmin(
+      ctx,
+      action === "return" ? "Returned a locked item" : "Discarded a locked item",
+      `${item.quantity} x ${[item.material, item.subcategory].filter(Boolean).join(" ")}, item ${id}, player ${item.owner_id}`,
     );
   });
   console.log(`admin resolved locked item ${id}: ${action}`);
@@ -334,12 +349,20 @@ async function createServer(ctx: Ctx): Promise<Response> {
   }
   const id = crypto.randomUUID();
   const { raw, hash } = newToken();
-  ctx.tx(() => ctx.db.run("INSERT INTO game_servers (id, name, game_id, secret_hash) VALUES (?, ?, ?, ?)", id, name, gameId, hash));
+  ctx.tx(() => {
+    ctx.db.run("INSERT INTO game_servers (id, name, game_id, secret_hash) VALUES (?, ?, ?, ?)", id, name, gameId, hash);
+    logAdmin(ctx, "Added a game server", `${name} (${gameId}), ${id}`);
+  });
   console.log(`admin added game server ${id}`);
   return secretAnswer(id, raw);
 }
 
 const noServer = () => new HttpError(404, "server not found or revoked");
+
+function serverName(db: Db, id: string): string {
+  const server = db.first<{ name: string; game_id: string }>("SELECT name, game_id FROM game_servers WHERE id = ?", id);
+  return server ? `${server.name} (${server.game_id}), ${id}` : id;
+}
 
 /** The old secret stops working at once. Players need not approve the server again. */
 function rotateServer(ctx: Ctx): Response {
@@ -347,6 +370,7 @@ function rotateServer(ctx: Ctx): Response {
   const { raw, hash } = newToken();
   ctx.tx(() => {
     if (ctx.db.change("UPDATE game_servers SET secret_hash = ? WHERE id = ? AND revoked_at IS NULL", hash, id) === 0) throw noServer();
+    logAdmin(ctx, "Changed a game server's secret", serverName(ctx.db, id));
   });
   console.log(`admin changed the secret of game server ${id}`);
   return secretAnswer(id, raw);
@@ -359,6 +383,7 @@ function revokeServer(ctx: Ctx): Response {
     const changed = ctx.db.change("UPDATE game_servers SET revoked_at = CURRENT_TIMESTAMP WHERE id = ? AND revoked_at IS NULL", id);
     if (changed === 0) throw noServer();
     ctx.db.run("UPDATE server_grants SET revoked_at = CURRENT_TIMESTAMP WHERE server_id = ? AND revoked_at IS NULL", id);
+    logAdmin(ctx, "Revoked a game server", serverName(ctx.db, id));
   });
   console.log(`admin revoked game server ${id}`);
   return empty();
@@ -370,20 +395,47 @@ function setMod(ctx: Ctx, blocked: boolean): Response {
   const wanted = ctx.params.modId!.toLowerCase();
   const id = (Object.hasOwn(refusedMods, gameId) ? refusedMods[gameId]! : []).find((mod) => mod.id.toLowerCase() === wanted)?.id;
   if (!id) throw new HttpError(404, "that mod is not on the list");
-  ctx.tx(() =>
-    ctx.db.run(
+  ctx.tx(() => {
+    const changed = ctx.db.change(
       blocked
         ? "DELETE FROM unblocked_mods WHERE game_id = ? AND mod_id = ?"
         : "INSERT INTO unblocked_mods (game_id, mod_id) VALUES (?, ?) ON CONFLICT (game_id, mod_id) DO NOTHING",
       gameId,
       id,
-    ),
-  );
+    );
+    if (changed > 0) logAdmin(ctx, blocked ? "Blocked a mod" : "Unblocked a mod", `${id} (${gameId})`);
+  });
   console.log(`admin ${blocked ? "blocked" : "unblocked"} ${gameId} mod ${id}`);
   return empty();
 }
 
+// The log itself
+
+const logLength = 200;
+
+/** The latest entries, newest first. */
+function listLog(ctx: Ctx): Response {
+  return json(
+    ctx.db
+      .all<{ id: number; at: string; admin_discord_id: string; username: string | null; action: string; detail: string }>(
+        `SELECT l.id, l.at, l.admin_discord_id, p.username, l.action, l.detail
+         FROM admin_log l LEFT JOIN players p ON p.discord_id = l.admin_discord_id
+         ORDER BY l.id DESC LIMIT ?`,
+        logLength,
+      )
+      .map((row) => ({
+        id: row.id,
+        at: rfc3339(row.at),
+        adminDiscordId: row.admin_discord_id,
+        adminUsername: row.username,
+        action: row.action,
+        detail: row.detail,
+      })),
+  );
+}
+
 export const routes: Route[] = [
+  { ...admin, method: "GET", path: "/admin/log", handler: listLog },
   { ...admin, method: "GET", path: "/admin/economy-config", handler: (ctx) => tagged(loadConfig(ctx.db)) },
   { ...admin, method: "PUT", path: "/admin/economy-config", handler: putConfig },
   { ...admin, method: "GET", path: "/admin/game-item-mappings/:gameId", handler: (ctx) => tagged(loadCatalog(ctx.db, ctx.params.gameId!)) },
