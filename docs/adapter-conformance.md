@@ -41,6 +41,12 @@ The checks run for Minecraft, Stardew Valley and a made-up game seeded by the te
 
 For SAFE-5, the CON-2 check covers the vault's claim lock, not the adapter's local record.
 
+The vault also bounds what it stores for one item: at most 64 enchantments, each
+with an id of at most 256 characters. Anything larger is refused as "too much
+item data". A signed-in player, with their games, may make 300 writes at once and
+five a second after that; more gets 429, which an adapter retries later.
+Heartbeats and final reports are never limited.
+
 ## Not covered
 
 These are about what happens inside the game or on the player's machine, so they need the adapter's own tests or a review:

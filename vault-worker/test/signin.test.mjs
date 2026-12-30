@@ -248,6 +248,12 @@ test("changing how an account signs in takes a sign-in from the last ten minutes
   assert.equal((await methods(sessionOf(expect(back, 302)))).recentSignIn, true);
 });
 
+test("removing a passkey takes a recent sign-in", async () => {
+  const player = await makePlayer();
+  const stale = await makeSession(player.id, { signedIn: "-1 hour" });
+  expect(await api("DELETE", "/api/players/me/passkeys/any", { session: stale }), 403, "sign in again first, then change how you sign in");
+});
+
 test("managing sign-ins takes a dashboard session", async () => {
   const player = await makePlayer();
   for (const [method, path] of [

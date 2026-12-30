@@ -14,6 +14,12 @@ const maxImportItems = 64;
 const maxHeldItems = 64;
 /** The highest enchantment level Minecraft accepts. */
 const maxStoredEnchantLevel = 255;
+/** A game's item data is stored as reported, so its size is bounded. */
+const maxEnchantments = 64;
+const maxEnchantIdLength = 256;
+
+const tooMuchData = (item: ReportedItem) =>
+  item.enchantments.length > maxEnchantments || item.enchantments.some((e) => e.id.length > maxEnchantIdLength);
 
 interface ReportedItem {
   nativeItemId: string;
@@ -183,6 +189,7 @@ function importOne(db: Db, caller: Caller, gameId: string, item: ReportedItem, s
   const mapping = forwardLookup(db, gameId, item.nativeItemId);
   if (!mapping) return "unsupported item";
   if (item.quantity > maxTradeQuantity) return "quantity too large";
+  if (tooMuchData(item)) return "too much item data";
   const row = reportedItem(caller, gameId, item, mapping);
   // An item with durability is a tool, weapon or armor piece, which never stacks.
   const stackable = mapping.max_durability === null;
@@ -272,6 +279,7 @@ async function holdItems({ request, db, tx, caller }: Ctx): Promise<Response> {
         const mapping = forwardLookup(db, batch.gameId, item.nativeItemId);
         if (!mapping) reject("unsupported item");
         else if (item.quantity > maxTradeQuantity) reject("quantity too large");
+        else if (tooMuchData(item)) reject("too much item data");
         else if (locked + held.length >= maxHeldItems) reject("too many locked items");
         else held.push(toItem(createItem(db, reportedItem(caller!, batch.gameId, item, mapping), batch.gameId)));
       }

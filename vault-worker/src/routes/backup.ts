@@ -1,4 +1,5 @@
 // Downloading the whole vault and putting a downloaded copy back.
+import { cookie, signedInRecently } from "../auth";
 import { BadBackup, makeBackup, restoreBackup, totals, type Totals } from "../backupformat";
 import { HttpError, json, parseJson, readText } from "../http";
 import type { Ctx, Route } from "../router";
@@ -47,11 +48,15 @@ function status(ctx: Ctx): Response {
 }
 
 /**
- * Replaces the vault with a backup. A vault that holds items or coin history is
+ * Replaces the vault with a backup, for an administrator who just signed in. A vault that holds items or coin history is
  * replaced only with ?replace=yes. Everyone, the administrator included, has to
  * sign in again afterwards.
  */
 async function restore(ctx: Ctx): Promise<Response> {
+  // A file decides who can sign in afterwards, so an old or borrowed session is not enough.
+  if (!signedInRecently(ctx.db, cookie(ctx.request, "session"))) {
+    throw new HttpError(403, "sign in again first, then restore");
+  }
   const file = parseJson(await readText(ctx.request, maxRestoreBytes));
   const replace = ctx.url.searchParams.get("replace") === "yes";
   const restored = ctx.tx(() => {

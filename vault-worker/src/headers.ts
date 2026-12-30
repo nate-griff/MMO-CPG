@@ -16,4 +16,6 @@ export function setSecurityHeaders(headers: Headers): void {
   headers.set("X-Frame-Options", "DENY");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "same-origin");
+  // Browsers ignore this over plain http, so a vault without https is unaffected.
+  headers.set("Strict-Transport-Security", "max-age=31536000");
 }

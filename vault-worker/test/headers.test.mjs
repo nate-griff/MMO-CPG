@@ -20,5 +20,6 @@ test("pages, API answers and refusals all carry the security headers", async () 
     assert.equal(response.headers.get("x-frame-options"), "DENY");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("referrer-policy"), "same-origin");
+    assert.equal(response.headers.get("strict-transport-security"), "max-age=31536000");
   }
 });

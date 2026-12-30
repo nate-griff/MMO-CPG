@@ -219,6 +219,18 @@ test("a player may have 64 locked items and no more", async () => {
   assert.deepEqual(reasons(await hold(game, player, [coal(1)])), ["too many locked items"]);
 });
 
+test("an item with too much data is refused, by import, preview and hold", async () => {
+  const { game, player } = await start();
+  for (const enchantments of [Array(65).fill({ id: "e", level: 1 }), [{ id: "e".repeat(257), level: 1 }]]) {
+    const body = { gameId: game, items: [coal(1, { enchantments })] };
+    for (const path of [importPath, holdPath]) {
+      assert.deepEqual((await post(path, player, body)).body.rejected.map((r) => r.reason), ["too much item data"], path);
+    }
+    assert.equal((await post(previewPath, player, body)).body.results[0].reason, "too much item data");
+  }
+  assert.equal((await itemsOf(player)).length, 0);
+});
+
 for (const [name, path] of [["import", importPath], ["preview", previewPath], ["hold", holdPath]]) {
   test(`${name} refuses a bad body`, async () => {
     const { game, player } = await start();

@@ -21,7 +21,8 @@ JSON file.
    shows with the vault's.
 2. If the vault holds anything, type `replace`. A copy of the vault as it is now
    downloads first, so a restore of the wrong file can be undone.
-3. Choose **Restore**, then sign in again. An administrator without Discord
+3. Choose **Restore** (it asks you to sign in again first if your last sign-in
+   was more than ten minutes ago), then sign in again. An administrator without Discord
    can only do that if the file holds their passkey.
 4. Check the totals on the **Backup** tab, and look at the locked items on the
    **Vault** tab: whatever was checked out when the file was made ends up there.
@@ -33,8 +34,9 @@ release is refused: update the vault first. Files up to 32 MiB are accepted.
 
 Games keep what they have. An item or coins spent in a game after the backup was
 made come back in the vault while the game still has them. Players removed since
-then are back on the list, and links ended since then work again, so check the
-**Players** tab.
+then are back on the list, and links ended or passkeys removed since then work
+again, so check the **Players** tab. A backup file decides who can sign in after
+it is restored, so restore only files you made and have kept to yourself.
 
 ## Into a new vault
 

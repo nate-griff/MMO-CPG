@@ -292,6 +292,7 @@ const signOutOtherBrowsers = (ctx: Ctx, playerId: string) =>
 
 /** Also signs out every other browser, since the passkey may be on a lost device. */
 function removePasskey(ctx: Ctx): Response {
+  requireRecentSignIn(ctx.db, cookie(ctx.request, "session"));
   const player = me(ctx);
   ctx.tx(() => {
     const count = ctx.db.first<{ n: number }>("SELECT COUNT(*) AS n FROM passkeys WHERE account_id = ?", player.id)!.n;
