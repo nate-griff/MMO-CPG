@@ -389,13 +389,16 @@ export async function getBackup(): Promise<{ name: string; file: Blob }> {
 }
 
 export async function restoreBackup(file: string, replace: boolean): Promise<VaultTotals> {
-  const res = checkAdminResponse(
-    await adminFetch(`/admin/restore${replace ? "?replace=yes" : ""}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: file,
-    }),
-  );
+  const answer = await adminFetch(`/admin/restore${replace ? "?replace=yes" : ""}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: file,
+  });
+  // An administrator gets this 403 too, when their sign-in is too old to restore.
+  if (answer.status === 403 && (await answer.clone().text()).startsWith("sign in again")) {
+    throw new Error("Your last sign-in was more than ten minutes ago. Log out, sign in again, then restore.");
+  }
+  const res = checkAdminResponse(answer);
   if (!res.ok) throw new Error(await errorMessage(res, `Restore failed: ${res.status}`));
   return ((await res.json()) as { totals: VaultTotals }).totals;
 }
