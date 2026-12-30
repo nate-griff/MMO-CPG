@@ -203,6 +203,14 @@ label {
   background: url('/favicon.svg') center / contain no-repeat;
 }
 
+/* At the far end of the bar, wherever the bar wraps. */
+.topbar .logout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .topbar h1,
 .topbar h2 {
   margin: 0;

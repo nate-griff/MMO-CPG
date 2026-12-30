@@ -190,6 +190,12 @@ test("signing out and expiry end a session", async () => {
   assert.ok(cookies(out).session.attributes.includes("Max-Age=0"));
   assert.equal(await inside(session), 401);
 
+  // The admin site keeps a session of its own, and ends it the same way.
+  const admin = (await signIn(adminDiscordId, { admin: true })).session;
+  assert.equal(await inside(admin, true), 200);
+  assert.equal((await api("POST", "/auth/logout", { admin: true, session: admin })).status, 204);
+  assert.equal(await inside(admin, true), 401);
+
   const late = (await signIn(id)).session;
   await sql(["UPDATE web_sessions SET expires_at = datetime('now', '-1 second') WHERE player_id IN (SELECT id FROM players WHERE discord_id = ?)", id]);
   assert.equal(await inside(late), 401);

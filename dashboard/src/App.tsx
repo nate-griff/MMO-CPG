@@ -17,6 +17,7 @@ import CheckoutView from "./views/CheckoutView";
 import ShopView from "./views/ShopView";
 import AccountView from "./views/AccountView";
 import SignIn from "./views/SignIn";
+import LogOutButton from "./views/LogOutButton";
 
 const VIEW_STORAGE_KEY = "mmo-cpg:view";
 const VIEWS = ["items", "link", "checkout", "shop", "account"] as const;
@@ -132,6 +133,7 @@ export default function App() {
       <header className="topbar">
         <span className="brand">MMO CPG</span>
         <h1>Welcome, {player.username}</h1>
+        <LogOutButton />
       </header>
 
       <div className="stats">
