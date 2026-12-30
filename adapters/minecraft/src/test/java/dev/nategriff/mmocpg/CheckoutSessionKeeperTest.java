@@ -267,6 +267,27 @@ class CheckoutSessionKeeperTest {
         }
     }
 
+    // --- claims an earlier run left ---------------------------------------------
+
+    @Test
+    void heartbeatTickReleasesAClaimAnEarlierRunLeftUnresolved(@TempDir Path configDir) throws Exception {
+        respond(ACTIVE_PATH, 404, "no active session");
+        AtomicReference<String> body = new AtomicReference<>();
+        AtomicInteger releases = recordAt("/api/sessions/" + SESSION_ID + "/reconcile", body);
+        PendingReconcileTracker.INSTANCE.addEarlierClaim(SESSION_ID, "earlier-claim");
+        try {
+            CheckoutSessionKeeper keeper = linkedKeeper(configDir, baseUrl());
+            keeper.heartbeatTick();
+            keeper.heartbeatTick();
+
+            assertEquals(1, releases.get());
+            assertTrue(body.get().contains("\"items\":[]"), body.get());
+            assertTrue(body.get().contains("earlier-claim"), body.get());
+        } finally {
+            PendingReconcileTracker.INSTANCE.clear(SESSION_ID);
+        }
+    }
+
     // --- late reports ---------------------------------------------------------
 
     private static final String ABANDONED_BODY =

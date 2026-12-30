@@ -1870,9 +1870,14 @@ public class CheckoutTab implements VaultTab {
         }
 
         // Marked before the dispatcher runs, so before any give can be sent.
+        if (!PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId)) {
+            PendingReconcileTracker.INSTANCE.clearClaimInFlight(sessionId);
+            statusMessage = "This game could not save a record of the claim, so nothing was claimed. Check that "
+                + "the disk is not full.";
+            return;
+        }
         claimRunInFlight = true;
         claimRunningInAnyTab = true;
-        PendingReconcileTracker.INSTANCE.markClaimInFlight(sessionId);
         button.active = false;
         button.setMessage(Component.literal("Claiming..."));
 
