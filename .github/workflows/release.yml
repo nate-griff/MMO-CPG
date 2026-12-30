@@ -156,10 +156,10 @@ jobs:
       - name: Upload it to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Run from the checkout, which is how gh knows the repository.
         run: |
-          cd "$RUNNER_TEMP/stardew-zip"
-          for zip in *.zip; do
-            sha256sum "$zip" > "$zip.sha256"
+          for zip in "$RUNNER_TEMP"/stardew-zip/*.zip; do
+            (cd "$(dirname "$zip")" && sha256sum "$(basename "$zip")") > "$zip.sha256"
             gh release upload "$GITHUB_REF_NAME" "$zip" "$zip.sha256"
           done
 
