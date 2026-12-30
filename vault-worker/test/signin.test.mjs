@@ -255,6 +255,7 @@ test("managing sign-ins takes a dashboard session", async () => {
     ["POST", "/api/players/me/passkeys/start"],
     ["POST", "/api/players/me/passkeys"],
     ["DELETE", "/api/players/me/passkeys/x"],
+    ["DELETE", "/api/players/me/discord"],
     ["POST", "/api/players/me/recovery-codes"],
   ]) {
     expect(await api(method, path), 401);
@@ -321,6 +322,48 @@ test("adding Discord needs the session that started it", async () => {
 });
 
 // The admin site.
+
+const unlink = (session) => api("DELETE", "/api/players/me/discord", { session });
+
+test("a player with a passkey unlinks Discord and keeps their vault", async () => {
+  const player = await makePlayer();
+  const discordId = newDiscordId();
+  await sql(
+    ["UPDATE players SET discord_id = ?, avatar_url = 'https://cdn.discordapp.com/a.png', allowed_at = NULL WHERE id = ?", discordId, player.id],
+    ["INSERT INTO allowed_players (discord_id) VALUES (?)", discordId],
+  );
+  const session = await makeSession(player.id);
+  const { username } = (await me(session)).body;
+  expect(await unlink(session), 400, "add a passkey first, or you would have no way to sign in");
+
+  const { key } = await addPasskey(session);
+  // One made for an address this vault no longer has does not count.
+  await sql(["UPDATE passkeys SET rp_id = 'old.example' WHERE account_id = ?", player.id]);
+  expect(await unlink(session), 400, "add a passkey first, or you would have no way to sign in");
+  await sql(["UPDATE passkeys SET rp_id = ? WHERE account_id = ?", rp, player.id]);
+  expect(await unlink(await makeSession(player.id, { signedIn: "-11 minutes" })), 403, "sign in again first, then change how you sign in");
+
+  const elsewhere = await makeSession(player.id);
+  expect(await unlink(session), 200);
+  assert.equal((await methods(session)).discord, false);
+  // Approved by Discord ID before, approved as an account now; the name stays.
+  expect(await me(session), 200, { id: player.id, username });
+  expect(await me(elsewhere), 401);
+  assert.equal(await one("SELECT 1 AS one FROM allowed_players WHERE discord_id = ?", discordId), undefined);
+  expect(await me(sessionOf(await signIn(key))), 200, { id: player.id, username });
+  expect(await unlink(session), 400, "this account does not sign in with Discord");
+});
+
+test("an administrator named only by Discord ID cannot unlink it", async () => {
+  const admin = await makeAdmin();
+  await addPasskey(admin.session);
+  expect(
+    await unlink(admin.session),
+    400,
+    `you are an administrator by your Discord ID: add ${admin.id} to ADMIN_PLAYER_IDS first`,
+  );
+  assert.equal((await methods(admin.session)).discord, true);
+});
 
 test("an administrator named by account ID signs in to the admin site with a passkey", async () => {
   const key = authenticator();

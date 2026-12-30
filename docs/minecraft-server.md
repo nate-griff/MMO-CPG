@@ -4,7 +4,7 @@ With the mod on a dedicated Fabric server, the server moves items to and from th
 
 ## What you need
 
-- A dedicated Fabric server on the Minecraft version the mod is built for, with Fabric API and the mod's jar in `mods/`. It is the same jar players install.
+- A dedicated Fabric server on a [supported Minecraft version](../README.md#status) for your release of the mod, with Fabric API and the mod's jar in `mods/`. It is the same jar players install.
 - `online-mode=true`. In offline mode anyone can join under any name, so the server refuses all vault actions (see `allowOfflineMode` below).
 - A vault that knows game servers. Update the vault before the mod.
 - Admin access to that vault.

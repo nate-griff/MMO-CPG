@@ -5,6 +5,7 @@ import {
   newRecoveryCodes,
   removePasskey,
   startDiscordLink,
+  unlinkDiscord,
   type Passkey,
   type SignInMethods,
 } from "../api";
@@ -95,6 +96,17 @@ export default function AccountView() {
     });
   }
 
+  function handleUnlink() {
+    const question =
+      "Unlink Discord? You'll sign in with a passkey or a recovery code. Your name stays, and your other browsers will be signed out.";
+    if (!window.confirm(question)) return;
+    void run(async () => {
+      await unlinkDiscord();
+      setStatus("Discord unlinked.");
+      await load();
+    });
+  }
+
   function signInAgain(how: () => Promise<SignInResult>) {
     void run(async () => {
       const result = await how();
@@ -131,7 +143,7 @@ export default function AccountView() {
       {codes.length > 0 && <RecoveryCodes codes={codes} />}
       {!methods.recentSignIn && (
         <div className="notice">
-          <p>To add a way to sign in or make new codes, sign in again first.</p>
+          <p>To change how you sign in or make new codes, sign in again first.</p>
           <div className="row">
             {methods.discord && (
               <a className="button" href="/auth/discord/login">
@@ -164,7 +176,17 @@ export default function AccountView() {
 
       <h3>Discord</h3>
       {methods.discord ? (
-        <p>You can sign in with Discord.</p>
+        <>
+          <p>
+            You can sign in with Discord.
+            {methods.passkeys.length === 0 && " To unlink it, add a passkey first."}
+          </p>
+          {methods.passkeys.length > 0 && (
+            <button type="button" className="danger" disabled={busy || !methods.recentSignIn} onClick={handleUnlink}>
+              Unlink Discord
+            </button>
+          )}
+        </>
       ) : (
         <>
           <p>Add Discord to sign in with it too. Your name here becomes your Discord name.</p>
