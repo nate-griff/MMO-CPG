@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { admit, clearOldRequests, requestAccess, type Admission } from "../accounts";
 import { cookie, requireRecentSignIn, signedInRecently } from "../auth";
 import { sessionCookie } from "../cookies";
-import { baseUrl, rpId, type Surface } from "../env";
+import { adminAccountIds, baseUrl, isAdmin, rpId, type Surface } from "../env";
 import { sha256Hex } from "../hash";
 import { empty, field, HttpError, invalidBody, isInteger, isString, json, readObject } from "../http";
 import type { PlayerRow } from "../model";
@@ -283,6 +283,13 @@ async function finishAdd(ctx: Ctx): Promise<Response> {
   });
 }
 
+const signOutOtherBrowsers = (ctx: Ctx, playerId: string) =>
+  ctx.db.run(
+    "DELETE FROM web_sessions WHERE player_id = ? AND token_hash <> ?",
+    playerId,
+    sha256Hex(cookie(ctx.request, "session")),
+  );
+
 /** Also signs out every other browser, since the passkey may be on a lost device. */
 function removePasskey(ctx: Ctx): Response {
   const player = me(ctx);
@@ -293,11 +300,38 @@ function removePasskey(ctx: Ctx): Response {
     if (count === 1 && player.discord_id === null) {
       throw new HttpError(400, "this is your only way to sign in: add another passkey or Discord first");
     }
+    signOutOtherBrowsers(ctx, player.id);
+  });
+  return empty();
+}
+
+/**
+ * Leaves passkeys as the way in, so it takes one that works at the current
+ * address. An approval given to the Discord ID moves to the account. The name
+ * stays; the picture, which was Discord's, goes.
+ */
+function unlinkDiscord(ctx: Ctx): Response {
+  requireRecentSignIn(ctx.db, cookie(ctx.request, "session"));
+  ctx.tx(() => {
+    const player = me(ctx);
+    if (player.discord_id === null) throw new HttpError(400, "this account does not sign in with Discord");
+    if (!ctx.db.first("SELECT 1 AS one FROM passkeys WHERE account_id = ? AND rp_id = ?", player.id, rpId(ctx.env))) {
+      throw new HttpError(400, "add a passkey first, or you would have no way to sign in");
+    }
+    if (isAdmin(ctx.env, player) && !adminAccountIds(ctx.env).has(player.id)) {
+      throw new HttpError(400, `you are an administrator by your Discord ID: add ${player.id} to ADMIN_PLAYER_IDS first`);
+    }
     ctx.db.run(
-      "DELETE FROM web_sessions WHERE player_id = ? AND token_hash <> ?",
+      `UPDATE players SET discord_id = NULL, avatar_url = NULL,
+         allowed_at = COALESCE(allowed_at, (SELECT added_at FROM allowed_players WHERE discord_id = ?))
+       WHERE id = ?`,
+      player.discord_id,
       player.id,
-      sha256Hex(cookie(ctx.request, "session")),
     );
+    // Left behind, it would let that Discord account make a second vault.
+    ctx.db.run("DELETE FROM allowed_players WHERE discord_id = ?", player.discord_id);
+    signOutOtherBrowsers(ctx, player.id);
+    console.log(`Discord unlinked: account ${player.id}`);
   });
   return empty();
 }
@@ -326,4 +360,5 @@ export const routes: Route[] = [
   { ...mine, method: "POST", path: "/api/players/me/passkeys", handler: finishAdd },
   { ...mine, method: "DELETE", path: "/api/players/me/passkeys/:id", handler: removePasskey },
   { ...mine, method: "POST", path: "/api/players/me/recovery-codes", handler: replaceCodes },
+  { ...mine, method: "DELETE", path: "/api/players/me/discord", handler: unlinkDiscord },
 ];

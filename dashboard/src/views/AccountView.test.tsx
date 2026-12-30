@@ -44,6 +44,35 @@ describe("AccountView", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("this is your only way to sign in");
   });
 
+  it("unlinks Discord from an account with a passkey", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(() => reply(200, { discord: true, passkeys: [passkey], recoveryCodesLeft: 8, recentSignIn: true }))
+      .mockImplementationOnce(() => reply(200, ""))
+      .mockImplementationOnce(() => reply(200, { discord: false, passkeys: [passkey], recoveryCodesLeft: 8, recentSignIn: true }));
+    globalThis.fetch = fetchMock;
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+
+    render(<AccountView />);
+    await user.click(await screen.findByRole("button", { name: "Unlink Discord" }));
+
+    expect(await screen.findByRole("button", { name: "Add Discord" })).toBeInTheDocument();
+    expect(fetchMock.mock.calls[1][0]).toBe("/api/players/me/discord");
+    expect(fetchMock.mock.calls[1][1].method).toBe("DELETE");
+  });
+
+  it("does not offer to unlink Discord without a passkey", async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockImplementationOnce(() => reply(200, { discord: true, passkeys: [], recoveryCodesLeft: 0, recentSignIn: true }));
+
+    render(<AccountView />);
+
+    expect(await screen.findByText(/add a passkey first/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unlink Discord" })).not.toBeInTheDocument();
+  });
+
   it("shows new recovery codes once they are made", async () => {
     const fetchMock = vi
       .fn()

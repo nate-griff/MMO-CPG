@@ -32,7 +32,10 @@ It is hosted on Cloudflare, or [in a container without it](selfhost/README.md).
 
 An account signs in with Discord, with passkeys, or with both. A new one waits
 for an administrator either way. Recovery codes cover a lost passkey. Adding a
-way in or making new codes needs a sign-in from the last ten minutes.
+way in, unlinking Discord or making new codes needs a sign-in from the last ten
+minutes. Discord can be unlinked once the account has a passkey; an
+administrator named only in `ADMIN_DISCORD_IDS` adds their account ID to
+`ADMIN_PLAYER_IDS` first.
 
 A passkey is tied to a domain: `WEBAUTHN_RP_ID`, or the player site's host name.
 The admin site has another host name, so the vault lists both sites at

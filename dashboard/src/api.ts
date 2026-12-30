@@ -302,6 +302,10 @@ export async function newRecoveryCodes(): Promise<string[]> {
   return (await (await accountCall("/api/players/me/recovery-codes", "POST")).json()).recoveryCodes;
 }
 
+export async function unlinkDiscord(): Promise<void> {
+  await accountCall("/api/players/me/discord", "DELETE");
+}
+
 /** Discord's page that adds it to this account. */
 export async function startDiscordLink(): Promise<string> {
   return (await (await accountCall("/auth/discord/link", "POST")).json()).url;
