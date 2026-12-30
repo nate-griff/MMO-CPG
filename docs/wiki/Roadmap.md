@@ -2,7 +2,7 @@
 
 Phased, not dated: sequence matters more than deadlines. Half-numbered phases were added later, so existing numbers never change.
 
-**Where things stand (2026-12-29):** the newest release is [v0.3.0](https://github.com/nate-griff/MMO-CPG/releases/tag/v0.3.0). Phases 0 to 1.5 are done. Phase 2 (Stardew Valley) has an early test build; nobody has yet spent coins across the two games.
+**Where things stand (2026-12-29):** Phases 0 to 1.5 are done. Phase 2 (Stardew Valley) has an early test build; nobody has yet spent coins across the two games.
 
 ## ✅ Phase 0 — Foundation
 
