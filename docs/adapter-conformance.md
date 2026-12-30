@@ -16,7 +16,7 @@ The vault answers as the rules assume, using that game's catalog. A pass **does 
 
 ## Adding a game
 
-1. Add the game's migration in `vault-worker/migrations/`: catalog rows, import rules and shop prices. Add its line to the checksums in `migrations.test.mjs`.
+1. Add the game's migration in `vault-worker/migrations/`: catalog rows, import rules and shop prices. A catalog row names an entry in the shared item list (`item_types`), so insert any entry the list lacks first, and reuse the category and spelling of those it has. Add its line to the checksums in `migrations.test.mjs`.
 2. Add one entry to `games` in `conformance.test.mjs`: a tool with durability, a stackable item, its shop subcategory and an enchantment id. A game without tools gives a second accepted item instead.
 3. Run the command above, then `npm test`.
 

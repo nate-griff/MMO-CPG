@@ -56,6 +56,7 @@ const checksums = {
   "00015_unblocked_mods.sql": "00464f9a5f72c1b51779c903a573366955cd150506b39fa003720f3d4bd55eef",
   "00016_worker_tables.sql": "8f93dd737371d5d939ea2c483ae14680aa9564bd59c3cd77c327f58ee1759238",
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
+  "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -126,6 +127,28 @@ test("Stardew Valley's crops are mapped one to one, sold, and all it accepts", (
     Object.values(crops).sort(),
   );
   assert.deepEqual(db.all("SELECT category, allowed FROM import_rules WHERE game_id = 'stardew'"), [{ category: "Material", allowed: 1 }]);
+});
+
+// --- The shared item list
+
+test("every seeded catalog row and price is a name in the shared list, and a name has one category", () => {
+  const db = open().upTo();
+  assert.deepEqual(
+    db.all(`SELECT game_id, subcategory FROM shop_listings l WHERE NOT EXISTS
+      (SELECT 1 FROM item_types t WHERE t.category = l.category AND t.subcategory = l.subcategory)`),
+    [],
+  );
+  assert.deepEqual(db.all("SELECT subcategory FROM item_types GROUP BY lower(subcategory) HAVING COUNT(DISTINCT category) > 1"), []);
+  // Crops are the names two games share.
+  assert.equal(db.one("SELECT COUNT(*) AS n FROM item_types WHERE subcategory = 'Potato'").n, 1);
+});
+
+test("the database refuses a catalog row whose name is not in the shared list", () => {
+  const db = open().upTo();
+  assert.throws(
+    () => db.exec("INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier) VALUES ('x', 'g', 'n', 'Material', 'Nothing', 1)"),
+    /FOREIGN KEY constraint failed/,
+  );
 });
 
 // --- Prices
@@ -258,6 +281,36 @@ test("players, sessions, links and coins from before a migration keep working", 
   assert.equal(db.one("SELECT vouched_by FROM canonical_items").vouched_by, "client");
   assert.deepEqual(Object.fromEntries(db.all("SELECT reason, vouched_by FROM wallet_transactions").map((r) => [r.reason, r.vouched_by])), vouched);
   assert.throws(() => db.exec("UPDATE canonical_items SET vouched_by = ''"), /CHECK constraint failed/);
+});
+
+test("a vault in use keeps its catalog, prices and items, and their names fill the shared list", () => {
+  const db = open().upTo(17);
+  db.exec(`
+    INSERT INTO players (id, discord_id, username) VALUES ('p', 'd', 'u');
+    INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
+      VALUES ('own', 'mygame', 'my:blade', 'Weapon', 'Blade', 4, 'Steel', 'Fire', 100), ('bare', 'mygame', 'my:dust', 'Material', 'Dust', 2, NULL, NULL, NULL),
+             ('empty', 'mygame', 'my:ash', 'Material', 'Ash', 2, '', NULL, NULL);
+    INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES ('l', 'mygame', 'Material', 'Unmapped', 1, 2);
+    INSERT INTO canonical_items (id, owner_id, category, subcategory, tier, material, origin_game, origin_item_id, tags_json)
+      VALUES ('gone', 'p', 'Weapon', 'Bow', 5, 'Yew', 'mygame', 'my:bow', '["enchant:my:true:2"]')`);
+  const catalog = () =>
+    db.all(`SELECT id, game_id, native_item_id, category, subcategory, base_tier, COALESCE(material, '') AS material, element, max_durability
+      FROM game_item_mappings ORDER BY id`);
+  const items = () => db.all("SELECT * FROM canonical_items");
+  const [rows, held] = [catalog(), items()];
+  db.upTo();
+  assert.deepEqual(catalog(), rows);
+  assert.deepEqual(items(), held);
+  assert.deepEqual(
+    db.all("SELECT category, subcategory, material FROM item_types WHERE subcategory IN ('Ash', 'Blade', 'Bow', 'Dust', 'Unmapped') ORDER BY subcategory"),
+    [
+      { category: "Material", subcategory: "Ash", material: "" },
+      { category: "Weapon", subcategory: "Blade", material: "Steel" },
+      { category: "Weapon", subcategory: "Bow", material: "Yew" },
+      { category: "Material", subcategory: "Dust", material: "" },
+      { category: "Material", subcategory: "Unmapped", material: "" },
+    ],
+  );
 });
 
 // --- The vault under test

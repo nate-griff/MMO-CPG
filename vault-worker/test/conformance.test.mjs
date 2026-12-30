@@ -30,6 +30,9 @@ function seed() {
   return sql(
     [`INSERT INTO import_rules (id, game_id, category, allowed, max_tier) VALUES
       ('conf-weapon', 'conformance', 'Weapon', 1, 10), ('conf-material', 'conformance', 'Material', 1, 10)`],
+    // The made-up sword is Minecraft's iron sword under its own id. Its ore is a
+    // variety of coal that no other game has.
+    ["INSERT OR IGNORE INTO item_types (category, subcategory, material) VALUES ('Weapon', 'Sword', 'Iron'), ('Material', 'Coal', 'Coal')"],
     [`INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, max_durability) VALUES
       ('conf-blade', 'conformance', 'conformance:blade', 'Weapon', 'Sword', 4, 'Iron', 200),
       ('conf-ore', 'conformance', 'conformance:ore', 'Material', 'Coal', 1, 'Coal', NULL)`],

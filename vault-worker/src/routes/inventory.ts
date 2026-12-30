@@ -144,7 +144,7 @@ function reportedItem(caller: Caller, gameId: string, item: ReportedItem, mappin
     category: mapping.category,
     subcategory: mapping.subcategory,
     tier: computeTier(mapping.base_tier, item.enchantments.map((e) => e.level)),
-    material: mapping.material,
+    material: mapping.material || null,
     stats_json: JSON.stringify(stats),
     quantity: Math.max(item.quantity, 1),
     origin_game: gameId,

@@ -1,7 +1,7 @@
 // The administrator's settings: economy, item catalog, shop prices, locked
 // items, game servers and refused mods. Every change goes in the admin log.
 import { changedFields, changedRows, logAdmin } from "../adminlog";
-import type { Mapping } from "../catalog";
+import { pruneSharedList, sharedList, type ItemName, type Mapping } from "../catalog";
 import type { Db } from "../db";
 import type { EconomyConfig } from "../economy";
 import { newToken, sha256Hex } from "../hash";
@@ -96,6 +96,12 @@ async function putConfig(ctx: Ctx): Promise<Response> {
 
 // Item catalog
 
+const clashes = (name: string, listed: ItemName) =>
+  bad(
+    `${JSON.stringify(name)}: that name is in the shared list as ` +
+      `${[listed.category, listed.subcategory, listed.material].filter(Boolean).join(" / ")}. Use the same category and spelling.`,
+  );
+
 function loadCatalog(db: Db, gameId: string) {
   return db
     .all<Mapping>("SELECT * FROM game_item_mappings WHERE game_id = ? ORDER BY native_item_id", gameId)
@@ -147,7 +153,16 @@ async function putCatalog(ctx: Ctx): Promise<Response> {
       "The item catalog was changed after you loaded it, so nothing was saved. Reload it and make your changes again.",
     );
     ctx.db.run("DELETE FROM game_item_mappings WHERE game_id = ?", gameId);
+    // Before the new rows, so that a name only this game used can be respelled.
+    // The ones it keeps are added back as they were.
+    pruneSharedList(ctx.db);
+    const nameOf = (row: { category: string; subcategory: string; material?: string }) =>
+      JSON.stringify([row.category, row.subcategory, row.material || ""]);
+    const had = new Set(before.map(nameOf));
+    const add = sharedList(ctx.db);
     for (const row of rows) {
+      const listed = add(row, had.has(nameOf(row)));
+      if (listed) throw clashes(row.nativeItemId, listed);
       ctx.db.run(
         `INSERT INTO game_item_mappings
          (id, game_id, native_item_id, category, subcategory, base_tier, material, element, max_durability)
@@ -158,7 +173,7 @@ async function putCatalog(ctx: Ctx): Promise<Response> {
         row.category,
         row.subcategory,
         row.baseTier,
-        row.material || null,
+        row.material,
         row.element || null,
         row.maxDurability,
       );
@@ -237,7 +252,18 @@ async function putShop(ctx: Ctx): Promise<Response> {
     );
     checkOtherGames(ctx.db, gameId, rows);
     ctx.db.run("DELETE FROM shop_listings WHERE game_id = ?", gameId);
+    pruneSharedList(ctx.db);
+    // A price covers every material of its subcategory, so it adds a name of
+    // its own only when the list has none under that subcategory.
+    const kindOf = (row: { category: string; subcategory: string }) => JSON.stringify([row.category, row.subcategory]);
+    const had = new Set(before.map(kindOf));
+    const known = new Set(ctx.db.all<ItemName>("SELECT category, subcategory FROM item_types").map(kindOf));
+    const add = sharedList(ctx.db);
     for (const row of rows) {
+      if (!known.has(kindOf(row))) {
+        const listed = add({ ...row, material: "" }, had.has(kindOf(row)));
+        if (listed) throw clashes(row.subcategory, listed);
+      }
       ctx.db.run(
         "INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price) VALUES (?, ?, ?, ?, ?, ?)",
         crypto.randomUUID(),
