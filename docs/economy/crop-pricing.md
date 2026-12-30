@@ -80,3 +80,28 @@ Read on 2026-12-28.
 - Minecraft random ticks and growth chance: <https://mccalc.wiki/guides/crop-growth-mechanics>, <https://minecraftnerds.com/redstone-farms/crop-growth-random-tick-math/>. The beetroot time here is worked from the game's two rolls (advance on 2 of 3 random ticks, then the usual 1/3); the second page gives a figure twice as long.
 - Minecraft drops: <https://minecraft.fandom.com/wiki/Carrot>, <https://minecraft.fandom.com/wiki/Potato>
 - Minecraft stem fruit: <https://chunkbase.com/tutorials/theory/melon-pumpkin-growth> (written for an old version)
+
+## Coin loops
+
+Two rules hold for what the shop pays:
+
+- Buying goods and only crafting or smelting them must not make coins. Some work
+  in the game has to come first.
+- A way that needs a villager trade each time is work, like an automatic farm, so
+  it may make a little: the shop pays at most a quarter more than the goods cost,
+  at full villager prices (`villagerMargin` in `vault-worker/src/coinloops.ts`).
+
+The **Coin loops** check on the admin site lists, for each item that breaks
+either rule at the saved prices, the way to get it. The list of crafts and trades
+is written by hand and covers what can be done with bought goods alone, so
+finding nothing does not prove that there is nothing. The wandering trader is not
+counted, since its offers are random and rare.
+
+Sand smelted to glass and cut to panes buys an emerald from a cartographer for
+about 25 coins, which is the cheapest emerald. That is why emeralds sell for 25,
+and why goods villagers sell for emeralds (pumpkin pies, quartz blocks, bread,
+golden carrots and others) sell for little. What a traded block drops counts
+too: a fisherman's campfire breaks into two charcoal, so charcoal sells for 30.
+Discounts lower the cost of a trade further, down to a single item, so a
+discounted villager can pay more than the rule allows. A fuller balance of the economy is still to be done.
+
