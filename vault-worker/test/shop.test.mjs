@@ -206,6 +206,18 @@ test("refused sales change nothing", async () => {
   assert.deepEqual(await ledgerOf(player), []);
 });
 
+test("a listing with a sell price of 0 is only sold, never bought back", async () => {
+  const { game, player } = await start({ balance: 100 });
+  await setPrice(game, 0, 72);
+  await storeCoal(game, player, 5);
+
+  refusedAs(await sell(game, player, 1), 400, "item not sellable");
+  refusedAs(await sellDirect(game, player, 1), 400, "item not sellable");
+  assert.equal(await balanceOf(player), 100);
+  assert.deepEqual((await itemsOf(player)).map((i) => i.quantity), [5]);
+  assert.equal((await buy(game, player)).status, 200);
+});
+
 test("a wallet too full to pay into is a server error and keeps the items", async () => {
   const { game, player } = await start();
   await storeCoal(game, player, 5);

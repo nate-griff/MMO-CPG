@@ -225,7 +225,7 @@ public sealed class SellOutbox
         }
         if (candidate.Quality > 0)
         {
-            return "Only normal quality crops can be sold.";
+            return "Only normal quality can be sold.";
         }
         if (candidate.HasModData || candidate.HasCustomName || candidate.IsPreserved)
         {

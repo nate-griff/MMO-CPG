@@ -4,6 +4,8 @@ Date: 2026-12-28
 
 **Status (2026-12-29):** the maintainer made the [decisions](#decisions) on 2026-12-28, and version one is built: the [adapter](../../../adapters/stardew) and the [vault and dashboard work](#vault-and-dashboard-work) it needs. It first shipped, as an early test build, in [v0.3.0](../../releases/v0.3.0.md). Selling, buying and delivery have been tried by hand in a real game, with the menu the Vault tab replaced. Quitting before sleep, a crash, opening a parcel with a full inventory and the co-op refusal have not been tried there, and nobody has yet spent coins across the two games.
 
+**2026-12-30:** the shop now lists far more than the seven crops below, including ores and gems. What it sells and buys back, and why, is in [Stardew Valley's shop](../../economy/stardew-shop.md), which replaces the lists under [what converts to coins](#what-converts-to-coins).
+
 Read with the [adapter requirements](2026-12-28-adapter-requirements-design.md), the [item custody rules](2026-12-28-item-custody-rules-design.md) and the [translation notes](2026-12-28-cross-game-translation-design.md). Rule ids such as CON-1 come from the requirements.
 
 ## Goal

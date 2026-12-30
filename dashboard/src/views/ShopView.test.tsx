@@ -49,6 +49,18 @@ describe("ShopView", () => {
     expect(await screen.findByText(/sold/i)).toBeInTheDocument();
   });
 
+  it("offers no sale of a good the shop only sells", async () => {
+    globalThis.fetch = vi.fn().mockImplementation(() =>
+      Promise.resolve({ ok: true, status: 200, json: async () => [{ category: "Material", subcategory: "ParsnipSeeds", sellPrice: 0, buyPrice: 9 }] }),
+    );
+
+    render(<ShopView />);
+
+    expect(await screen.findByRole("button", { name: /buy 1 parsnip seeds/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sell 1/i })).not.toBeInTheDocument();
+    expect(screen.getByText("— buy 9")).toBeInTheDocument();
+  });
+
   it("calls onBalanceChange with the new balance after a buy", async () => {
     const onBalanceChange = vi.fn();
     globalThis.fetch = vi

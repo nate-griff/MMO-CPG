@@ -23,6 +23,13 @@ function findListing(db: Db, gameId: string, subcategory: string, missing: strin
   return listing;
 }
 
+/** A listing the shop buys back. A sell price of 0 marks one it only sells. */
+function findSellable(db: Db, gameId: string, subcategory: string): Listing {
+  const listing = findListing(db, gameId, subcategory, "item not sellable");
+  if (listing.sell_price === 0) throw new HttpError(400, "item not sellable");
+  return listing;
+}
+
 function prices({ db, params }: Ctx): Response {
   const listings = db.all<Listing & { native_item_id: string | null }>(
     `SELECT l.category, l.subcategory, l.sell_price, l.buy_price, m.native_item_id
@@ -124,7 +131,7 @@ function buy(ctx: Ctx): Promise<Response> {
 function sell(ctx: Ctx): Promise<Response> {
   const { db } = ctx;
   return trade(ctx, "subcategory", (gameId, playerId, subcategory, quantity) => {
-    const listing = findListing(db, gameId, subcategory, "item not sellable");
+    const listing = findSellable(db, gameId, subcategory);
     const items = db.all<Pick<ItemRow, "id" | "quantity" | "vouched_by">>(
       `SELECT id, quantity, vouched_by FROM canonical_items
        WHERE owner_id = ? AND subcategory = ? AND origin_game = ? AND vault_state = 'Stored' ORDER BY created_at`,
@@ -154,7 +161,7 @@ function sellDirect(ctx: Ctx): Promise<Response> {
   return trade(ctx, "nativeItemId", (gameId, playerId, nativeItemId, quantity) => {
     const mapping = forwardLookup(db, gameId, nativeItemId);
     if (!mapping) throw new HttpError(400, "unsupported item");
-    const listing = findListing(db, gameId, mapping.subcategory, "item not sellable");
+    const listing = findSellable(db, gameId, mapping.subcategory);
     const { subcategory } = mapping;
     return changeBalance(db, playerId, payout(listing, quantity), "shop_sell_direct", vouchedBy(caller!), {
       gameId,

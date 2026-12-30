@@ -23,9 +23,9 @@ You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vau
 The mod adds a Vault tab to the game menu, just before Options. F8 opens the menu on it. The tab has your vault balance in its corner, and a "?" that explains each page.
 
 - **Link:** link to your vault once. The code has a copy button, and the tab shows it again until it is used or expires.
-- **My items:** pick a stack of normal quality crops you carry and box it. It sells after you sleep; quit without sleeping and you keep it.
+- **My items:** pick a stack of normal quality goods you carry and box it. It sells after you sleep; quit without sleeping and you keep it.
 - **Sell box:** what is waiting to sell. A stack can be taken back until the game saves.
-- **Shop:** pick an item and how many, and buy it into your vault.
+- **Shop:** choose a group (crops, fruit, forage, fish, animal goods, mining, building or seeds), pick an item and how many, and buy it into your vault. Some goods are only sold to you, never bought back ([what and why](../../docs/economy/stardew-shop.md)).
 - **Delivery:** order what is in your vault. It arrives as a parcel after you sleep, and you open it here. A parcel opens only with the account that ordered it, on the computer that ordered it.
 
 The tab is built for the mouse. It has not been tried with a controller.

@@ -113,6 +113,30 @@ public sealed class ContractTests : IAsyncLifetime
         Assert.DoesNotContain((await this.client.GetItems()).Value!, i => i.VaultState != "Consumed");
     }
 
+    // The vault's migrations seed the goods, and the mod holds which group each is
+    // browsed under. This keeps the two together.
+    [VaultFact]
+    public async Task EveryShippedGoodHasAShopGroup()
+    {
+        var shop = (await this.client.GetShop()).Value!;
+
+        Assert.Equal(222, shop.Count);
+        Assert.Empty(shop.Where(l => l.NativeItemId is null || ShopGroups.Of(l.NativeItemId) == ShopGroups.Other).Select(l => l.Subcategory));
+        Assert.Equal(ShopGroups.Names.Where(n => n != ShopGroups.Other), ShopGroups.Present(shop));
+    }
+
+    [VaultFact]
+    public async Task SeedsAreSoldToThePlayerAndNeverBoughtBack()
+    {
+        await this.game.CreateFarm("Farm_1", FakeGame.Stack("(O)472", 3));
+
+        this.game.Adapter!.SellHeld();
+
+        Assert.Empty(this.game.Adapter.SellBox);
+        Assert.Equal(3, this.game.CountOf("(O)472"));
+        Assert.Equal(VaultOutcome.Refused, (await this.client.SellDirect("(O)472", 1, Guid.NewGuid().ToString("N"))).Outcome);
+    }
+
     [VaultFact]
     public async Task AReplayedSaleIsPaidOnce()
     {
