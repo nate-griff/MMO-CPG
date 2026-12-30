@@ -2,7 +2,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { signIn, signOut } from "./accounts";
 import { authorize, isAllowed } from "./auth";
-import { Db } from "./db";
+import { migrate } from "./backupformat";
+import { database, Db } from "./db";
 import type { Profile, SignIn } from "./discord";
 import type { Env, Surface } from "./env";
 import { HttpError, plain } from "./http";
@@ -28,7 +29,7 @@ export class VaultDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      this.migrate();
+      migrate(database(ctx.storage.sql), migrations, Infinity, this.tx);
       await this.arm();
     });
   }
@@ -51,19 +52,6 @@ export class VaultDO extends DurableObject<Env> {
     }
     return result as T;
   };
-
-  private migrate(): void {
-    const sql = this.ctx.storage.sql;
-    sql.exec("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)");
-    const applied = new Set(sql.exec<{ version: number }>("SELECT version FROM schema_migrations").toArray().map((r) => r.version));
-    for (const migration of migrations) {
-      if (applied.has(migration.version)) continue;
-      this.tx(() => {
-        sql.exec(migration.up);
-        sql.exec("INSERT INTO schema_migrations (version) VALUES (?)", migration.version);
-      });
-    }
-  }
 
   private async arm(): Promise<void> {
     if ((await this.ctx.storage.getAlarm()) !== null) return;
@@ -112,6 +100,7 @@ export class VaultDO extends DurableObject<Env> {
         url,
         env: this.env,
         db,
+        storage: database(this.ctx.storage.sql),
         tx: this.tx,
         dryRun: this.dryRun,
         params: found.params,

@@ -356,3 +356,37 @@ export async function getAdminLog(): Promise<LogEntry[]> {
   if (!res.ok) throw new Error(await errorMessage(res, `GET log failed: ${res.status}`));
   return res.json();
 }
+
+/** What a vault, or a backup of one, holds. */
+export interface VaultTotals {
+  players: number;
+  items: number;
+  units: number;
+  coins: number;
+}
+
+export async function getBackupStatus(): Promise<{ totals: VaultTotals; empty: boolean }> {
+  const res = checkAdminResponse(await adminFetch("/admin/backup/status"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET backup status failed: ${res.status}`));
+  return res.json();
+}
+
+/** The whole vault as a file, under the name the vault gives it. */
+export async function getBackup(): Promise<{ name: string; file: Blob }> {
+  const res = checkAdminResponse(await adminFetch("/admin/backup"));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET backup failed: ${res.status}`));
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1];
+  return { name: name ?? "vault-backup.json", file: await res.blob() };
+}
+
+export async function restoreBackup(file: string, replace: boolean): Promise<VaultTotals> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/restore${replace ? "?replace=yes" : ""}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: file,
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `Restore failed: ${res.status}`));
+  return ((await res.json()) as { totals: VaultTotals }).totals;
+}
