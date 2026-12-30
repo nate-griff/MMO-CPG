@@ -2,7 +2,7 @@
 // ways an account signs in. Discord's own round trip is in src/discord.ts.
 import { randomBytes } from "node:crypto";
 import { admit, clearOldRequests, requestAccess, type Admission } from "../accounts";
-import { cookie } from "../auth";
+import { cookie, requireRecentSignIn, signedInRecently } from "../auth";
 import { sessionCookie } from "../cookies";
 import { baseUrl, rpId, type Surface } from "../env";
 import { sha256Hex } from "../hash";
@@ -140,7 +140,7 @@ async function finishSignUp(ctx: Ctx): Promise<Response> {
   const key = await readNewPasskey(ctx);
   if (!ctx.limiters.signUp.allow(address(ctx))) throw tooMany();
   return ctx.tx(() => {
-    clearOldRequests(ctx.db);
+    clearOldRequests(ctx.db, ctx.env);
     const challenge = readClientData(key.clientData, "webauthn.create", origin(ctx));
     const { account_id: accountId, username } = takeChallenge(ctx, challenge, "sign-up");
     if (!requestAccess(ctx.db, accountId!, username!)) {
@@ -239,10 +239,14 @@ function methods(ctx: Ctx): Response {
         lastUsedAt: row.last_used_at === null ? null : rfc3339(row.last_used_at),
       })),
     recoveryCodesLeft: codesLeft(ctx, player.id),
+    // Whether this session may add a way in or make new codes without signing in again.
+    recentSignIn: signedInRecently(ctx.db, cookie(ctx.request, "session")),
   });
 }
 
+/** The challenge made here is what finishing needs, so the check is made once, here. */
 function startAdd(ctx: Ctx): Response {
+  requireRecentSignIn(ctx.db, cookie(ctx.request, "session"));
   const player = me(ctx);
   return ctx.tx(() => {
     const keys = ctx.db.all<{ credential_id: string }>(
@@ -298,7 +302,10 @@ function removePasskey(ctx: Ctx): Response {
   return empty();
 }
 
-const replaceCodes = (ctx: Ctx) => ctx.tx(() => json({ recoveryCodes: newRecoveryCodes(ctx, ctx.caller!.playerId) }));
+function replaceCodes(ctx: Ctx): Response {
+  requireRecentSignIn(ctx.db, cookie(ctx.request, "session"));
+  return ctx.tx(() => json({ recoveryCodes: newRecoveryCodes(ctx, ctx.caller!.playerId) }));
+}
 
 const open = (surface: Surface): Route[] => [
   { method: "POST", surface, path: "/auth/passkey/login/start", access: "public", handler: startSignIn },

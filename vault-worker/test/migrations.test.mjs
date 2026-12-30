@@ -61,7 +61,7 @@ const checksums = {
   "00020_villager_loop_prices.sql": "26055d5ba59d27528c5194080febfb362ca74f96d786e87299f3f0bc3003ce6e",
   "00021_sell_limits.sql": "6c7f46939f7aa4d41b22d309226652e216affebe4115af4b1f184a869c4b0902",
   "00022_stardew_shop.sql": "0853695feec21641782b543b461c8273e613a7c637f3e98ca8392f9f92e292d4",
-  "00023_sign_in.sql": "15d44ad9ed193b693cb4c770a3a01c17ca0debf417b230464e2c35cb45072aeb",
+  "00023_sign_in.sql": "96c828ac749fa1ece1686d5b9c2d69fa3bfb0dd7d6e9b772f31acf9f5c04303b",
 };
 
 test("no migration has changed, and none is missing here", () => {

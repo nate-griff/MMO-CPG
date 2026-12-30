@@ -8,9 +8,9 @@ and the admin log.
 On the admin site, open **Backup** and choose **Download backup**. You get one
 JSON file.
 
-- Keep it private: it names every player and their Discord ID. It holds no
-  passwords or secrets, only hashes of the links that mods and game servers use
-  and of recovery codes, and the public halves of passkeys.
+- Keep it private: it names every player, with their Discord ID if they have
+  one. It holds no passwords or secrets, only hashes of the links that mods and
+  game servers use and of recovery codes, and the public halves of passkeys.
 - Open sign-ins and one-time link codes are left out.
 - Do it before every update, and on whatever schedule you can live with losing:
   a restore takes the vault back to the moment of the file.

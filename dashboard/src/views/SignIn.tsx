@@ -1,28 +1,13 @@
 import { useState } from "react";
 import {
   createAccount,
+  enter,
   passkeysSupported,
   signInWithPasskey,
   signInWithRecoveryCode,
   type SignInResult,
 } from "../passkey";
 import RecoveryCodes from "./RecoveryCodes";
-
-/** Read by the Account tab after a sign-in with a recovery code. */
-export const RECOVERED_KEY = "mmo-cpg:recovered";
-
-function enter(result: SignInResult) {
-  if (result.signedIn && result.recoveryCodesLeft !== undefined) {
-    try {
-      sessionStorage.setItem(RECOVERED_KEY, String(result.recoveryCodesLeft));
-      // Where a new passkey is added.
-      localStorage.setItem("mmo-cpg:view", "account");
-    } catch {
-      // No storage: they land on the usual view.
-    }
-  }
-  window.location.reload();
-}
 
 /** The signed-out page. Accounts are made on the player site only. */
 export default function SignIn({ title, canCreate = false }: { title: string; canCreate?: boolean }) {

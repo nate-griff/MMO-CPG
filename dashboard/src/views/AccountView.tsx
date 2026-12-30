@@ -8,9 +8,15 @@ import {
   type Passkey,
   type SignInMethods,
 } from "../api";
-import { passkeysSupported } from "../passkey";
+import {
+  enter,
+  passkeysSupported,
+  RECOVERED_KEY,
+  signInWithPasskey,
+  signInWithRecoveryCode,
+  type SignInResult,
+} from "../passkey";
 import RecoveryCodes from "./RecoveryCodes";
-import { RECOVERED_KEY } from "./SignIn";
 
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleDateString() : "never";
@@ -32,6 +38,7 @@ export default function AccountView() {
   const [codes, setCodes] = useState<string[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState("");
   const [recovered, setRecovered] = useState(recoveredWith);
 
   async function load() {
@@ -54,6 +61,9 @@ export default function AccountView() {
       await action();
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Request failed");
+      // The vault may have refused because the sign-in is no longer recent. A
+      // failure here leaves the page as it was, with the first reason shown.
+      await getSignInMethods().then(setMethods, () => {});
     } finally {
       setBusy(false);
     }
@@ -85,6 +95,14 @@ export default function AccountView() {
     });
   }
 
+  function signInAgain(how: () => Promise<SignInResult>) {
+    void run(async () => {
+      const result = await how();
+      if (!result.signedIn) throw new Error("That account can't sign in yet, so nothing has changed.");
+      enter(result);
+    });
+  }
+
   function handleNewCodes() {
     if (methods!.recoveryCodesLeft > 0 && !window.confirm("Make new recovery codes? The old ones stop working.")) return;
     void run(async () => {
@@ -111,6 +129,38 @@ export default function AccountView() {
         </p>
       )}
       {codes.length > 0 && <RecoveryCodes codes={codes} />}
+      {!methods.recentSignIn && (
+        <div className="notice">
+          <p>To add a way to sign in or make new codes, sign in again first.</p>
+          <div className="row">
+            {methods.discord && (
+              <a className="button" href="/auth/discord/login">
+                Sign in with Discord
+              </a>
+            )}
+            {methods.passkeys.length > 0 && passkeysSupported() && (
+              <button type="button" disabled={busy} onClick={() => signInAgain(signInWithPasskey)}>
+                Sign in with a passkey
+              </button>
+            )}
+          </div>
+          {methods.recoveryCodesLeft > 0 && (
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                signInAgain(() => signInWithRecoveryCode(code));
+              }}
+            >
+              <label htmlFor="again-code">Recovery code</label>
+              <input id="again-code" value={code} required autoComplete="off" onChange={(e) => setCode(e.target.value)} />
+              <button type="submit" disabled={busy}>
+                Sign in with a recovery code
+              </button>
+            </form>
+          )}
+        </div>
+      )}
 
       <h3>Discord</h3>
       {methods.discord ? (
@@ -118,7 +168,11 @@ export default function AccountView() {
       ) : (
         <>
           <p>Add Discord to sign in with it too. Your name here becomes your Discord name.</p>
-          <button type="button" disabled={busy} onClick={() => run(async () => window.location.assign(await startDiscordLink()))}>
+          <button
+            type="button"
+            disabled={busy || !methods.recentSignIn}
+            onClick={() => run(async () => window.location.assign(await startDiscordLink()))}
+          >
             Add Discord
           </button>
         </>
@@ -171,7 +225,7 @@ export default function AccountView() {
             placeholder="Laptop"
             onChange={(e) => setName(e.target.value)}
           />
-          <button type="submit" className="primary" disabled={busy}>
+          <button type="submit" className="primary" disabled={busy || !methods.recentSignIn}>
             Add a passkey
           </button>
         </form>
@@ -181,7 +235,7 @@ export default function AccountView() {
 
       <h3>Recovery codes</h3>
       <p>{methods.recoveryCodesLeft} unused codes. Each one signs you in once without a passkey.</p>
-      <button type="button" disabled={busy} onClick={handleNewCodes}>
+      <button type="button" disabled={busy || !methods.recentSignIn} onClick={handleNewCodes}>
         Make new codes
       </button>
     </div>

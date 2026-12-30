@@ -66,6 +66,10 @@ CREATE TABLE auth_challenges (
     expires_at TIMESTAMP NOT NULL
 );
 
+-- When the person last proved who they are in this session. Changing how an
+-- account signs in takes a recent one. Sessions from before have none.
+ALTER TABLE web_sessions ADD COLUMN signed_in_at TIMESTAMP;
+
 -- The log names the administrator's account, since not every one has Discord.
 CREATE TABLE admin_log_new (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -82,6 +86,7 @@ DROP TABLE admin_log;
 ALTER TABLE admin_log_new RENAME TO admin_log;
 
 -- +goose Down
+ALTER TABLE web_sessions DROP COLUMN signed_in_at;
 DROP TABLE auth_challenges;
 DROP TABLE account_requests;
 DROP TABLE recovery_codes;

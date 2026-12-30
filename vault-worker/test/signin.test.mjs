@@ -1,6 +1,6 @@
 // Passkeys, recovery codes, adding Discord, and the upgrade to all of it.
 import assert from "node:assert/strict";
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { before, test } from "node:test";
 import { authenticator } from "./authenticator.mjs";
 import { adminBase, api, base, makeAdmin, makePlayer, makeSession, one, sql } from "./harness.mjs";
@@ -9,6 +9,7 @@ const origin = new URL(base).origin;
 const adminOrigin = new URL(adminBase).origin;
 const rp = new URL(base).hostname;
 const newDiscordId = () => String(randomInt(1e14, 2e14));
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 /** Sign-ins are limited by address, so each request here has one of its own. */
 const from = (headers = {}) => ({ "CF-Connecting-IP": `test-${randomUUID()}`, ...headers });
 const post = (path, body, options = {}) => api("POST", path, { body, ...options, headers: from(options.headers) });
@@ -165,7 +166,7 @@ test("a sign-up that does not check out makes nothing", async () => {
 test("a Discord account adds passkeys and signs in with them", async () => {
   const player = await makePlayer();
   const session = await makeSession(player.id);
-  assert.deepEqual(await methods(session), { discord: true, passkeys: [], recoveryCodesLeft: 0 });
+  assert.deepEqual(await methods(session), { discord: true, passkeys: [], recoveryCodesLeft: 0, recentSignIn: true });
   const first = await addPasskey(session);
   assert.equal(expect(first.response, 200).body.recoveryCodes.length, 8);
   const second = await addPasskey(session, authenticator(), "Phone");
@@ -204,6 +205,47 @@ test("new recovery codes replace the old ones", async () => {
   assert.equal(fresh.length, 8);
   expect(await post("/auth/recovery", { code: codes[0] }), 400);
   expect(await post("/auth/recovery", { code: fresh[0] }), 200);
+});
+
+test("changing how an account signs in takes a sign-in from the last ten minutes", async () => {
+  const { key, codes } = await approved("Ash");
+  const player = await makePlayer();
+  const changes = ["/api/players/me/passkeys/start", "/api/players/me/recovery-codes"];
+  const older = await makeSession(player.id, { signedIn: "-11 minutes" });
+  // As a session from before the upgrade is: no time of sign-in at all.
+  const unknown = await makeSession(player.id);
+  await sql(["UPDATE web_sessions SET signed_in_at = NULL WHERE player_id = ? AND token_hash = ?", player.id, sha256(unknown)]);
+  for (const session of [older, unknown]) {
+    assert.equal((await methods(session)).recentSignIn, false);
+    for (const path of changes) {
+      expect(await post(path, undefined, { session }), 403, "sign in again first, then change how you sign in");
+    }
+    expect(await me(session), 200);
+  }
+  assert.equal((await methods(older)).recoveryCodesLeft, 0);
+  // Adding Discord, which only an account without it can do.
+  const stale = await makeSession((await approved("Eli")).accountId, { signedIn: "-11 minutes" });
+  expect(await post("/auth/discord/link", undefined, { session: stale }), 403, "sign in again first, then change how you sign in");
+
+  const recent = await makeSession(player.id, { signedIn: "-9 minutes" });
+  expect((await addPasskey(recent)).response, 200);
+
+  // Signing in again is what gets an old session through.
+  const session = sessionOf(await signIn(key));
+  await sql(["UPDATE web_sessions SET signed_in_at = datetime('now', '-1 hour') WHERE token_hash = ?", sha256(session)]);
+  expect(await post("/api/players/me/recovery-codes", undefined, { session }), 403);
+  const again = sessionOf(await post("/auth/recovery", { code: codes[0] }));
+  expect(await post("/api/players/me/recovery-codes", undefined, { session: again }), 200);
+
+  const discordId = newDiscordId();
+  await sql(["UPDATE players SET discord_id = ? WHERE id = ?", discordId, player.id], ["INSERT INTO allowed_players (discord_id) VALUES (?)", discordId]);
+  const login = await api("GET", "/auth/discord/login");
+  const state = new URL(login.headers.get("location")).searchParams.get("state");
+  const back = await api("GET", `/auth/discord/callback?${new URLSearchParams({ code: discordId, state })}`, {
+    session: older,
+    headers: from({ Cookie: `oauth_state=${state}` }),
+  });
+  assert.equal((await methods(sessionOf(expect(back, 302)))).recentSignIn, true);
 });
 
 test("managing sign-ins takes a dashboard session", async () => {
@@ -299,6 +341,22 @@ test("an administrator named by account ID signs in to the admin site with a pas
     400,
     "an administrator cannot be removed here: take them out of ADMIN_DISCORD_IDS or ADMIN_PLAYER_IDS first",
   );
+});
+
+test("an administrator named by account ID keeps their passkey however late the first sign-in is", async () => {
+  const key = authenticator();
+  const made = await signUp("Late", key);
+  await sql(
+    ["UPDATE account_requests SET account_id = 'test-late-admin', last_attempt_at = datetime('now', '-31 days') WHERE account_id = ?", made.accountId],
+    ["UPDATE passkeys SET account_id = 'test-late-admin' WHERE account_id = ?", made.accountId],
+    ["UPDATE recovery_codes SET account_id = 'test-late-admin' WHERE account_id = ?", made.accountId],
+  );
+  // Anybody's sign-up clears old requests.
+  await signUp("Passerby");
+  const session = sessionOf(expect(await signIn(key, { asAdmin: true }), 200));
+  assert.equal((await methods(sessionOf(expect(await signIn(key), 200)))).recoveryCodesLeft, 8);
+  expect(await api("GET", "/admin/players", { admin: true, session }), 200);
+  assert.equal((await one("SELECT username FROM players WHERE id = 'test-late-admin'")).username, "Late");
 });
 
 test("each site takes a passkey answer only from itself", async () => {

@@ -32,4 +32,4 @@ Eight per account, 16 characters each, one use, stored hashed. Shown when an acc
 
 ## Adding a second way in
 
-From the Account tab. Discord can be added to a passkey account unless that Discord account already has a vault. Passkeys can be added to any account. A passkey can be removed unless it is the only way in; removing one signs other browsers out. Removing Discord from an account is not offered.
+From the Account tab. Discord can be added to a passkey account unless that Discord account already has a vault. Passkeys can be added to any account. A passkey can be removed unless it is the only way in; removing one signs other browsers out. Removing Discord from an account is not offered. Adding a passkey or Discord, and making new recovery codes, need a sign-in from the last ten minutes; the Account tab offers to sign in again.

@@ -21,10 +21,11 @@ export type Surface = "player" | "admin";
 const listed = (value: string | undefined) => new Set((value ?? "").split(",").map((v) => v.trim()).filter(Boolean));
 
 export const adminIds = (env: Env) => listed(env.ADMIN_DISCORD_IDS);
+export const adminAccountIds = (env: Env) => listed(env.ADMIN_PLAYER_IDS);
 
 /** With neither setting naming anyone, nobody is an administrator. */
 export function isAdmin(env: Env, player: { id: string; discord_id: string | null }): boolean {
-  return (player.discord_id !== null && adminIds(env).has(player.discord_id)) || listed(env.ADMIN_PLAYER_IDS).has(player.id);
+  return (player.discord_id !== null && adminIds(env).has(player.discord_id)) || adminAccountIds(env).has(player.id);
 }
 
 export const baseUrl = (env: Env, surface: Surface) => (surface === "admin" ? env.ADMIN_BASE_URL : env.BASE_URL);

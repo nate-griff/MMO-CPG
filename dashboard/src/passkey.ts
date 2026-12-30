@@ -121,3 +121,20 @@ export async function signInWithPasskey(): Promise<SignInResult> {
 export async function signInWithRecoveryCode(code: string): Promise<SignInResult> {
   return signInResult(await post("/auth/recovery", { code }));
 }
+
+/** Read by the Account tab after a sign-in with a recovery code. */
+export const RECOVERED_KEY = "mmo-cpg:recovered";
+
+/** Starts the page again as whoever just signed in. */
+export function enter(result: SignInResult) {
+  if (result.signedIn && result.recoveryCodesLeft !== undefined) {
+    try {
+      sessionStorage.setItem(RECOVERED_KEY, String(result.recoveryCodesLeft));
+      // Where a new passkey is added.
+      localStorage.setItem("mmo-cpg:view", "account");
+    } catch {
+      // No storage: they land on the usual view.
+    }
+  }
+  window.location.reload();
+}

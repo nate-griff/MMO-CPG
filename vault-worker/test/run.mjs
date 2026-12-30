@@ -92,7 +92,7 @@ const vars = {
   DISCORD_CLIENT_ID: "test",
   DISCORD_CLIENT_SECRET: "test",
   ADMIN_DISCORD_IDS: "test-admin",
-  ADMIN_PLAYER_IDS: "test-passkey-admin",
+  ADMIN_PLAYER_IDS: "test-passkey-admin,test-late-admin",
   FAKE_DISCORD_URL: env.FAKE_DISCORD_URL,
 };
 if (image) {

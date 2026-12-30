@@ -1,8 +1,8 @@
 // Accounts: who may use the vault, access requests, new players and dashboard sessions.
-import { isAllowed, isSuspended } from "./auth";
+import { isAllowed, isSuspended, requireRecentSignIn, sessionPlayer } from "./auth";
 import type { Db } from "./db";
 import type { Profile, SignIn } from "./discord";
-import { isAdmin, type Env } from "./env";
+import { adminAccountIds, isAdmin, type Env } from "./env";
 import { newToken, sha256Hex } from "./hash";
 import { HttpError } from "./http";
 import type { PlayerRow } from "./model";
@@ -39,18 +39,24 @@ function createSession(db: Db, playerId: string, previousToken: string): string 
   db.run("DELETE FROM web_sessions WHERE expires_at <= ? OR token_hash = ?", sqlTime(), sha256Hex(previousToken));
   const { raw, hash } = newToken();
   db.run(
-    "INSERT INTO web_sessions (token_hash, player_id, expires_at) VALUES (?, ?, ?)",
+    "INSERT INTO web_sessions (token_hash, player_id, expires_at, signed_in_at) VALUES (?, ?, ?, ?)",
     hash,
     playerId,
     sqlTime(Date.now() + sessionMs),
+    sqlTime(),
   );
   return raw;
 }
 
 /** Forgets requests nobody acted on, and the passkeys of accounts that were never approved. */
-export function clearOldRequests(db: Db): void {
+export function clearOldRequests(db: Db, env: Env): void {
   db.run("DELETE FROM access_requests WHERE last_attempt_at < datetime('now', '-30 days')");
-  db.run("DELETE FROM account_requests WHERE last_attempt_at < datetime('now', '-30 days')");
+  // An administrator named by account ID may take longer than that to first sign in.
+  db.run(
+    `DELETE FROM account_requests WHERE last_attempt_at < datetime('now', '-30 days')
+     AND account_id NOT IN (SELECT value FROM json_each(?))`,
+    JSON.stringify([...adminAccountIds(env)]),
+  );
   forgetUnapproved(db);
 }
 
@@ -79,7 +85,7 @@ export type Admission = { token: string } | { pending: true; accountId: string }
 
 /** Signs in an account that has proved who it is by a passkey or a recovery code. Call inside a transaction. */
 export function admit(db: Db, env: Env, accountId: string, previousToken: string): Admission {
-  clearOldRequests(db);
+  clearOldRequests(db, env);
   let player = db.first<PlayerRow>("SELECT * FROM players WHERE id = ?", accountId);
   if (!player) {
     const request = db.first<{ username: string }>("SELECT username FROM account_requests WHERE account_id = ?", accountId);
@@ -105,7 +111,7 @@ export function admit(db: Db, env: Env, accountId: string, previousToken: string
 /** Call inside a transaction. */
 export function signIn(db: Db, env: Env, profile: Profile, previousToken: string): SignIn {
   db.run("DELETE FROM web_sessions WHERE token_hash = ?", sha256Hex(previousToken));
-  clearOldRequests(db);
+  clearOldRequests(db, env);
   let player = db.first<PlayerRow>("SELECT * FROM players WHERE discord_id = ?", profile.id);
   if (player) {
     db.run(
@@ -152,10 +158,12 @@ const linkState = "discord-link";
 /** Marks an OAuth state as one that adds Discord, so that a stale one never signs anybody in. */
 export const linkStatePrefix = "link-";
 
-export function startDiscordLink(db: Db, env: Env, sessionPlayerId: string | undefined, state: string): void {
+export function startDiscordLink(db: Db, env: Env, sessionToken: string, state: string): void {
+  const sessionPlayerId = sessionPlayer(db, sessionToken);
   const player = sessionPlayerId && db.first<PlayerRow>("SELECT * FROM players WHERE id = ?", sessionPlayerId);
   if (!player || !isAllowed(db, env, player.id)) throw new HttpError(401, "unauthorized");
   if (player.discord_id !== null) throw new HttpError(400, "this account already signs in with Discord");
+  requireRecentSignIn(db, sessionToken);
   db.run("DELETE FROM auth_challenges WHERE expires_at <= ?", sqlTime());
   db.run(
     "INSERT INTO auth_challenges (challenge_hash, purpose, account_id, expires_at) VALUES (?, ?, ?, ?)",

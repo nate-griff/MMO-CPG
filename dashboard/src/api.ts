@@ -270,6 +270,8 @@ export interface SignInMethods {
   discord: boolean;
   passkeys: Passkey[];
   recoveryCodesLeft: number;
+  /** Whether this session is new enough to add a way in or make new codes. */
+  recentSignIn: boolean;
 }
 
 async function accountCall(path: string, method: string, body?: unknown): Promise<Response> {

@@ -91,7 +91,7 @@ export class VaultDO extends DurableObject<Env> {
   /** Starts adding Discord to the account this session is for, or says why not. */
   startDiscordLink(token: string, state: string): { error: string; status: number } | null {
     try {
-      this.tx(() => startDiscordLink(this.db(), this.env, sessionPlayer(this.db(), token), state));
+      this.tx(() => startDiscordLink(this.db(), this.env, token, state));
       return null;
     } catch (error) {
       if (error instanceof HttpError) return { error: error.message, status: error.status };

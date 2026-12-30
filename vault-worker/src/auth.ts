@@ -66,6 +66,21 @@ export function sessionPlayer(db: Db, token: string): string | undefined {
   )?.player_id;
 }
 
+const recentMs = 10 * 60_000;
+
+/** Whether the person behind this session signed in within the last few minutes. */
+export const signedInRecently = (db: Db, token: string) =>
+  db.first(
+    "SELECT 1 AS one FROM web_sessions WHERE token_hash = ? AND signed_in_at > ?",
+    sha256Hex(token),
+    sqlTime(Date.now() - recentMs),
+  ) !== undefined;
+
+/** For changes to how an account signs in: an old or borrowed session is not enough. */
+export function requireRecentSignIn(db: Db, token: string): void {
+  if (!signedInRecently(db, token)) throw new HttpError(403, "sign in again first, then change how you sign in");
+}
+
 const unauthorized = () => new HttpError(401, "unauthorized");
 const notAllowed = () => new HttpError(403, "this account is not allowed to use this vault");
 const idle = "datetime('now', '-90 days')";

@@ -31,7 +31,8 @@ It is hosted on Cloudflare, or [in a container without it](selfhost/README.md).
 ## Sign-in
 
 An account signs in with Discord, with passkeys, or with both. A new one waits
-for an administrator either way. Recovery codes cover a lost passkey.
+for an administrator either way. Recovery codes cover a lost passkey. Adding a
+way in or making new codes needs a sign-in from the last ten minutes.
 
 A passkey is tied to a domain: `WEBAUTHN_RP_ID`, or the player site's host name.
 The admin site has another host name, so the vault lists both sites at
