@@ -382,6 +382,8 @@ test("a passkey-only administrator backs up and restores, and passkeys come back
     ["UPDATE recovery_codes SET account_id = 'test-passkey-admin' WHERE account_id = ?", made.accountId],
   );
   const asKeeper = async () => sessionOf(expect(await signIn(key, { asAdmin: true }), 200));
+  // The shop tests leave prices past 2^53, which a JSON file rounds together. No vault can be given one.
+  await sql(["DELETE FROM shop_listings WHERE buy_price > 9007199254740991"]);
   const session = await asKeeper();
   const logged = async (who) => (await api("GET", "/admin/log", { admin: true, session: who })).body[0];
 
