@@ -126,7 +126,7 @@ A tier is earned when the adapter passes the checks, not when it is planned.
 A new game needs more than a mod. Today:
 
 1. Pick a `gameId`. There is no game registry; the id is a string.
-2. Add catalog rows (`game_item_mappings`), import rules (`import_rules`) and shop prices (`shop_listings`) in a new numbered migration. The admin site edits catalog and prices, not import rules.
+2. Add catalog rows (`game_item_mappings`), import rules (`import_rules`) and shop prices (`shop_listings`) in a new numbered migration. Each catalog row points into the shared item list (`item_types`): reuse its names, and insert the missing ones first. The admin site edits catalog and prices, not import rules, and adds new names to the list itself.
 3. A game can give an item only if its catalog has the exact category, subcategory and material. One native id per combination. The vault also refuses an item that came from another game.
 4. Add the game to `GAMES` in `dashboard/src/games.tsx`, which the checkout, shop, link and admin screens read.
 5. Check the publisher's terms before hosting a public server ([#120](https://github.com/nate-griff/MMO-CPG/issues/120) for Minecraft).
