@@ -368,3 +368,33 @@ test("an existing vault keeps its players, their things and its log", async () =
     [],
   ]);
 });
+
+// Backups (src/routes/backup.ts). Last, because a restore signs everyone out.
+
+test("a passkey-only administrator backs up and restores, and passkeys come back with the file", async () => {
+  const key = authenticator();
+  const made = await signUp("Keeper", key);
+  await sql(
+    ["DELETE FROM passkeys WHERE account_id = 'test-passkey-admin'"],
+    ["DELETE FROM recovery_codes WHERE account_id = 'test-passkey-admin'"],
+    ["UPDATE account_requests SET account_id = 'test-passkey-admin' WHERE account_id = ?", made.accountId],
+    ["UPDATE passkeys SET account_id = 'test-passkey-admin' WHERE account_id = ?", made.accountId],
+    ["UPDATE recovery_codes SET account_id = 'test-passkey-admin' WHERE account_id = ?", made.accountId],
+  );
+  const asKeeper = async () => sessionOf(expect(await signIn(key, { asAdmin: true }), 200));
+  const session = await asKeeper();
+  const logged = async (who) => (await api("GET", "/admin/log", { admin: true, session: who })).body[0];
+
+  const backup = expect(await api("GET", "/admin/backup", { admin: true, session }), 200).body;
+  assert.equal((await logged(session)).action, "Downloaded a backup");
+  assert.equal((await logged(session)).adminAccountId, "test-passkey-admin");
+  for (const table of ["passkeys", "recovery_codes", "account_requests"]) assert.ok(backup.tables[table], table);
+  assert.equal(backup.tables.auth_challenges, undefined);
+
+  await sql(["DELETE FROM passkeys"], ["DELETE FROM recovery_codes"]);
+  expect(await api("POST", "/admin/restore?replace=yes", { admin: true, session, body: backup }), 200);
+  const again = await asKeeper();
+  const entry = await logged(again);
+  assert.deepEqual([entry.action, entry.adminAccountId, entry.adminDiscordId], ["Restored a backup", "test-passkey-admin", null]);
+  expect(await post("/auth/recovery", { code: made.codes[0] }), 200);
+});
