@@ -8,8 +8,8 @@ A mod-based, cross-game item interoperability layer. The [repo README](https://g
 
 - [Minecraft Adapter](Minecraft-Adapter): install the mod, link your account, use the vault screen.
 - [Stardew Adapter](Stardew-Adapter): the second mod, an early test build.
-- [Self-Hosting](Self-Hosting): run your own vault.
-- [Admin Dashboard](Admin-Dashboard): tune prices and items, recover Locked items, add game servers.
+- [Self-Hosting](Self-Hosting): run your own vault, on Cloudflare or in Docker.
+- [Admin Dashboard](Admin-Dashboard): approve and manage players, tune prices and items, recover Locked items, add game servers, back up the vault.
 
 **Design**
 
