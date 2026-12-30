@@ -17,9 +17,15 @@ const prices = [
 export async function makeGame() {
   const game = `g-${randomUUID()}`;
   await sql(
+    ...items.map(([, category, subcategory, , material]) => [
+      "INSERT OR IGNORE INTO item_types (category, subcategory, material) VALUES (?, ?, ?)",
+      category,
+      subcategory,
+      material ?? "",
+    ]),
     ...items.map((item) => [
       `INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier, material, max_durability)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, ''), ?)`,
       randomUUID(),
       game,
       ...item,

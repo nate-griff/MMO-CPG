@@ -15,11 +15,11 @@ Date: 2026-12-28
 
 | Area | Today |
 |---|---|
-| Item list | `game_item_mappings` is per game: native id to (category, subcategory, material, base tier), with one native id per combination per game |
+| Item list | `item_types` is the shared list of (category, subcategory, material). Each game's `game_item_mappings` rows point into it, adding the native id and base tier, with one native id per entry per game |
 | Identity | A claim marks the vault row `Consumed`, and a later import creates a new row. Nothing follows an item across a trip |
 | Characteristics kept | Enchantments (`enchant:<id>:<level>`, the item's real levels) and durability |
 | Characteristics dropped | Custom names, lore, armour trims, other item components, and the namespace of modded enchantments |
-| Shop | Prices are per (game, subcategory). Selling a vault item ignores which game it came from |
+| Shop | Prices are per (game, subcategory). A game sells only vault items that came from it. A subcategory has one category in the shared list, and prices are checked across games by it |
 | Import rules | Only category and maximum tier are checked |
 
 The wiki's Architecture page already describes per-game import rules with a translation field. The field exists in the schema, but nothing reads it.
@@ -28,7 +28,13 @@ The wiki's Architecture page already describes per-game import rules with a tran
 
 ### Shared item list
 
-The vault owns one list of item types (category, subcategory, material, base tier). Each game's catalog row points at one entry, and several native ids may point at the same entry.
+Built ([#197](https://github.com/nate-griff/MMO-CPG/issues/197)):
+
+- The vault owns one list of item names (category, subcategory, material). Each game's catalog row points at one entry. Base tier and durability stay with the game's row, because one resource sits at different tiers in different games.
+- A save on the admin site adds names the list lacks. It refuses a name that differs only in case, spacing or punctuation from a listed one, and a subcategory under a second category.
+- A name leaves the list once no catalog, price or vault item uses it.
+
+Not built: several native ids pointing at one entry. A claim would need a rule for which one to give back.
 
 ### Keeping characteristics
 
