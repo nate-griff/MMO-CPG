@@ -391,7 +391,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
         });
         context.getInput().setCursorPos(at[0], at[1]);
         context.waitTicks(1);
-        context.getInput().pressMouse(0);
+        context.getInput().pressMouse(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
         context.waitTicks(2);
     }
 
