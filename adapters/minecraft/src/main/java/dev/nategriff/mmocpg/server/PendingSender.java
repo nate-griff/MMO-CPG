@@ -148,6 +148,8 @@ final class PendingSender {
             return switch (e.statusCode) {
                 case 400, 409 -> new Answer(Outcome.REFUSED, e.body);
                 case 403 -> new Answer(Outcome.NOT_LINKED, null);
+                // Over the selling limit, for now.
+                case 429 -> new Answer(Outcome.UNANSWERED, e.body);
                 default -> new Answer(Outcome.UNANSWERED, null);
             };
         } catch (IOException | JsonParseException e) {
@@ -183,7 +185,8 @@ final class PendingSender {
                 answer = sendAndSettle(port, client, entry);
             }
             lines.add(describe(answer, entry));
-            if (answer.outcome() == Outcome.UNANSWERED) {
+            // A sale over the selling limit must not hold up what else waits.
+            if (answer.outcome() == Outcome.UNANSWERED && answer.reason() == null) {
                 break;
             }
         }
@@ -214,7 +217,9 @@ final class PendingSender {
             case REFUSED -> "The vault refused " + stack + " (" + reason(answer) + ") after it left your inventory.";
             case VAULT_FULL -> "Your vault is full. " + stack + " will be stored when there is room.";
             case NOT_LINKED -> "Link your vault to this server again. " + stack + " is waiting for the account it was sent for.";
-            case UNANSWERED -> "The vault has not answered for " + stack + ". It will be asked again.";
+            case UNANSWERED -> answer.reason() == null
+                ? "The vault has not answered for " + stack + ". It will be asked again."
+                : "The vault is not taking " + stack + " yet (" + reason(answer) + "). It will be asked again.";
         };
     }
 

@@ -54,6 +54,21 @@ refuses them on the dashboard and in games, keeps everything they have, and
 still takes back items already out in a game. **Remove** takes them off the list
 instead. Neither changes their items or coins.
 
+## Selling limits
+
+A player can sell 2,000 items a minute, 10,000 items an hour and 500,000 coins'
+worth an hour, across every game, each counted over the time just past
+(`src/selllimit.ts`). An administrator changes the three in the economy config.
+The coin limit cannot be set below the highest price the shop pays, and no price
+can be set above it.
+
+- A sale from the vault over a limit is refused (400); the player sells fewer or
+  waits.
+- A sale straight from the game is answered 429, because the items have already
+  left the inventory. A mod keeps it and sends it again with the same request
+  key. A stack over a limit by itself goes through once nothing else counts
+  against that limit, so none is stuck for good.
+
 ## Tests
 
     npm ci

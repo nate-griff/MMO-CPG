@@ -17,7 +17,7 @@ function textResponse(text: string, status: number) {
   return Promise.resolve({ ok: status >= 200 && status < 300, status, text: async () => text });
 }
 
-const economyConfig = { startingSlots: 10, slotsPerBand: 2, bandBaseCost: 20, bandGrowthPercent: 10, maxSlots: 500 };
+const economyConfig = { startingSlots: 10, slotsPerBand: 2, bandBaseCost: 20, bandGrowthPercent: 10, maxSlots: 500, sellItemsPerMinute: 2000, sellItemsPerHour: 10000, sellCoinsPerHour: 500000 };
 
 describe("AdminView", () => {
   beforeEach(() => {

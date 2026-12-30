@@ -6,6 +6,9 @@ export interface EconomyConfig {
   bandBaseCost: number;
   bandGrowthPercent: number;
   maxSlots: number;
+  sellItemsPerMinute: number;
+  sellItemsPerHour: number;
+  sellCoinsPerHour: number;
 }
 
 export interface GameItemMapping {

@@ -487,6 +487,8 @@ import java.util.function.Consumer;
  * was chosen over a finer-grained per-slot lock.
  */
 public class ShopTab implements VaultTab {
+    /** The vault's answer to a sale over the selling limit. */
+    private static final int SELLING_LIMIT = 429;
 
     /**
      * Quantities offered by the toggle row; order fixes the buttons' left-to-
@@ -1706,6 +1708,18 @@ public class ShopTab implements VaultTab {
     }
 
     /**
+     * A sale over the selling limit is refused only for now, and its items have
+     * already left the inventory, so it is kept and sent again, on a server too.
+     */
+    private static void keepForLater(VaultApiClient client, String nativeItemId, long quantity, String requestKey) {
+        try {
+            PendingRequests.INSTANCE.keep(client, PendingRequests.Kind.SELL, saleOf(nativeItemId, quantity), requestKey);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Confirms {@code matchingStacks.get(index)}'s removal/reduction for
      * exactly as much as is still needed — {@code Math.min(stack.item().quantity(),
      * targetQuantity - soldQuantity)}, issue #58's fix — and only once that
@@ -1802,6 +1816,8 @@ public class ShopTab implements VaultTab {
                 } catch (VaultApiClient.VaultApiException e) {
                     if (PendingRequests.isFinalRefusal(e)) {
                         pending.settle(requestKey);
+                    } else if (e.statusCode == SELLING_LIMIT) {
+                        keepForLater(client, stack.item().nativeItemId(), amountToSell, requestKey);
                     }
                     failureReason = String.valueOf(e.getMessage());
                 } catch (InterruptedException e) {
@@ -2391,6 +2407,8 @@ public class ShopTab implements VaultTab {
                 } catch (VaultApiClient.VaultApiException e) {
                     if (PendingRequests.isFinalRefusal(e)) {
                         pending.settle(requestKey);
+                    } else if (e.statusCode == SELLING_LIMIT) {
+                        keepForLater(client, stack.item().nativeItemId(), stack.item().quantity(), requestKey);
                     }
                     failureReason = String.valueOf(e.getMessage());
                     // 400 is the vault's ordinary "not sellable" verdict — a

@@ -58,6 +58,7 @@ const checksums = {
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
   "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
+  "00020_sell_limits.sql": "6c7f46939f7aa4d41b22d309226652e216affebe4115af4b1f184a869c4b0902",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -204,6 +205,15 @@ test("crop prices follow grow time", () => {
     assert.equal(base_tier, tierOf(sell), `stardew ${subcategory} tier`);
   }
   assert.equal(crops.length, db.one("SELECT COUNT(*) AS n FROM shop_listings WHERE game_id = 'stardew'").n);
+});
+
+test("a vault gets selling limits, and no price it pays is above the coin limit", () => {
+  const limits = (db) => db.one("SELECT sell_items_per_minute, sell_items_per_hour, sell_coins_per_hour FROM economy_config");
+  assert.deepEqual(limits(open().upTo()), { sell_items_per_minute: 2000, sell_items_per_hour: 10000, sell_coins_per_hour: 500000 });
+
+  const dear = open().upTo(19);
+  dear.exec("UPDATE shop_listings SET sell_price = 900000, buy_price = 900001 WHERE game_id = 'minecraft' AND subcategory = 'Coal'");
+  assert.equal(limits(dear.upTo()).sell_coins_per_hour, 900000);
 });
 
 test("the database refuses a price below zero, or one to buy at or below the one to sell", () => {
