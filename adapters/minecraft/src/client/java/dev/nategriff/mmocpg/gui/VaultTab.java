@@ -29,7 +29,7 @@ public interface VaultTab {
      * Called every frame this tab is active, after the screen's widgets and its
      * own chrome have been extracted.
      */
-    default void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {}
+    default void renderExtra(GuiGraphicsExtractor graphics) {}
 
     /**
      * Called when the wheel turns over {@link VaultScreen} and none of the

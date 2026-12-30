@@ -41,7 +41,7 @@ public final class InventoryVaultButton {
             place(button, screen);
             Screens.getWidgets(screen).add(button);
             // The recipe book moves the panel without setting the screen up again.
-            ScreenEvents.beforeExtract(screen).register((shown, graphics, mouseX, mouseY, delta) -> place(button, shown));
+            ScreenEvents.beforeExtract(screen).register((shown, graphics) -> place(button, shown));
         });
     }
 
@@ -81,7 +81,7 @@ public final class InventoryVaultButton {
         }
 
         @Override
-        protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        protected void extractContents(GuiGraphicsExtractor graphics) {
             extractDefaultSprite(graphics);
             graphics.item(icon, getX() + 2, getY() + 1);
         }

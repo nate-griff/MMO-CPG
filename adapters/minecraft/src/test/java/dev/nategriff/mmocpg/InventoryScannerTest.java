@@ -73,10 +73,10 @@ class InventoryScannerTest {
      * {@code NullPointerException: Components not bound yet}. Copied
      * verbatim from {@code CheckoutTabTest.bakeItemComponents} — see that
      * copy's own javadoc for why {@link TagTolerantLookup} is needed on top
-     * of {@link VanillaRegistries#createLookup()}.
+     * of {@link VanillaRegistries#createWorldLookup()}.
      */
     private static void bakeItemComponents() {
-        HolderLookup.Provider vanilla = VanillaRegistries.createLookup();
+        HolderLookup.Provider vanilla = VanillaRegistries.createWorldLookup();
         HolderLookup.Provider tagTolerant = HolderLookup.Provider.create(
             vanilla.listRegistries().map(TagTolerantLookup::new));
         BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(tagTolerant)

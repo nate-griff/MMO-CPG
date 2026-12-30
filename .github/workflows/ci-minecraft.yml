@@ -30,7 +30,7 @@ jobs:
         with:
           distribution: temurin
           # adapters/minecraft/build.gradle pins JavaCompile.options.release = 25
-          # (MC 26.2 requires Java 25+) — not the plan's originally-drafted 21.
+          # (MC 26.x requires Java 25+) — not the plan's originally-drafted 21.
           java-version: 25
           cache: gradle
       - run: ./gradlew build

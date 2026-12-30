@@ -2,12 +2,18 @@ package dev.nategriff.mmocpg.gui;
 
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.ConfirmLinkScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.item.ItemStack;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Where everything on the vault screen goes, and the drawing its tabs share: a
@@ -275,5 +281,28 @@ record Chest(int left, int top, int width, int height) {
 
     static void drawText(GuiGraphicsExtractor graphics, Font font, String text, int x, int y, int color) {
         graphics.text(font, Component.literal(text), x, y, color, false);
+    }
+
+    /** The text of one line, without its styling. */
+    static String plain(FormattedText text) {
+        StringBuilder line = new StringBuilder();
+        text.visitWithoutResult(part -> {
+            line.append(part);
+            return Optional.empty();
+        });
+        return line.toString();
+    }
+
+    /** A button press that asks before opening a web page, and does nothing with a broken address. */
+    static Button.OnPress openLink(Screen parent, String url, boolean trusted) {
+        return button -> {
+            URI uri;
+            try {
+                uri = new URI(url.trim());
+            } catch (URISyntaxException e) {
+                return;
+            }
+            ConfirmLinkScreen.confirmLinkNow(parent, uri, trusted);
+        };
     }
 }

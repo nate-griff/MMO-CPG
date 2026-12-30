@@ -113,7 +113,7 @@ class CheckoutTabTest {
      * and {@code new ItemStack(holder, 1)} throws
      * {@code NullPointerException: Components not bound yet}.
      *
-     * <p>The provider has to be {@link VanillaRegistries#createLookup()} rather
+     * <p>The provider has to be {@link VanillaRegistries#createWorldLookup()} rather
      * than {@code RegistryAccess.fromRegistryOfRegistries(...)}, because several
      * initializers reach into <em>dynamic</em> registries the built-in set does
      * not contain — goat horns resolve an {@code instrument}, music discs a
@@ -125,7 +125,7 @@ class CheckoutTabTest {
      * vanilla data rather than something this test made up.
      */
     private static void bakeItemComponents() {
-        HolderLookup.Provider vanilla = VanillaRegistries.createLookup();
+        HolderLookup.Provider vanilla = VanillaRegistries.createWorldLookup();
         HolderLookup.Provider tagTolerant = HolderLookup.Provider.create(
             vanilla.listRegistries().map(TagTolerantLookup::new));
         BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(tagTolerant)

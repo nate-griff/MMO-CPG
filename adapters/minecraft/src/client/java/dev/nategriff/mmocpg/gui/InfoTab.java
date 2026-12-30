@@ -36,7 +36,7 @@ final class InfoTab implements VaultTab {
                 lines.add("");
             }
             for (FormattedText line : screen.font().getSplitter().splitLines(paragraph, width, Style.EMPTY)) {
-                lines.add(line.getString());
+                lines.add(Chest.plain(line));
             }
         }
     }
@@ -88,7 +88,7 @@ final class InfoTab implements VaultTab {
     }
 
     @Override
-    public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    public void renderExtra(GuiGraphicsExtractor graphics) {
         if (screen == null) {
             return;
         }

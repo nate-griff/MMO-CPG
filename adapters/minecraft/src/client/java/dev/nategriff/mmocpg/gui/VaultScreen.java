@@ -211,8 +211,8 @@ public class VaultScreen extends Screen {
 
     /** The panel goes over the game and under the widgets. */
     @Override
-    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractBackground(graphics, mouseX, mouseY, delta);
+    public void extractBackground(GuiGraphicsExtractor graphics) {
+        super.extractBackground(graphics);
         chest().drawPanel(graphics);
     }
 
@@ -267,8 +267,8 @@ public class VaultScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        super.extractRenderState(graphics);
         Chest chest = chest();
         Chest.drawText(graphics, this.font, this.getTitle().getString(), chest.innerLeft(), chest.titleY(), Chest.TEXT);
         if (tabs.contains(activeTab)) {
@@ -277,7 +277,7 @@ public class VaultScreen extends Screen {
             graphics.fill(activeX + 2, underline, activeX + TAB_BUTTON_WIDTH - 2, underline + 2, Chest.SELECTED);
         }
         renderCoinBalance(graphics, chest);
-        activeTab.renderExtra(graphics, mouseX, mouseY, delta);
+        activeTab.renderExtra(graphics);
     }
 
     /**

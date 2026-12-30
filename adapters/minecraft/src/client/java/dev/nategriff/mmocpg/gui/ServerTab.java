@@ -165,7 +165,7 @@ abstract class ServerTab implements VaultTab {
         List<String> wrapped = new ArrayList<>();
         for (String line : lines) {
             for (FormattedText part : screen.font().getSplitter().splitLines(line, chest.innerWidth() - 12, Style.EMPTY)) {
-                wrapped.add(part.getString());
+                wrapped.add(Chest.plain(part));
             }
         }
         text = wrapped;
@@ -228,7 +228,7 @@ abstract class ServerTab implements VaultTab {
     }
 
     @Override
-    public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    public void renderExtra(GuiGraphicsExtractor graphics) {
         if (screen == null) {
             return;
         }

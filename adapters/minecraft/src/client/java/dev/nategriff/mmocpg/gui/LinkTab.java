@@ -6,7 +6,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.User;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.network.chat.Component;
 
 /**
@@ -42,15 +41,12 @@ import net.minecraft.network.chat.Component;
  * <h2>Why "Open in browser" goes through vanilla's {@code ConfirmLinkScreen}</h2>
  *
  * <p>Nothing in this mod opens an external link anywhere else — there was no
- * existing convention here to match. Vanilla's own is {@link
+ * existing convention here to match. Vanilla's own is {@code
  * ConfirmLinkScreen}: every vanilla flow that hands a URL to the system
  * browser (the realms invite screen, any chat link) routes it through a short
  * confirmation screen rather than calling {@code Util.getPlatform().openUri}
- * directly, because that call shells out a real OS process. {@link
- * ConfirmLinkScreen#confirmLink(net.minecraft.client.gui.screens.Screen,
- * String, boolean)} — read out of 26.2's decompiled source, not guessed — is
- * exactly a {@code Button.OnPress} already, so wiring it in costs nothing
- * more than an extra argument to {@code Button.builder}.
+ * directly, because that call shells out a real OS process. {@link Chest#openLink}
+ * wraps it as a {@code Button.OnPress}.
  *
  * <p>The {@code trusted} flag is passed {@code true}: the URL is {@link
  * LinkManager#baseUrl()}, the same vault host this screen already sends its
@@ -229,7 +225,7 @@ public class LinkTab implements VaultTab {
 
         Button browserButton = Button.builder(
                 Component.literal("Open in browser"),
-                ConfirmLinkScreen.confirmLink(screen, linkManager.baseUrl(), true))
+                Chest.openLink(screen, linkManager.baseUrl(), true))
             .bounds(startX + COPY_BUTTON_WIDTH + CODE_BUTTON_GAP, codeButtonsY, BROWSER_BUTTON_WIDTH, CODE_BUTTON_HEIGHT)
             .build();
         browserButton.active = codeReady;
@@ -238,7 +234,7 @@ public class LinkTab implements VaultTab {
     }
 
     @Override
-    public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    public void renderExtra(GuiGraphicsExtractor graphics) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
             return;

@@ -45,8 +45,8 @@ import java.util.function.BooleanSupplier;
 public class ServerRoundTripClientTest implements FabricClientGameTest {
     private static final String HARNESS = "http://localhost:8080/__test/";
     private static final String SERVER = "localhost:25565";
-    private static final int KEY_V = 86;
-    private static final int KEY_ESCAPE = 256;
+    private static final int KEY_V = com.mojang.blaze3d.platform.InputConstants.KEY_V;
+    private static final int KEY_ESCAPE = com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE;
     private static final int KEY_E = 69;
     private static final String DIAMOND = "minecraft:diamond";
     private static final String COAL = "minecraft:coal";
