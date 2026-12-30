@@ -60,7 +60,7 @@ test("a suspended player cannot use the vault until it is lifted, and keeps ever
   assert.equal((await wallet({ session })).status, 401);
   assert.equal((await wallet({ session: await makeSession(player.id) })).status, 401);
   const list = (await send("GET", "/admin/players")).body.players;
-  assert.equal(list.find((p) => p.playerId === player.id).suspended, true);
+  assert.equal(list.find((p) => p.accountId === player.id).suspended, true);
 
   // Signing in again gives no session and asks for nothing.
   const login = await api("GET", "/auth/discord/login");

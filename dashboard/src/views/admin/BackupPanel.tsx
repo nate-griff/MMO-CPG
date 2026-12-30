@@ -91,8 +91,8 @@ export default function BackupPanel() {
       <section className="panel">
         <h3>Restored</h3>
         <p>The vault now holds {describe(restored)}. Everyone has to sign in again.</p>
-        <a className="button" href="/auth/discord/login">
-          Log in with Discord
+        <a className="button" href="/">
+          Sign in again
         </a>
       </section>
     );
@@ -103,8 +103,8 @@ export default function BackupPanel() {
       <section className="panel">
         <h3>Download a backup</h3>
         <p>
-          One file with every player, item and coin. It names your players, so keep it private. Sign-ins and link codes
-          are left out.
+          One file with every player, item and coin. It names your players, so keep it private. Open sign-ins and link
+          codes are left out.
         </p>
         <button type="button" className="primary" disabled={busy} onClick={() => run(download)}>
           Download backup

@@ -69,10 +69,15 @@ export async function makeToken(playerId, game = "minecraft") {
   return token;
 }
 
-/** A dashboard session cookie value for a player. */
-export async function makeSession(playerId) {
+/** A dashboard session cookie value for a player, who signed in `signedIn` ago. */
+export async function makeSession(playerId, { signedIn = "-0 seconds" } = {}) {
   const token = randomBytes(32).toString("hex");
-  await sql(["INSERT INTO web_sessions (token_hash, player_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))", hash(token), playerId]);
+  await sql([
+    "INSERT INTO web_sessions (token_hash, player_id, expires_at, signed_in_at) VALUES (?, ?, datetime('now', '+1 day'), datetime('now', ?))",
+    hash(token),
+    playerId,
+    signedIn,
+  ]);
   return token;
 }
 

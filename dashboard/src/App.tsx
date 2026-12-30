@@ -15,9 +15,11 @@ import ItemsView from "./views/ItemsView";
 import LinkView from "./views/LinkView";
 import CheckoutView from "./views/CheckoutView";
 import ShopView from "./views/ShopView";
+import AccountView from "./views/AccountView";
+import SignIn from "./views/SignIn";
 
 const VIEW_STORAGE_KEY = "mmo-cpg:view";
-const VIEWS = ["items", "link", "checkout", "shop"] as const;
+const VIEWS = ["items", "link", "checkout", "shop", "account"] as const;
 type View = (typeof VIEWS)[number];
 
 function isView(value: unknown): value is View {
@@ -123,16 +125,7 @@ export default function App() {
 
   if (error) return <p className="page-message">Error: {error}</p>;
 
-  if (!player) {
-    return (
-      <main className="signin">
-        <h1>MMO CPG</h1>
-        <a className="button" href="/auth/discord/login">
-          Log in with Discord
-        </a>
-      </main>
-    );
-  }
+  if (!player) return <SignIn title="MMO CPG" canCreate />;
 
   return (
     <main>
@@ -175,6 +168,9 @@ export default function App() {
         <button aria-current={view === "shop" ? "page" : undefined} onClick={() => setView("shop")}>
           Shop
         </button>
+        <button aria-current={view === "account" ? "page" : undefined} onClick={() => setView("account")}>
+          Account
+        </button>
       </nav>
 
       <section className="panel">
@@ -186,6 +182,8 @@ export default function App() {
         )}
 
         {view === "link" && <LinkView />}
+
+        {view === "account" && <AccountView />}
 
         {view === "checkout" && <CheckoutView items={items} onItemsChanged={refreshItems} />}
 

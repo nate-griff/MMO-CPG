@@ -15,6 +15,7 @@ import RefusedModsPanel from "./admin/RefusedModsPanel";
 import PlayersPanel from "./admin/PlayersPanel";
 import LogPanel from "./admin/LogPanel";
 import BackupPanel from "./admin/BackupPanel";
+import SignIn from "./SignIn";
 import { GamePicker, useGame } from "../games";
 
 type Status = "loading" | "denied" | "unauthenticated" | "error" | "ready";
@@ -61,15 +62,7 @@ export default function AdminView() {
 
   if (status === "loading") return <p className="page-message">Loading…</p>;
   if (status === "denied") return <p className="page-message">You don't have admin access.</p>;
-  if (status === "unauthenticated")
-    return (
-      <main className="signin">
-        <h1>MMO CPG Admin</h1>
-        <a className="button" href="/auth/discord/login">
-          Log in with Discord
-        </a>
-      </main>
-    );
+  if (status === "unauthenticated") return <SignIn title="MMO CPG Admin" />;
   if (status === "error") return <p className="page-message">Error: {error}</p>;
 
   return (

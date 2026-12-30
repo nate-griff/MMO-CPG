@@ -497,15 +497,24 @@ const logLength = 200;
 function listLog(ctx: Ctx): Response {
   return json(
     ctx.db
-      .all<{ id: number; at: string; admin_discord_id: string; username: string | null; action: string; detail: string }>(
-        `SELECT l.id, l.at, l.admin_discord_id, p.username, l.action, l.detail
-         FROM admin_log l LEFT JOIN players p ON p.discord_id = l.admin_discord_id
+      .all<{
+        id: number;
+        at: string;
+        admin_player_id: string | null;
+        admin_discord_id: string | null;
+        username: string | null;
+        action: string;
+        detail: string;
+      }>(
+        `SELECT l.id, l.at, l.admin_player_id, l.admin_discord_id, p.username, l.action, l.detail
+         FROM admin_log l LEFT JOIN players p ON p.id = l.admin_player_id
          ORDER BY l.id DESC LIMIT ?`,
         logLength,
       )
       .map((row) => ({
         id: row.id,
         at: rfc3339(row.at),
+        adminAccountId: row.admin_player_id,
         adminDiscordId: row.admin_discord_id,
         adminUsername: row.username,
         action: row.action,

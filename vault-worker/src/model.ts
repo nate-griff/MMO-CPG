@@ -20,10 +20,12 @@ export interface ItemRow {
 
 export interface PlayerRow {
   id: string;
-  discord_id: string;
+  /** Null for an account that signs in with passkeys only. */
+  discord_id: string | null;
   username: string;
   avatar_url: string | null;
   created_at: string;
+  allowed_at: string | null;
 }
 
 export interface Stats {

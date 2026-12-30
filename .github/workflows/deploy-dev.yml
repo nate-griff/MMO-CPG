@@ -63,6 +63,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
           ADMIN_DISCORD_IDS: ${{ secrets.ADMIN_DISCORD_IDS }}
+          ADMIN_PLAYER_IDS: ${{ vars.ADMIN_PLAYER_IDS }}
+          WEBAUTHN_RP_ID: ${{ vars.WEBAUTHN_RP_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         # X-Vault-Version says which commit is live.
         run: VERSION="main-$(git rev-parse --short HEAD)" sh scripts/deploy-dev.sh

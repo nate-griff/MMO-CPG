@@ -1,10 +1,10 @@
 // The whole vault is one object: one writer, one transaction at a time.
 import { DurableObject } from "cloudflare:workers";
-import { signIn, signOut } from "./accounts";
-import { authorize, isAllowed } from "./auth";
+import { linkDiscord, linkStatePrefix, signIn, signOut, startDiscordLink } from "./accounts";
+import { authorize, isAllowed, sessionPlayer } from "./auth";
 import { migrate } from "./backupformat";
 import { database, Db } from "./db";
-import type { Profile, SignIn } from "./discord";
+import type { Outcome, Profile } from "./discord";
 import type { Env, Surface } from "./env";
 import { HttpError, plain } from "./http";
 import { RateLimiter } from "./ratelimit";
@@ -24,6 +24,8 @@ export class VaultDO extends DurableObject<Env> {
     // A mod asks every few seconds while it waits, and several may share an address.
     linkPoll: new RateLimiter(500, 120),
     signIn: new RateLimiter(5_000, 20),
+    // New passkey accounts, which anyone may ask for.
+    signUp: new RateLimiter(10 * 60_000, 5),
   };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -72,8 +74,29 @@ export class VaultDO extends DurableObject<Env> {
   }
 
   /** The Discord callback, after Discord has said who this is. */
-  signIn(profile: Profile, previousToken: string): SignIn {
-    return this.tx(() => signIn(this.db(), this.env, profile, previousToken));
+  finishDiscord(request: { profile: Profile; previousToken: string; state: string }): Outcome {
+    const { profile, previousToken, state } = request;
+    try {
+      return this.tx((): Outcome => {
+        if (!state.startsWith(linkStatePrefix)) return signIn(this.db(), this.env, profile, previousToken);
+        linkDiscord(this.db(), profile, sessionPlayer(this.db(), previousToken), state);
+        return { linked: true };
+      });
+    } catch (error) {
+      if (error instanceof HttpError) return { error: error.message, status: error.status };
+      throw error;
+    }
+  }
+
+  /** Starts adding Discord to the account this session is for, or says why not. */
+  startDiscordLink(token: string, state: string): { error: string; status: number } | null {
+    try {
+      this.tx(() => startDiscordLink(this.db(), this.env, token, state));
+      return null;
+    } catch (error) {
+      if (error instanceof HttpError) return { error: error.message, status: error.status };
+      throw error;
+    }
   }
 
   signOut(token: string): void {
@@ -99,6 +122,7 @@ export class VaultDO extends DurableObject<Env> {
         request,
         url,
         env: this.env,
+        surface,
         db,
         storage: database(this.ctx.storage.sql),
         tx: this.tx,

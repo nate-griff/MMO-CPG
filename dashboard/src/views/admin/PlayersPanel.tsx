@@ -4,6 +4,7 @@ import {
   dismissAccessRequest,
   getPlayers,
   removePlayer,
+  type AccessRequest,
   type AllowedPlayer,
   type PlayerLink,
   type PlayerList,
@@ -15,9 +16,20 @@ function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleDateString() : "never";
 }
 
-/** The Discord name, or the ID of someone who has not signed in yet. */
-function displayName(person: { discordId: string; username: string | null }): string {
-  return person.username || person.discordId;
+interface Named {
+  accountId: string | null;
+  discordId: string | null;
+  username: string | null;
+}
+
+/** What the vault knows an entry by: its account, or its Discord ID before it has one. */
+function idOf(person: Named): string {
+  return person.accountId || person.discordId!;
+}
+
+/** The name, or the ID of someone who has not signed in yet. */
+function displayName(person: Named): string {
+  return person.username || idOf(person);
 }
 
 function Person({ username, avatarUrl }: { username: string | null; avatarUrl: string | null }) {
@@ -91,7 +103,7 @@ export default function PlayersPanel() {
       return;
     }
     void run(async () => {
-      await addPlayer(discordId);
+      await addPlayer({ discordId });
       setNewId("");
     }, `Added ${discordId}.`);
   }
@@ -104,12 +116,15 @@ export default function PlayersPanel() {
     ) {
       return;
     }
-    void run(() => removePlayer(player.discordId), `Removed ${displayName(player)}.`);
+    void run(() => removePlayer(idOf(player)), `Removed ${displayName(player)}.`);
   }
 
   if (loading) return <p className="panel">Loading players…</p>;
   if (loadError) return <p className="panel">{loadError}</p>;
   if (!list) return <p className="panel">This vault has no player list. Anyone with a Discord account can sign in to it.</p>;
+
+  const approve = (request: AccessRequest) =>
+    addPlayer(request.accountId ? { accountId: request.accountId } : { discordId: request.discordId! });
 
   return (
     <>
@@ -123,7 +138,10 @@ export default function PlayersPanel() {
       )}
       <section className="panel">
         <h3>Waiting for approval</h3>
-        <p>These people signed in with Discord and are not on the list. Once approved, they sign in again.</p>
+        <p>
+          These people tried to sign in and are not on the list. Once approved, they sign in again. A passkey account's
+          name is whatever its maker typed, so check its account ID with them first.
+        </p>
         {list.requests.length === 0 ? (
           <p>No waiting requests.</p>
         ) : (
@@ -131,8 +149,9 @@ export default function PlayersPanel() {
             <table className="players-table">
               <thead>
                 <tr>
-                  <th>Discord name</th>
+                  <th>Name</th>
                   <th>Discord ID</th>
+                  <th>Account ID</th>
                   <th>Asked</th>
                   <th>Last tried</th>
                   <th />
@@ -140,11 +159,12 @@ export default function PlayersPanel() {
               </thead>
               <tbody>
                 {list.requests.map((request) => (
-                  <tr key={request.discordId}>
+                  <tr key={idOf(request)}>
                     <td>
                       <Person {...request} />
                     </td>
-                    <td>{request.discordId}</td>
+                    <td>{request.discordId || "None"}</td>
+                    <td>{request.accountId || "None yet"}</td>
                     <td>{formatDate(request.requestedAt)}</td>
                     <td>{formatDate(request.lastAttemptAt)}</td>
                     <td>
@@ -153,7 +173,7 @@ export default function PlayersPanel() {
                         className="primary"
                         disabled={busy}
                         aria-label={`Approve ${displayName(request)}`}
-                        onClick={() => run(() => addPlayer(request.discordId), `Approved ${displayName(request)}.`)}
+                        onClick={() => run(() => approve(request), `Approved ${displayName(request)}.`)}
                       >
                         Approve
                       </button>
@@ -162,7 +182,7 @@ export default function PlayersPanel() {
                         disabled={busy}
                         aria-label={`Dismiss ${displayName(request)}`}
                         onClick={() =>
-                          run(() => dismissAccessRequest(request.discordId), `Dismissed ${displayName(request)}.`)
+                          run(() => dismissAccessRequest(idOf(request)), `Dismissed ${displayName(request)}.`)
                         }
                       >
                         Dismiss
@@ -206,8 +226,10 @@ export default function PlayersPanel() {
             <table className="players-table">
               <thead>
                 <tr>
-                  <th>Discord name</th>
+                  <th>Name</th>
                   <th>Discord ID</th>
+                  <th>Account ID</th>
+                  <th>Passkeys</th>
                   <th>Added</th>
                   <th>Linked games</th>
                   <th />
@@ -215,12 +237,14 @@ export default function PlayersPanel() {
               </thead>
               <tbody>
                 {list.players.map((player) => (
-                  <tr key={player.discordId}>
+                  <tr key={idOf(player)}>
                     <td>
                       <Person {...player} />
                       {player.suspended && <div>Suspended</div>}
                     </td>
-                    <td>{player.discordId}</td>
+                    <td>{player.discordId || "None"}</td>
+                    <td>{player.accountId || "None yet"}</td>
+                    <td>{player.passkeys || "None"}</td>
                     <td>{formatDate(player.addedAt)}</td>
                     <td>
                       {player.links.length === 0 ? (
@@ -234,8 +258,8 @@ export default function PlayersPanel() {
                       )}
                     </td>
                     <td>
-                      {player.playerId && (
-                        <button type="button" aria-label={`Look at ${displayName(player)}`} onClick={() => setLooking(player.playerId!)}>
+                      {player.accountId && (
+                        <button type="button" aria-label={`Look at ${displayName(player)}`} onClick={() => setLooking(player.accountId!)}>
                           Look
                         </button>
                       )}

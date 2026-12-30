@@ -10,7 +10,7 @@ import type { RateLimiter } from "./ratelimit";
  *  server   a game server, by its secret
  *  signedIn a dashboard session
  *  player   a dashboard session, a game server acting for a player, or a mod token
- *  admin    a dashboard session whose Discord ID is in ADMIN_DISCORD_IDS
+ *  admin    a dashboard session of an account in ADMIN_DISCORD_IDS or ADMIN_PLAYER_IDS
  */
 export type Access = "public" | "server" | "signedIn" | "player" | "admin";
 
@@ -18,6 +18,8 @@ export interface Ctx {
   request: Request;
   url: URL;
   env: Env;
+  /** Which of the two sites was asked. */
+  surface: Surface;
   db: Db;
   /** The same storage, table by table, for backups. */
   storage: Database;
@@ -33,7 +35,13 @@ export interface Ctx {
   serverId?: string;
   /** Whether this player is an administrator or on the allowlist. */
   isAllowed(playerId: string): boolean;
-  limiters: { linkStart: RateLimiter; serverLinkStart: RateLimiter; linkPoll: RateLimiter };
+  limiters: {
+    linkStart: RateLimiter;
+    serverLinkStart: RateLimiter;
+    linkPoll: RateLimiter;
+    signIn: RateLimiter;
+    signUp: RateLimiter;
+  };
 }
 
 export interface Route {

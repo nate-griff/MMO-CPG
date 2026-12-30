@@ -44,8 +44,8 @@ address. The admin site is `http://127.0.0.1:8080`. Approve each player on its
 5. Set the new address in each mod and game server, then link.
 
 The admin site is reachable by anyone who knows its name. What protects it is
-the Discord sign-in: only the IDs in `ADMIN_DISCORD_IDS` get in. There is no
-Cloudflare Access in front of it. For a second lock, add one to the admin address
+the sign-in: only the accounts in `ADMIN_DISCORD_IDS` and `ADMIN_PLAYER_IDS`
+get in. There is no Cloudflare Access in front of it. For a second lock, add one to the admin address
 in [Caddyfile](Caddyfile), or in your own proxy.
 
 ### With your own reverse proxy
