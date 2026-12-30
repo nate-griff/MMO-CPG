@@ -126,3 +126,12 @@ test("a copy of the database from Cloudflare converts to a file that restores, e
   assert.equal(response.body.totals.coins, 33);
   assert.equal((await one("SELECT MAX(version) AS v FROM schema_migrations")).v, migrations.at(-1).version);
 });
+
+test("a restore takes a recent sign-in", async () => {
+  await signInAgain();
+  const backup = (await download()).body;
+  const { id } = await makeAdmin();
+  const session = await makeSession(id, { signedIn: "-1 hour" });
+  const refused = await api("POST", "/admin/restore?replace=yes", { admin: true, session, body: backup });
+  assert.deepEqual([refused.status, refused.body], [403, "sign in again first, then restore"]);
+});

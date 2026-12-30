@@ -224,7 +224,7 @@ export default function AccountView() {
                     <button
                       type="button"
                       className="danger"
-                      disabled={busy}
+                      disabled={busy || !methods.recentSignIn}
                       aria-label={`Remove ${passkey.name}`}
                       onClick={() => handleRemove(passkey)}
                     >

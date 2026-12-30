@@ -26,6 +26,8 @@ export class VaultDO extends DurableObject<Env> {
     signIn: new RateLimiter(5_000, 20),
     // New passkey accounts, which anyone may ask for.
     signUp: new RateLimiter(10 * 60_000, 5),
+    // Writes by one signed-in player or their games. Far past what play needs.
+    write: new RateLimiter(200, 300),
   };
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -118,6 +120,10 @@ export class VaultDO extends DurableObject<Env> {
         return notFound();
       }
       const who = authorize(db, this.env, request, found.route);
+      // Heartbeats and final reports are never held up: items come back through them.
+      if (who.caller && request.method !== "GET" && !found.route.allowRemoved && !this.limiters.write.allow(who.caller.playerId)) {
+        return plain(429, "too many requests");
+      }
       const context: Ctx = {
         request,
         url,

@@ -326,3 +326,18 @@ test("sales at the same moment never sell an item twice", async () => {
   assert.equal(await balanceOf(player), 5 * 35);
   assert.deepEqual(await itemsOf(player), []);
 });
+
+test("one player writing far faster than play is told to slow down, and can still finish a session", async () => {
+  const player = await makePlayer();
+  const other = await makePlayer();
+  const eligibility = (token) => api("POST", "/api/games/minecraft/eligibility", { token });
+  let limited;
+  for (let i = 0; i < 20 && !limited; i++) {
+    const answers = await Promise.all(Array.from({ length: 50 }, () => eligibility(player.token)));
+    limited = answers.find((r) => r.status === 429);
+  }
+  assert.ok(limited, "never limited");
+  assert.equal((await eligibility(other.token)).status, 200);
+  const report = await api("POST", "/api/sessions/none/reconcile", { token: player.token, body: {} });
+  assert.equal(report.status, 404);
+});
