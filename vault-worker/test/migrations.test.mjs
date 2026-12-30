@@ -60,6 +60,7 @@ const checksums = {
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
   "00020_villager_loop_prices.sql": "26055d5ba59d27528c5194080febfb362ca74f96d786e87299f3f0bc3003ce6e",
   "00021_sell_limits.sql": "6c7f46939f7aa4d41b22d309226652e216affebe4115af4b1f184a869c4b0902",
+  "00022_stardew_shop.sql": "0853695feec21641782b543b461c8273e613a7c637f3e98ca8392f9f92e292d4",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -139,19 +140,36 @@ test("every seeded listing names an item of its game, and its import rule accept
   assert.deepEqual(lost, []);
 });
 
-test("Stardew Valley's crops are mapped one to one, sold, and all it accepts", () => {
+test("Stardew Valley's goods are mapped one to one, listed, and all Material", () => {
   const db = open().upTo();
   const crops = {
     "(O)24": "Parsnip", "(O)190": "Cauliflower", "(O)192": "Potato", "(O)284": "Beetroot", "(O)Carrot": "Carrot", "(O)262": "Wheat", "(O)276": "Pumpkin",
   };
   const rows = db.all("SELECT native_item_id, category, subcategory, material FROM game_item_mappings WHERE game_id = 'stardew'");
-  assert.deepEqual(Object.fromEntries(rows.map((r) => [r.native_item_id, r.subcategory])), crops);
-  assert.ok(rows.every((r) => r.category === "Material" && !r.material));
+  const named = Object.fromEntries(rows.map((r) => [r.native_item_id, r.subcategory]));
+  for (const [id, name] of Object.entries(crops)) assert.equal(named[id], name);
+  assert.equal(rows.length, 222);
+  assert.ok(rows.every((r) => r.category === "Material" && !r.material && /^\(O\)\w+$/.test(r.native_item_id)));
   assert.deepEqual(
     db.all("SELECT subcategory FROM shop_listings WHERE game_id = 'stardew'").map((r) => r.subcategory).sort(),
-    Object.values(crops).sort(),
+    rows.map((r) => r.subcategory).sort(),
   );
   assert.deepEqual(db.all("SELECT category, allowed FROM import_rules WHERE game_id = 'stardew'"), [{ category: "Material", allowed: 1 }]);
+});
+
+// The game sells these for its own gold on a set schedule, or they are made
+// straight from what it sells, so buying them back would turn gold into coins.
+// Sandy sells cactus fruit and coconuts, and Krobus void eggs. Seeds are only to
+// plant.
+test("goods Stardew sells for gold, seeds and saplings are not bought back", () => {
+  const db = open().upTo();
+  for (const name of ["Wood", "Stone", "Coal", "CopperOre", "IronOre", "GoldOre", "CopperIngot", "IronIngot", "GoldIngot", "CactusFruit", "Coconut", "VoidEgg"]) {
+    assert.equal(db.price("stardew", name)[0], 0, name);
+  }
+  const unsold = db.all("SELECT subcategory FROM shop_listings WHERE game_id = 'stardew' AND sell_price = 0").map((r) => r.subcategory);
+  const planting = unsold.filter((name) => /(Seeds|Sapling|Starter|Shoot|Tuber)$/.test(name));
+  assert.equal(planting.length, 43);
+  assert.equal(unsold.length, 43 + 12);
 });
 
 // --- The shared item list
@@ -186,6 +204,38 @@ test("nothing can be bought in one game and sold in another at a profit", () => 
   assert.deepEqual(loops, []);
 });
 
+test("a name two games list costs the same to buy in both", () => {
+  const differs = open().upTo().all(
+    `SELECT subcategory FROM shop_listings WHERE game_id IN ('minecraft', 'stardew')
+     GROUP BY subcategory HAVING MIN(buy_price) != MAX(buy_price)`,
+  );
+  assert.deepEqual(differs, []);
+});
+
+// Every recipe in the game that turns listed goods into another listed good the
+// shop buys back. Coal counts as free: players get it for gold or wood, so it
+// costs them no coins. Crops and gems copied over time are not here.
+test("smelting and crafting bought Stardew goods makes no coins", () => {
+  const db = open().upTo();
+  const recipes = [
+    [{ CopperOre: 5, Coal: 1 }, "CopperIngot", 1],
+    [{ IronOre: 5, Coal: 1 }, "IronIngot", 1],
+    [{ GoldOre: 5, Coal: 1 }, "GoldIngot", 1],
+    [{ IridiumOre: 5, Coal: 1 }, "IridiumBar", 1],
+    [{ Quartz: 1, Coal: 1 }, "RefinedQuartz", 1],
+    [{ FireQuartz: 1, Coal: 1 }, "RefinedQuartz", 3],
+    // The heavy furnace can give up to four for one.
+    [{ FireQuartz: 5, Coal: 3 }, "RefinedQuartz", 20],
+    [{ Wood: 10 }, "Coal", 1],
+    [{ CopperIngot: 3 }, "IronIngot", 1],
+    [{ IronIngot: 2 }, "GoldIngot", 1],
+  ];
+  for (const [parts, made, count] of recipes) {
+    const cost = Object.entries(parts).reduce((sum, [name, n]) => sum + (name === "Coal" ? 0 : db.price("stardew", name)[1] * n), 0);
+    assert.ok(db.price("stardew", made)[0] * count <= cost, made);
+  }
+});
+
 test("crafting firework rockets from bought parts makes no coins", () => {
   const db = open().upTo();
   const cost = db.price("minecraft", "Paper")[1] + db.price("minecraft", "Gunpowder")[1];
@@ -216,6 +266,37 @@ test("crop prices follow grow time", () => {
     ["Carrot", 3, 1, carrot],
     ["Wheat", 4, 1, wheat],
     ["Pumpkin", 13, 1, reference],
+    // A crop that regrows: the days to its last harvest in the seasons it grows
+    // in, and everything picked by then.
+    ["GreenBean", 25, 6, reference],
+    ["Garlic", 4, 1, reference],
+    ["Kale", 6, 1, reference],
+    ["UnmilledRice", 8, 1, reference],
+    ["CoffeeBean", 54, 92, reference],
+    ["Tomato", 27, 5, reference],
+    ["Radish", 6, 1, reference],
+    ["RedCabbage", 9, 1, reference],
+    ["Hops", 27, 17, reference],
+    ["Corn", 54, 11, reference],
+    ["SummerSquash", 27, 8, reference],
+    ["TaroRoot", 10, 1, reference],
+    ["Eggplant", 25, 5, reference],
+    ["Artichoke", 8, 1, reference],
+    ["Amaranth", 7, 1, reference],
+    ["BokChoy", 4, 1, reference],
+    ["Yam", 10, 1, reference],
+    ["Broccoli", 24, 5, reference],
+    ["Rhubarb", 13, 1, reference],
+    ["Strawberry", 24, 5, reference],
+    ["Melon", 12, 1, reference],
+    ["Blueberry", 25, 12, reference],
+    ["HotPepper", 26, 8, reference],
+    ["Starfruit", 13, 1, reference],
+    ["Cranberries", 27, 10, reference],
+    ["Grape", 25, 6, reference],
+    ["Powdermelon", 7, 1, reference],
+    ["AncientFruit", 77, 8, reference],
+    ["Pineapple", 21, 2, reference],
   ];
   for (const [subcategory, days, perHarvest, coins] of crops) {
     const minecraft = db.price("minecraft", subcategory);
@@ -227,7 +308,6 @@ test("crop prices follow grow time", () => {
     const { base_tier } = db.one("SELECT base_tier FROM game_item_mappings WHERE game_id = 'stardew' AND subcategory = ?", subcategory);
     assert.equal(base_tier, tierOf(sell), `stardew ${subcategory} tier`);
   }
-  assert.equal(crops.length, db.one("SELECT COUNT(*) AS n FROM shop_listings WHERE game_id = 'stardew'").n);
 });
 
 test("a vault gets selling limits, and no price it pays is above the coin limit", () => {
@@ -296,6 +376,27 @@ test("the crop repricing leaves a crop alone in every game if one listing of it 
   assert.deepEqual(db.price("minecraft", "Carrot"), [3, 30]);
 });
 
+test("the wider Stardew shop adds nothing over an administrator's own catalog and prices", () => {
+  const db = open().upTo(18);
+  db.exec(`
+    INSERT INTO item_types (category, subcategory) VALUES ('Material', 'MyFish'), ('BuildingBlock', 'Clay'), ('Material', 'Copper Ore');
+    INSERT INTO game_item_mappings (id, game_id, native_item_id, category, subcategory, base_tier)
+      VALUES ('mine', 'stardew', '(O)129', 'Material', 'MyFish', 3);
+    INSERT INTO shop_listings (id, game_id, category, subcategory, sell_price, buy_price)
+      VALUES ('mine', 'stardew', 'Material', 'MyFish', 7, 9);
+    UPDATE shop_listings SET sell_price = 20, buy_price = 40 WHERE game_id = 'minecraft' AND subcategory = 'Stone';
+    UPDATE shop_listings SET sell_price = 500, buy_price = 900 WHERE game_id = 'minecraft' AND subcategory = 'Salmon'`);
+  db.upTo();
+  // Its native id, its name's category, its spelling, or another game's price is taken.
+  for (const name of ["Anchovy", "Clay", "CopperOre", "Salmon"]) assert.equal(db.price("stardew", name), undefined, name);
+  assert.deepEqual(db.price("stardew", "MyFish"), [7, 9]);
+  assert.deepEqual(db.price("minecraft", "Salmon"), [500, 900]);
+  // Stone is only sold in Stardew, at 12, which is under what Minecraft now pays.
+  assert.equal(db.price("stardew", "Stone"), undefined);
+  assert.deepEqual(db.price("stardew", "Sardine"), [13, 28]);
+  assert.equal(db.one("SELECT COUNT(*) AS n FROM game_item_mappings WHERE game_id = 'stardew' AND subcategory IN ('Anchovy', 'Clay', 'CopperOre', 'Salmon', 'Stone')").n, 0);
+});
+
 test("players, sessions, links and coins from before a migration keep working", () => {
   const db = open().upTo(1);
   db.exec("INSERT INTO players (id, discord_id, username) VALUES ('p', 'd', 'u')");
@@ -342,6 +443,7 @@ test("a vault in use keeps its catalog, prices and items, and their names fill t
       FROM game_item_mappings ORDER BY id`);
   const items = () => db.all("SELECT * FROM canonical_items");
   const [rows, held] = [catalog(), items()];
+  // Up to the shared list itself. Later migrations add goods of their own.
   db.upTo(18);
   assert.deepEqual(catalog(), rows);
   assert.deepEqual(items(), held);

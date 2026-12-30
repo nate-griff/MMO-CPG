@@ -54,6 +54,8 @@ internal sealed class VaultPage : IClickableMenu
     private int chosen;
     private int scroll;
     private int quantity = Quantities[0];
+    /// <summary>The group the shop shows, or null for everything.</summary>
+    private string? group;
     private string? code;
     private string? codeCopied;
 
@@ -126,10 +128,11 @@ internal sealed class VaultPage : IClickableMenu
 
     private List<Entry> ShopEntries() => this.adapter.Shop
         .Where(l => l.NativeItemId is not null && l.BuyPrice > 0)
+        .Where(l => this.group is null || ShopGroups.Of(l.NativeItemId!) == this.group)
         .Select(l => new Entry(
             this.Icon(l.NativeItemId!),
             SmapiGame.NameOf(l.NativeItemId!),
-            new[] { $"Buy: {l.BuyPrice} each", $"Sells for {l.SellPrice}" },
+            new[] { $"Buy: {l.BuyPrice} each", l.SellPrice > 0 ? $"Sells for {l.SellPrice}" : "The vault does not buy this back." },
             false,
             new (string, Action)[] { ($"Buy {this.quantity} for {this.quantity * l.BuyPrice}", () => this.Buy(l.Subcategory, this.quantity)) }))
         .ToList();
@@ -313,6 +316,10 @@ internal sealed class VaultPage : IClickableMenu
                 new Rectangle(this.Left + orderWidth + 8, this.BottomRow, (int)Game1.smallFont.MeasureString(open).X + 40, ButtonHeight),
                 open, this.adapter.OpenParcels, ready + sealedCount > 0));
         }
+        if (this.view == View.Shop)
+        {
+            this.AddGroupPicker();
+        }
         if (!this.HasGrid || this.entries.Count == 0)
         {
             return;
@@ -336,6 +343,26 @@ internal sealed class VaultPage : IClickableMenu
                     () => this.quantity = amount, this.quantity != amount));
             }
         }
+    }
+
+    /// <summary>Which group of the shop is showing, on the bottom row, with arrows either side.</summary>
+    private void AddGroupPicker()
+    {
+        var label = this.group ?? "All goods";
+        var width = (int)Game1.smallFont.MeasureString("Animal goods").X + 48;
+        var x = this.Left;
+        this.buttons.Add(new Button(new Rectangle(x, this.BottomRow, ButtonHeight, ButtonHeight), "<", () => this.ShowGroup(-1), true));
+        x += ButtonHeight + 6;
+        this.buttons.Add(new Button(new Rectangle(x, this.BottomRow, width, ButtonHeight), label, () => this.ShowGroup(1), true));
+        x += width + 6;
+        this.buttons.Add(new Button(new Rectangle(x, this.BottomRow, ButtonHeight, ButtonHeight), ">", () => this.ShowGroup(1), true));
+    }
+
+    private void ShowGroup(int by)
+    {
+        this.group = ShopGroups.Step(this.adapter.Shop, this.group, by);
+        this.chosen = 0;
+        this.scroll = 0;
     }
 
     private void AddWide(int y, string label, Action press)
@@ -482,7 +509,7 @@ internal sealed class VaultPage : IClickableMenu
 
     private string NothingHere() => this.view switch
     {
-        View.Shop => "The price list has not arrived yet.",
+        View.Shop => this.adapter.Shop.Count == 0 ? "The price list has not arrived yet." : "Nothing in this group is for sale.",
         View.Sell => "You are not carrying anything.",
         View.Box => "The sell box is empty.",
         _ => this.adapter.Goods is null ? "Your vault has not said what is waiting." : "Nothing is waiting or in a parcel.",
@@ -508,7 +535,7 @@ internal sealed class VaultPage : IClickableMenu
     private IEnumerable<string> Help() => new[]
     {
         $"Your vault holds items and coins outside any one game. Open this page from the game menu or with {this.menuKey}.",
-        "Shop: pick an item and how many, then buy it into your vault. Delivery brings it to your farm.",
+        "Shop: choose a group with the arrows, pick an item and how many, then buy it into your vault. Delivery brings it to your farm.",
         "My items: pick a stack you carry and box it. It sells after you sleep; quit without sleeping and you keep it.",
         "Sell box: what is waiting to sell. A stack can be taken back until the game saves.",
         "Delivery: order what is in your vault. It arrives as a parcel after you sleep, and you open it here.",

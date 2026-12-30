@@ -81,12 +81,16 @@ export default function ShopView({
             <span className="shop-item">
               <strong>{spaceWords(l.subcategory)}</strong>
               <span className="shop-price">
-                — sell {l.sellPrice} / buy {l.buyPrice}
+                — {l.sellPrice > 0 ? `sell ${l.sellPrice} / buy ${l.buyPrice}` : `buy ${l.buyPrice}`}
               </span>
             </span>{" "}
-            <button onClick={() => handleSell(l.subcategory)} disabled={submitting}>
-              Sell 1 {spaceWords(l.subcategory)}
-            </button>{" "}
+            {l.sellPrice > 0 && (
+              <>
+                <button onClick={() => handleSell(l.subcategory)} disabled={submitting}>
+                  Sell 1 {spaceWords(l.subcategory)}
+                </button>{" "}
+              </>
+            )}
             <button onClick={() => handleBuy(l.subcategory)} disabled={submitting}>
               Buy 1 {spaceWords(l.subcategory)}
             </button>

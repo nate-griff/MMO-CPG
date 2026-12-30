@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace MmoCpg.Stardew.Core;
 
 public sealed partial class StardewAdapter
@@ -47,7 +49,7 @@ public sealed partial class StardewAdapter
             }
             this.messages.Enqueue(result.Outcome switch
             {
-                VaultOutcome.Ok => $"Bought {quantity} x {subcategory}. Balance: {result.Value!.Balance} coins. Order a delivery to receive it.",
+                VaultOutcome.Ok => $"Bought {quantity} x {Words(subcategory)}. Balance: {result.Value!.Balance} coins. Order a delivery to receive it.",
                 VaultOutcome.Refused => $"The vault would not sell that: {result.Message}.",
                 VaultOutcome.Unauthorized => "Link to your vault first.",
                 _ => "The vault did not answer. If the purchase went through, the goods are in your vault.",
@@ -58,4 +60,7 @@ public sealed partial class StardewAdapter
             Interlocked.Exchange(ref this.buying, 0);
         }
     }
+
+    /// <summary>A vault name such as "GreenBean" as words.</summary>
+    private static string Words(string name) => Regex.Replace(name, "(?<=[a-z])(?=[A-Z])", " ");
 }
