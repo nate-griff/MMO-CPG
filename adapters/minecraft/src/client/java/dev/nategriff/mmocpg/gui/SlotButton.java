@@ -80,7 +80,7 @@ public final class SlotButton extends AbstractButton {
     }
 
     @Override
-    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    protected void extractContents(GuiGraphicsExtractor graphics) {
         int x = getX();
         int y = getY();
         Font font = Minecraft.getInstance().font;
@@ -100,7 +100,7 @@ public final class SlotButton extends AbstractButton {
         }
         if (isHovered()) {
             graphics.fill(x + 1, y + 1, x + Chest.SLOT - 1, y + Chest.SLOT - 1, HOVER);
-            graphics.setComponentTooltipForNextFrame(font, tooltip, mouseX, mouseY);
+            graphics.setComponentTooltipForNextFrame(font, tooltip, graphics.mouseX(), graphics.mouseY());
         }
     }
 

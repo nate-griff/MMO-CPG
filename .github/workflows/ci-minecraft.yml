@@ -30,7 +30,7 @@ jobs:
         with:
           distribution: temurin
           # adapters/minecraft/build.gradle pins JavaCompile.options.release = 25
-          # (MC 26.2 requires Java 25+) — not the plan's originally-drafted 21.
+          # (MC 26.x requires Java 25+) — not the plan's originally-drafted 21.
           java-version: 25
           cache: gradle
       - run: ./gradlew build
@@ -127,7 +127,8 @@ jobs:
           # Accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for this throwaway server.
           echo "eula=true" > run/productionServer/eula.txt
           # The test's client has no Minecraft account, so nobody's identity is checked.
-          printf 'online-mode=false\nlevel-type=minecraft\\:flat\ndifficulty=peaceful\n' \
+          # A new 26.4 server has its allow list on, and the test player is not on it.
+          printf 'online-mode=false\nwhite-list=false\nlevel-type=minecraft\\:flat\ndifficulty=peaceful\n' \
             > run/productionServer/server.properties
           echo "{\"vaultUrl\":\"http://localhost:8080\",\"secret\":\"$(sed -n 3p "$WORK/seed")\",\"allowOfflineMode\":true}" \
             > run/productionServer/config/mmocpg/server.json

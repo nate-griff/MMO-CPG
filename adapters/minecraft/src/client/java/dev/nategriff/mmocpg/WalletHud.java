@@ -1,7 +1,6 @@
 package dev.nategriff.mmocpg;
 
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -266,7 +265,7 @@ public class WalletHud {
      * <p>Package-private: {@link #start} is the only production caller, via a
      * method reference.
      */
-    void extractRenderState(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+    void extractRenderState(GuiGraphicsExtractor graphics) {
         Long balance = lastKnownBalance();
         if (balance == null) {
             // Nothing has come back yet. Drawing a placeholder would be claiming

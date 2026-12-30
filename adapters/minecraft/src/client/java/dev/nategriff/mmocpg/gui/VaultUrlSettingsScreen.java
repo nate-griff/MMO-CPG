@@ -132,8 +132,8 @@ public class VaultUrlSettingsScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
+    public void extractRenderState(GuiGraphicsExtractor graphics) {
+        super.extractRenderState(graphics);
         graphics.centeredText(this.font, this.getTitle(), this.width / 2, 8, OPAQUE_WHITE);
 
         SaveResult result = this.lastResult;

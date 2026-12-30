@@ -45,9 +45,9 @@ import java.util.function.BooleanSupplier;
 public class ServerRoundTripClientTest implements FabricClientGameTest {
     private static final String HARNESS = "http://localhost:8080/__test/";
     private static final String SERVER = "localhost:25565";
-    private static final int KEY_V = 86;
-    private static final int KEY_ESCAPE = 256;
-    private static final int KEY_E = 69;
+    private static final int KEY_V = com.mojang.blaze3d.platform.InputConstants.KEY_V;
+    private static final int KEY_ESCAPE = com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE;
+    private static final int KEY_E = com.mojang.blaze3d.platform.InputConstants.KEY_E;
     private static final String DIAMOND = "minecraft:diamond";
     private static final String COAL = "minecraft:coal";
     private static final String SWORD = "minecraft:iron_sword";
@@ -391,7 +391,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
         });
         context.getInput().setCursorPos(at[0], at[1]);
         context.waitTicks(1);
-        context.getInput().pressMouse(0);
+        context.getInput().pressMouse(com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
         context.waitTicks(2);
     }
 

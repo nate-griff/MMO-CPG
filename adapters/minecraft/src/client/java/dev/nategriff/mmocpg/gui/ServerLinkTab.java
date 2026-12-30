@@ -6,7 +6,6 @@ import dev.nategriff.mmocpg.net.Payloads;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.network.chat.Component;
 
 /** Shows the code with which the player approves this server on their vault's dashboard. */
@@ -50,7 +49,7 @@ final class ServerLinkTab implements VaultTab {
             // The address comes from the server, so the game shows it before it opens.
             if (VaultConfig.isValidBaseUrl(code.dashboardUrl())) {
                 browserButton = Button.builder(Component.literal("Open in browser"),
-                        ConfirmLinkScreen.confirmLink(screen, code.dashboardUrl(), false))
+                        Chest.openLink(screen, code.dashboardUrl(), false))
                     .bounds(middle - 21, screen.height / 2 + 52, 140, 20).build();
                 screen.addRenderableWidget(browserButton);
             }
@@ -95,7 +94,7 @@ final class ServerLinkTab implements VaultTab {
     }
 
     @Override
-    public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    public void renderExtra(GuiGraphicsExtractor graphics) {
         if (screen == null) {
             return;
         }

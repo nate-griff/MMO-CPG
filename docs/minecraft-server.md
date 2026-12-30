@@ -58,8 +58,8 @@ Put `lazymc.toml` in the server's folder and run `lazymc start` there instead of
 # What players connect to.
 address = "0.0.0.0:25565"
 # Shown in the server list until the server has run once. lazymc's own default is older than the game.
-version = "26.2"
-protocol = 776
+version = "26.4.1"
+protocol = 779
 
 [server]
 # lazymc writes this address into server.properties.

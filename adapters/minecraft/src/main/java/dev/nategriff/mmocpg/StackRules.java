@@ -34,8 +34,11 @@ public final class StackRules {
      * only helps the player.
      */
     public static String dataNotKept(ItemStack stack) {
-        for (var entry : stack.getComponentsPatch().entrySet()) {
-            DataComponentType<?> type = entry.getKey();
+        // Both what the stack sets and what it takes away from the item's own.
+        var patch = stack.getComponentsPatch().split();
+        List<DataComponentType<?>> changed = new ArrayList<>(patch.added().keySet());
+        changed.addAll(patch.removed());
+        for (DataComponentType<?> type : changed) {
             if (type != DataComponents.DAMAGE && type != DataComponents.ENCHANTMENTS
                 && type != DataComponents.REPAIR_COST) {
                 return String.valueOf(BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(type))

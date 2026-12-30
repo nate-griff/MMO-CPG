@@ -3102,7 +3102,7 @@ public class CheckoutTab implements VaultTab {
     }
 
     @Override
-    public void renderExtra(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+    public void renderExtra(GuiGraphicsExtractor graphics) {
         VaultScreen currentScreen = this.screen;
         if (currentScreen == null) {
             return;
