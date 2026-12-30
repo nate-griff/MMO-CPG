@@ -28,8 +28,9 @@ export default function CoinLoopsPanel({ gameId }: { gameId: string }) {
     <section className="panel">
       <h3>Coin loops</h3>
       <p>
-        Looks for crafts and villager trades that turn goods bought from the shop into more coins than they cost, at the
-        saved prices. It covers Minecraft, without villager discounts.
+        Looks for crafts and villager trades, in any number of steps, that turn goods bought from the shop into more coins
+        than they cost, at the saved prices and without villager discounts. It only knows the crafts and trades written
+        into it.
       </p>
       <button type="button" disabled={busy} onClick={check}>
         Check prices
@@ -52,7 +53,7 @@ export default function CoinLoopsPanel({ gameId }: { gameId: string }) {
               </thead>
               <tbody>
                 {loops.map((loop) => (
-                  <tr key={`${loop.how}-${amounts(loop.from)}`}>
+                  <tr key={amounts(loop.to)}>
                     <td>{loop.how}</td>
                     <td>{amounts(loop.from)}</td>
                     <td>{amounts(loop.to)}</td>

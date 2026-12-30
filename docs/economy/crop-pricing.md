@@ -83,11 +83,17 @@ Read on 2026-12-28.
 
 ## Coin loops
 
-The **Coin loops** check on the admin site lists crafts and villager trades that
-turn bought goods into more coins than they cost, at the saved prices
-(`vault-worker/src/coinloops.ts`). At the shipped prices no craft does. Eleven
-villager trades do, all because the shop pays 220 for the emerald a villager
-gives. A sell price of 55 or less for emeralds, and nine times that or less for
-emerald blocks, closes them at full villager prices. Discounts lower the cost of
-a trade further, down to a single item.
+The **Coin loops** check on the admin site lists, for each item the shop buys, a
+way to get it through crafts and villager trades for less than that, at the saved
+prices (`vault-worker/src/coinloops.ts`). The list of crafts and trades is
+written by hand and covers what can be done with bought goods alone, so finding
+nothing does not prove that there is nothing.
+
+At the shipped prices there are many. Sand smelted to glass and cut to panes buys
+an emerald from a cartographer for about 25 coins, and villagers sell goods for
+emeralds that the shop buys for far more (pumpkin pies, quartz blocks, bread,
+golden carrots). So the price the shop pays for emeralds does not decide it: the
+loops stay even at zero. Closing them means lowering what the shop pays for the
+goods villagers sell, or making every trade for an emerald cost more. Discounts
+lower the cost of a trade further, down to a single item.
 

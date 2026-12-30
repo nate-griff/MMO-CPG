@@ -1,8 +1,10 @@
 // Ways to turn goods bought from the shop into more coins than they cost, by
-// crafting, smelting or trading them in the game. The shop's own prices cannot
-// show this: each item is fine by itself. Vanilla Java Edition, full villager
-// prices; discounts make a trade worth more. Trade amounts are from
-// https://minecraft.fandom.com/wiki/Trading.
+// crafting, smelting or trading them in the game, in any number of steps. The
+// shop's own prices cannot show this: each item is fine by itself. Vanilla Java
+// Edition, full villager prices; discounts make a trade worth more. Trade
+// amounts are from https://minecraft.fandom.com/wiki/Trading. The list is
+// written by hand, so finding nothing does not prove that there is nothing.
+// Every conversion makes one kind of item.
 
 export interface Conversion {
   how: string;
@@ -22,6 +24,14 @@ const packed = (small: string, block: string, back = true): Conversion[] => [
 const woods = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"];
 const trade = (villager: string, item: string, count: number): Conversion =>
   craft(`Trade to a ${villager}`, { [item]: count }, { emerald: 1 });
+/** A villager selling: emeralds, and sometimes goods too, for goods. */
+const offer = (villager: string, emeralds: number, item: string, count: number, also: Record<string, number> = {}): Conversion =>
+  craft(`Trade emeralds with a ${villager}`, { emerald: emeralds, ...also }, { [item]: count });
+/** Two dyes, or a dye and white dye, make two of a third. */
+const mix = (first: string, second: string, out: string): Conversion =>
+  craft(`Mix ${out}`, { [first]: 1, [second]: 1 }, { [out]: 2 });
+
+const dyes = ["white", "blue", "brown", "red", "green", "lime", "light_blue", "cyan", "purple", "pink", "magenta"];
 
 export const conversions: Record<string, Conversion[]> = {
   minecraft: [
@@ -80,6 +90,26 @@ export const conversions: Record<string, Conversion[]> = {
     craft("Cook", { rabbit: 1 }, { cooked_rabbit: 1 }),
     craft("Cook", { salmon: 1 }, { cooked_salmon: 1 }),
     craft("Cook", { potato: 1 }, { baked_potato: 1 }),
+    craft("Smelt glass", { sand: 1 }, { glass: 1 }),
+    craft("Craft glass panes", { glass: 6 }, { glass_pane: 16 }),
+    craft("Craft glass bottles", { glass: 3 }, { glass_bottle: 3 }),
+    craft("Craft white wool", { string: 4 }, { white_wool: 1 }),
+    craft("Craft white dye", { bone_meal: 1 }, { white_dye: 1 }),
+    craft("Craft blue dye", { lapis_lazuli: 1 }, { blue_dye: 1 }),
+    craft("Craft brown dye", { cocoa_beans: 1 }, { brown_dye: 1 }),
+    craft("Craft red dye", { beetroot: 1 }, { red_dye: 1 }),
+    craft("Smelt green dye", { cactus: 1 }, { green_dye: 1 }),
+    mix("green_dye", "white_dye", "lime_dye"),
+    mix("blue_dye", "white_dye", "light_blue_dye"),
+    mix("blue_dye", "green_dye", "cyan_dye"),
+    mix("blue_dye", "red_dye", "purple_dye"),
+    mix("red_dye", "white_dye", "pink_dye"),
+    mix("purple_dye", "pink_dye", "magenta_dye"),
+    craft("Craft a compass", { iron_ingot: 4, redstone: 1 }, { compass: 1 }),
+    craft("Fill a bucket with lava", { iron_ingot: 3 }, { lava_bucket: 1 }),
+    craft("Craft tripwire hooks", { iron_ingot: 1, stick: 1, oak_planks: 1 }, { tripwire_hook: 2 }),
+    craft("Craft sticks", { bamboo: 2 }, { stick: 1 }),
+    ...["oak", "spruce"].map((wood) => craft("Craft a boat", { [`${wood}_planks`]: 5 }, { boat: 1 })),
 
     // Villagers pay one emerald for these.
     trade("librarian or cartographer", "paper", 24),
@@ -118,6 +148,33 @@ export const conversions: Record<string, Conversion[]> = {
     trade("mason", "andesite", 16),
     trade("mason", "diorite", 16),
     trade("mason", "quartz", 12),
+    trade("cartographer", "glass_pane", 11),
+    trade("cartographer", "compass", 1),
+    trade("armorer", "lava_bucket", 1),
+    trade("cleric", "glass_bottle", 9),
+    trade("shepherd", "white_wool", 18),
+    ...dyes.map((dye) => trade("shepherd", `${dye}_dye`, 12)),
+    trade("fletcher", "tripwire_hook", 8),
+    trade("fisherman", "boat", 1),
+
+    offer("butcher", 1, "cooked_porkchop", 5),
+    offer("butcher", 1, "cooked_chicken", 8),
+    offer("cleric", 1, "redstone", 2),
+    offer("cleric", 1, "lapis_lazuli", 1),
+    offer("cleric", 4, "glowstone", 1),
+    offer("cleric", 5, "ender_pearl", 1),
+    offer("cleric", 3, "experience_bottle", 1),
+    offer("farmer", 1, "bread", 6),
+    offer("farmer", 1, "pumpkin_pie", 4),
+    offer("farmer", 1, "apple", 4),
+    offer("farmer", 3, "cookie", 18),
+    offer("farmer", 3, "golden_carrot", 3),
+    offer("fisherman", 1, "cooked_cod", 6, { cod: 6 }),
+    offer("fisherman", 1, "cooked_salmon", 6, { salmon: 6 }),
+    offer("fletcher", 1, "arrow", 16),
+    offer("fletcher", 1, "flint", 10, { gravel: 10 }),
+    offer("librarian", 1, "glass", 4),
+    offer("mason", 1, "quartz_block", 1),
   ],
 };
 
@@ -132,22 +189,78 @@ export interface Loop extends Conversion {
   paid: number;
 }
 
-/** The conversions that pay more than they cost at these prices, the most profitable first. */
-export function coinLoops(game: string, priceOf: (item: string) => Price | undefined): Loop[] {
-  const total = (amounts: Record<string, number>, side: keyof Price): number | undefined => {
-    let sum = 0;
-    for (const [item, count] of Object.entries(amounts)) {
-      const price = priceOf(item)?.[side];
-      if (price === undefined) return undefined;
-      sum += price * count;
+/**
+ * The fewest coins one of each item can be had for, by buying it or by making it
+ * from things had that way, and the conversion that made it where that is
+ * cheaper than buying.
+ */
+function cheapest(list: Conversion[], priceOf: (item: string) => Price | undefined) {
+  const cost = new Map<string, number>();
+  const via = new Map<string, Conversion>();
+  for (const item of new Set(list.flatMap((c) => Object.keys({ ...c.from, ...c.to })))) {
+    const price = priceOf(item);
+    if (price) cost.set(item, price.buy);
+  }
+  // No chain worth following is longer than the list, so this ends even if the
+  // list ever held a cycle that multiplies goods.
+  for (let round = 0, changed = true; changed && round < list.length; round++) {
+    changed = false;
+    for (const conversion of list) {
+      const [out, count] = Object.entries(conversion.to)[0]!;
+      let unit = 0;
+      for (const [item, amount] of Object.entries(conversion.from)) unit += ((cost.get(item) ?? Infinity) * amount) / count;
+      if (unit < (cost.get(out) ?? Infinity) - 1e-9) {
+        cost.set(out, unit);
+        via.set(out, conversion);
+        changed = true;
+      }
     }
-    return sum;
+  }
+  return { cost, via };
+}
+
+/**
+ * What to buy and do to end up with a whole number of an item, using the fewest
+ * of it that needs no part of a craft or trade.
+ */
+function recipe(target: string, via: Map<string, Conversion>) {
+  const bought = new Map<string, number>(); // per one of the target
+  const runs = new Map<Conversion, number>(); // per one of the target, inputs before outputs
+  const need = (item: string, amount: number, above: Set<string>) => {
+    const conversion = via.get(item);
+    if (!conversion || above.has(item)) {
+      bought.set(item, (bought.get(item) ?? 0) + amount);
+      return;
+    }
+    const times = amount / conversion.to[item]!;
+    for (const [input, count] of Object.entries(conversion.from)) need(input, count * times, new Set(above).add(item));
+    runs.set(conversion, (runs.get(conversion) ?? 0) + times);
   };
-  return (Object.hasOwn(conversions, game) ? conversions[game]! : [])
-    .flatMap((conversion) => {
-      const cost = total(conversion.from, "buy");
-      const paid = total(conversion.to, "sell");
-      return cost === undefined || paid === undefined || paid <= cost ? [] : [{ ...conversion, cost, paid }];
+  need(target, 1, new Set());
+
+  const whole = (n: number) => [...runs.values()].every((times) => Math.abs(times * n - Math.round(times * n)) < 1e-6);
+  let batch = 1;
+  while (batch < 100_000 && !whole(batch)) batch++;
+
+  return {
+    how: [...new Set([...runs.keys()].map((c) => c.how))].join(", then "),
+    from: Object.fromEntries([...bought].map(([item, amount]) => [item, Math.round(amount * batch)])),
+    to: { [target]: batch },
+  };
+}
+
+/** For each item the shop buys, the way to get it for less than that, the best return first. */
+export function coinLoops(game: string, priceOf: (item: string) => Price | undefined): Loop[] {
+  const list = Object.hasOwn(conversions, game) ? conversions[game]! : [];
+  const { cost, via } = cheapest(list, priceOf);
+  return [...via.keys()]
+    .flatMap((item) => {
+      const sell = priceOf(item)?.sell;
+      if (sell === undefined || sell <= cost.get(item)!) return [];
+      const way = recipe(item, via);
+      const spent = Object.entries(way.from).reduce((sum, [from, count]) => sum + priceOf(from)!.buy * count, 0);
+      const paid = sell * way.to[item]!;
+      return paid <= spent ? [] : [{ ...way, cost: spent, paid }];
     })
-    .sort((a, b) => b.paid - b.cost - (a.paid - a.cost));
+    .sort((a, b) => b.paid / b.cost - a.paid / a.cost);
 }

@@ -100,7 +100,8 @@ export default function AdminView() {
         <GamePicker value={gameId} onChange={setGameId} />
         {/* Keyed by game, so that one game's unsaved rows are never saved to another. */}
         <ShopListingsPanel key={`shop-${gameId}`} gameId={gameId} />
-        <CoinLoopsPanel key={`loops-${gameId}`} gameId={gameId} />
+        {/* The only game whose crafts and trades are listed. */}
+        {gameId === "minecraft" && <CoinLoopsPanel gameId={gameId} />}
         <ItemCatalogPanel key={`catalog-${gameId}`} gameId={gameId} />
         <LockedItemsPanel />
         <GameServersPanel />
