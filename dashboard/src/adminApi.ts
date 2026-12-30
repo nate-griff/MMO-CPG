@@ -283,6 +283,9 @@ export interface PlayerLink {
 // in yet.
 export interface AllowedPlayer {
   discordId: string;
+  /** Missing until they first sign in, or from an older vault. */
+  playerId?: string | null;
+  suspended?: boolean;
   username: string | null;
   avatarUrl: string | null;
   admin: boolean;
@@ -355,4 +358,56 @@ export async function getAdminLog(): Promise<LogEntry[]> {
   const res = checkAdminResponse(await adminFetch("/admin/log"));
   if (!res.ok) throw new Error(await errorMessage(res, `GET log failed: ${res.status}`));
   return res.json();
+}
+
+export interface AccountHistory {
+  id: string;
+  username: string;
+  joinedAt: string;
+  suspension: { reason: string; at: string } | null;
+  balance: number;
+  items: {
+    id: string;
+    category: string;
+    subcategory: string;
+    material?: string;
+    tier: number;
+    quantity: number;
+    originGame: string;
+    state: string;
+  }[];
+  transactions: {
+    at: string;
+    amount: number;
+    balanceAfter: number;
+    reason: string;
+    gameId: string | null;
+    subcategory: string | null;
+    quantity: number | null;
+  }[];
+  sessions: { id: string; gameId: string; status: string; items: number; startedAt: string; endedAt: string | null }[];
+}
+
+export async function getAccount(id: string): Promise<AccountHistory> {
+  const res = checkAdminResponse(await adminFetch(`/admin/accounts/${encodeURIComponent(id)}`));
+  if (!res.ok) throw new Error(await errorMessage(res, `GET account failed: ${res.status}`));
+  return res.json();
+}
+
+export async function suspendAccount(id: string, reason: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/accounts/${encodeURIComponent(id)}/suspend`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `Suspend failed: ${res.status}`));
+}
+
+export async function liftSuspension(id: string): Promise<void> {
+  const res = checkAdminResponse(
+    await adminFetch(`/admin/accounts/${encodeURIComponent(id)}/lift`, { method: "POST" }),
+  );
+  if (!res.ok) throw new Error(await errorMessage(res, `Lift failed: ${res.status}`));
 }

@@ -56,6 +56,7 @@ const checksums = {
   "00015_unblocked_mods.sql": "00464f9a5f72c1b51779c903a573366955cd150506b39fa003720f3d4bd55eef",
   "00016_worker_tables.sql": "8f93dd737371d5d939ea2c483ae14680aa9564bd59c3cd77c327f58ee1759238",
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
+  "00018_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
 };
 
 test("no migration has changed, and none is missing here", () => {

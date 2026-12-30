@@ -73,6 +73,7 @@ function list({ db, env }: Ctx): Response {
   }
 
   const links = liveLinks(db);
+  const suspended = new Set(db.all<{ player_id: string }>("SELECT player_id FROM suspensions").map((row) => row.player_id));
   const players = [...added]
     .sort(([a, aTime], [b, bTime]) => (aTime < bTime || (aTime === bTime && a < b) ? -1 : 1))
     .map(([discordId, addedAt]) => {
@@ -81,6 +82,9 @@ function list({ db, env }: Ctx): Response {
       const profile = account ?? requests.get(discordId);
       return {
         discordId,
+        /** Missing until they first sign in. */
+        playerId: account?.id ?? null,
+        suspended: account !== undefined && suspended.has(account.id),
         username: profile?.username ?? null,
         avatarUrl: profile?.avatar_url ?? null,
         admin: admins.has(discordId),

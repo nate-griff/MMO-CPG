@@ -4,7 +4,8 @@ import { routes as admin } from "./admin";
 import { routes as checkout } from "./checkout";
 import { routes as inventory } from "./inventory";
 import { routes as link } from "./link";
+import { routes as moderation } from "./moderation";
 import { routes as players } from "./players";
 import { routes as shop } from "./shop";
 
-export const routes: Route[] = [...account, ...admin, ...checkout, ...inventory, ...link, ...players, ...shop];
+export const routes: Route[] = [...account, ...admin, ...checkout, ...inventory, ...link, ...moderation, ...players, ...shop];
