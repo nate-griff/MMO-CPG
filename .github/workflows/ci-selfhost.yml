@@ -21,6 +21,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request stops the runs of the one before. Every other run
+# has a group of its own, so nothing on main or in a release is stopped or queued.
+concurrency:
+  group: ci-selfhost-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   selfhost:
     runs-on: ubuntu-latest
