@@ -2,7 +2,9 @@
 //
 //   node test/run.mjs [test files...]
 //
-// PORT_BASE (default 8700) picks the ports, so two runs can share a machine.
+// PORT_BASE (default 8700) picks the vault's port, so two runs can share a machine.
+// The fake Discord and the inspector take any free port: a fixed one can be in use,
+// which stops the start.
 // --serve starts the vault at http://127.0.0.1:PORT_BASE and waits, printing the
 // environment to use. The adapters' tests run against it.
 // VAULT_IMAGE=<image> runs the self-hosted container instead of wrangler dev.
@@ -45,9 +47,9 @@ const discord = createServer(async (req, res) => {
   }
   send(404, {});
 });
-await new Promise((resolve) => discord.listen(base + 3, "127.0.0.1", resolve));
+await new Promise((resolve) => discord.listen(0, "127.0.0.1", resolve));
 
-const env = { ...process.env, FAKE_DISCORD_URL: `http://127.0.0.1:${base + 3}` };
+const env = { ...process.env, FAKE_DISCORD_URL: `http://127.0.0.1:${discord.address().port}` };
 
 function start(command, commandArgs, options) {
   const child = spawn(command, commandArgs, { stdio: ["ignore", "pipe", "pipe"], detached: true, ...options });
@@ -105,7 +107,7 @@ const server = image
       join(root, "node_modules", ".bin", "wrangler"),
       [
         "dev", "-c", "wrangler.test.jsonc", "--ip", "127.0.0.1", "--port", String(base),
-        "--inspector-port", String(base + 2), "--persist-to", join(temp, "state"),
+        "--inspector-port", "0", "--persist-to", join(temp, "state"),
         "--show-interactive-dev-session=false",
         ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`]),
       ],

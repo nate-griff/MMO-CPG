@@ -44,27 +44,7 @@ public sealed class ContractTests : IAsyncLifetime
         {
             return;
         }
-        var port = FreePort();
-        var url = $"http://127.0.0.1:{port}";
-        var start = new ProcessStartInfo("node") { WorkingDirectory = folder };
-        start.ArgumentList.Add("test/run.mjs");
-        start.ArgumentList.Add("--serve");
-        start.Environment["PORT_BASE"] = port.ToString();
-        this.vault = Process.Start(start)!;
-
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                (await this.http.GetAsync(url + "/healthz")).EnsureSuccessStatusCode();
-                break;
-            }
-            catch (HttpRequestException) when (attempt < 600 && !this.vault.HasExited)
-            {
-                await Task.Delay(100);
-            }
-        }
-        this.url = url;
+        this.url = await this.StartVault(folder);
 
         await this.Sql("INSERT INTO players (id, discord_id, username) VALUES ('player-1', 'd-1', 'tester')");
         await this.Sql("INSERT INTO allowed_players (discord_id) VALUES ('d-1')");
@@ -84,13 +64,81 @@ public sealed class ContractTests : IAsyncLifetime
         this.client?.Dispose();
         this.game?.Dispose();
         this.http.Dispose();
+        this.StopVault();
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Starts a vault and waits until it answers. The port was free when it was
+    /// picked but can be taken before the vault listens on it, so a vault that
+    /// stops early is started again on another one.
+    /// </summary>
+    private async Task<string> StartVault(string folder)
+    {
+        var said = new System.Text.StringBuilder();
+        for (var start = 1; ; start++)
+        {
+            var port = FreePort();
+            var address = $"http://127.0.0.1:{port}";
+            var info = new ProcessStartInfo("node")
+            {
+                WorkingDirectory = folder,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            info.ArgumentList.Add("test/run.mjs");
+            info.ArgumentList.Add("--serve");
+            info.Environment["PORT_BASE"] = port.ToString();
+            // Kept, because CI shows nothing a child process prints.
+            void Keep(object sender, DataReceivedEventArgs line)
+            {
+                lock (said)
+                {
+                    said.AppendLine(line.Data);
+                }
+            }
+            this.vault = new Process { StartInfo = info };
+            this.vault.OutputDataReceived += Keep;
+            this.vault.ErrorDataReceived += Keep;
+            this.vault.Start();
+            this.vault.BeginOutputReadLine();
+            this.vault.BeginErrorReadLine();
+
+            for (var attempt = 0; attempt < 600 && !this.vault.HasExited; attempt++)
+            {
+                try
+                {
+                    (await this.http.GetAsync(address + "/healthz")).EnsureSuccessStatusCode();
+                    return address;
+                }
+                catch (HttpRequestException)
+                {
+                    await Task.Delay(100);
+                }
+            }
+
+            var stopped = this.vault.HasExited;
+            this.StopVault();
+            if (!stopped || start == 3)
+            {
+                lock (said)
+                {
+                    throw new InvalidOperationException($"The test vault did not start. It said:\n{said}");
+                }
+            }
+        }
+    }
+
+    private void StopVault()
+    {
         if (this.vault is { HasExited: false })
         {
             // Node starts the vault as a child of its own.
             this.vault.Kill(entireProcessTree: true);
             this.vault.WaitForExit();
         }
-        return Task.CompletedTask;
+        this.vault?.Dispose();
+        this.vault = null;
     }
 
     [VaultFact]

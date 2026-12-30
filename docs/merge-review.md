@@ -10,6 +10,8 @@ Every pull request gets a merge review before it is merged. The reviewer is an a
 4. Checks the requirements below.
 5. Reports to the maintainer.
 
+The Minecraft playthrough does not run on a pull request that changes the vault but not the mod or the test's own files: it runs on `main` after the merge. If such a change touches what the mod calls, run **Minecraft CI** on the branch first (Actions, **Run workflow**). After merging a vault change, check that the run on `main` passes, and report it if it does not.
+
 The reviewer makes no commits and no approvals. It may merge only a clean review of a pull request from the maintainer's own agents, as set out under [Merging](#merging).
 
 ## Requirements check
