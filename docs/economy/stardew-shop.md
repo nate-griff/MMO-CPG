@@ -6,13 +6,13 @@ What the Stardew shop lists and why it costs that (migration 00020, [#198](https
 
 1. **A good Minecraft also lists has the same name and the same buy price.** Its sell price is Minecraft's too, unless a rule below lowers it. These are marked \* in the list.
 2. **A sale price of – means the shop only sells it.** That covers two kinds:
-   - goods Stardew sells for its own gold, and bars smelted straight from them (wood, stone, coal, copper, iron and gold). Buying them back would turn gold, which is plentiful late in the game, into coins;
+   - goods Stardew sells for its own gold on a set schedule, and bars smelted straight from them (wood, stone, coal, copper, iron and gold; Sandy's cactus fruit and coconuts; Krobus's void eggs). Buying them back would turn gold, which is plentiful late in the game, into coins. A few goods bought back can still be had for gold now and then, in small amounts, and are left: the Travelling Cart's random stock, Krobus's random fish on Wednesdays, and the Desert Festival's egg stalls;
    - seeds and saplings, which are for planting.
 3. **Crops follow the [crop method](crop-pricing.md#method)**: a farm tile earns about 18.6 coins per hour of real play. A crop that regrows is counted to its last harvest in the seasons it grows in.
 4. **Gems sell low**, because a crystalarium copies them with no further work. A diamond takes it five days, which is worth 22 coins on a tile by the crop method, against Minecraft's 2,200.
 5. **Crab pot catch and weeds sell for 4**, because they come with no further work.
 6. **Everything else gathered or raised is priced by how hard it is to get**, on the scale of goods the shop already had: 4 for what lies about, 13 for an ordinary fish or animal product (like Minecraft's cod), 22 and 44 for harder ones, 88 for the hardest. Tree fruit matches Minecraft's apple. These are judgement calls, not measurements.
-7. **Buy price** is twice the sell price, or three times from a sell price of 100. Goods that sell for 4 buy at 10, and for 13 at 28, as their Minecraft likes do. Fire Quartz buys at 40, because one smelts into three Refined Quartz.
+7. **Buy price** is twice the sell price, or three times from a sell price of 100. Goods that sell for 4 buy at 10, and for 13 at 28, as their Minecraft likes do. Fire Quartz buys at 52, because a heavy furnace can turn five into twenty Refined Quartz.
 8. **Seeds cost about half what the crop sells for**, and a sapling 130.
 
 No bought good can be smelted or crafted into one that sells for more than its parts cost, even with coal counted as free; a vault test holds the recipes. Selling one good in one game never pays for buying it in another.
@@ -51,7 +51,7 @@ Not listed: legendary fish, flowers that are only grown, cooked and artisan good
 | Grape | 25 | 6 | 19 | 38 |
 | Powdermelon | 7 | 1 | 31 | 62 |
 | Ancient Fruit | 77 | 8 | 43 | 86 |
-| Cactus Fruit | 27 | 6 | 20 | 40 |
+| Cactus Fruit | 27 | 6 | – | 40 |
 | Pineapple | 21 | 2 | 47 | 94 |
 
 ## Everything else
@@ -60,7 +60,7 @@ Sell / buy in coins.
 
 ### Fruit
 
-Apple* 13 / 28, Apricot 13 / 28, Orange 13 / 28, Peach 13 / 28, Pomegranate 13 / 28, Cherry 13 / 28, Banana 13 / 28, Mango 13 / 28, Coconut 13 / 28, Salmonberry 4 / 10, Blackberry 4 / 10, Spice Berry 4 / 10, Wild Plum 4 / 10, Crystal Fruit 13 / 28.
+Apple* 13 / 28, Apricot 13 / 28, Orange 13 / 28, Peach 13 / 28, Pomegranate 13 / 28, Cherry 13 / 28, Banana 13 / 28, Mango 13 / 28, Coconut – / 28, Salmonberry 4 / 10, Blackberry 4 / 10, Spice Berry 4 / 10, Wild Plum 4 / 10, Crystal Fruit 13 / 28.
 
 ### Forage
 
@@ -72,11 +72,11 @@ Anchovy 13 / 28, Sardine 13 / 28, Herring 13 / 28, Sunfish 13 / 28, Smallmouth B
 
 ### Animal goods
 
-Egg* 2 / 6, Brown Egg 2 / 6, Large Egg 4 / 10, Large Brown Egg 4 / 10, Duck Egg 13 / 28, Void Egg 13 / 28, Milk 13 / 28, Large Milk 22 / 44, Goat Milk 22 / 44, Large Goat Milk 44 / 88, Wool 22 / 44, Duck Feather 22 / 44, Rabbit Foot* 88 / 176, Truffle 44 / 88.
+Egg* 2 / 6, Brown Egg 2 / 6, Large Egg 4 / 10, Large Brown Egg 4 / 10, Duck Egg 13 / 28, Void Egg – / 28, Milk 13 / 28, Large Milk 22 / 44, Goat Milk 22 / 44, Large Goat Milk 44 / 88, Wool 22 / 44, Duck Feather 22 / 44, Rabbit Foot* 88 / 176, Truffle 44 / 88.
 
 ### Mining
 
-Coal* – / 72, Copper Ore – / 18, Iron Ore – / 24, Gold Ore – / 76, Iridium Ore 44 / 88, Copper Ingot* – / 104, Iron Ingot* – / 148, Gold Ingot* – / 708, Iridium Bar 240 / 720, Refined Quartz 13 / 28, Quartz* 4 / 154, Earth Crystal 4 / 10, Frozen Tear 4 / 10, Fire Quartz 4 / 40, Amethyst 4 / 10, Topaz 4 / 10, Aquamarine 13 / 28, Jade 13 / 28, Ruby 13 / 28, Emerald* 13 / 660, Diamond* 22 / 11000.
+Coal* – / 72, Copper Ore – / 18, Iron Ore – / 24, Gold Ore – / 76, Iridium Ore 44 / 88, Copper Ingot* – / 104, Iron Ingot* – / 148, Gold Ingot* – / 708, Iridium Bar 240 / 720, Refined Quartz 13 / 28, Quartz* 4 / 154, Earth Crystal 4 / 10, Frozen Tear 4 / 10, Fire Quartz 4 / 52, Amethyst 4 / 10, Topaz 4 / 10, Aquamarine 13 / 28, Jade 13 / 28, Ruby 13 / 28, Emerald* 13 / 660, Diamond* 22 / 11000.
 
 ### Building
 

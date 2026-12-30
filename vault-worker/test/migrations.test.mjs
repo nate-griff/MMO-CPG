@@ -58,7 +58,7 @@ const checksums = {
   "00017_admin_log.sql": "a83333be92ec2b5c8f01034f09f3d7f5697a43e63cfd1365866f0486be55090c",
   "00018_shared_item_list.sql": "67142a74ede9494eed32c1fe8bf9b57b47e2984d19f45d779512ae66189323ba",
   "00019_moderation.sql": "39af6e5aba825621639b5f6abe78252113f4c6c367592c7348042aa95a5284a6",
-  "00020_stardew_shop.sql": "535c4d67c02ab3b7d28c225f195c4ab864a9317c0705f3a637af42e9cf32178e",
+  "00020_stardew_shop.sql": "d8ecf5df9c12b4fb683a08a2036877296daa79c9710e258f88c212412382f810",
 };
 
 test("no migration has changed, and none is missing here", () => {
@@ -133,17 +133,19 @@ test("Stardew Valley's goods are mapped one to one, listed, and all Material", (
   assert.deepEqual(db.all("SELECT category, allowed FROM import_rules WHERE game_id = 'stardew'"), [{ category: "Material", allowed: 1 }]);
 });
 
-// The game sells these for its own gold, or they are made straight from what it
-// sells, so buying them back would turn gold into coins. Seeds are only to plant.
+// The game sells these for its own gold on a set schedule, or they are made
+// straight from what it sells, so buying them back would turn gold into coins.
+// Sandy sells cactus fruit and coconuts, and Krobus void eggs. Seeds are only to
+// plant.
 test("goods Stardew sells for gold, seeds and saplings are not bought back", () => {
   const db = open().upTo();
-  for (const name of ["Wood", "Stone", "Coal", "CopperOre", "IronOre", "GoldOre", "CopperIngot", "IronIngot", "GoldIngot"]) {
+  for (const name of ["Wood", "Stone", "Coal", "CopperOre", "IronOre", "GoldOre", "CopperIngot", "IronIngot", "GoldIngot", "CactusFruit", "Coconut", "VoidEgg"]) {
     assert.equal(db.price("stardew", name)[0], 0, name);
   }
   const unsold = db.all("SELECT subcategory FROM shop_listings WHERE game_id = 'stardew' AND sell_price = 0").map((r) => r.subcategory);
   const planting = unsold.filter((name) => /(Seeds|Sapling|Starter|Shoot|Tuber)$/.test(name));
   assert.equal(planting.length, 43);
-  assert.equal(unsold.length, 43 + 9);
+  assert.equal(unsold.length, 43 + 12);
 });
 
 // --- The shared item list
@@ -198,6 +200,8 @@ test("smelting and crafting bought Stardew goods makes no coins", () => {
     [{ IridiumOre: 5, Coal: 1 }, "IridiumBar", 1],
     [{ Quartz: 1, Coal: 1 }, "RefinedQuartz", 1],
     [{ FireQuartz: 1, Coal: 1 }, "RefinedQuartz", 3],
+    // The heavy furnace can give up to four for one.
+    [{ FireQuartz: 5, Coal: 3 }, "RefinedQuartz", 20],
     [{ Wood: 10 }, "Coal", 1],
     [{ CopperIngot: 3 }, "IronIngot", 1],
     [{ IronIngot: 2 }, "GoldIngot", 1],
@@ -268,7 +272,6 @@ test("crop prices follow grow time", () => {
     ["Grape", 25, 6, reference],
     ["Powdermelon", 7, 1, reference],
     ["AncientFruit", 77, 8, reference],
-    ["CactusFruit", 27, 6, reference],
     ["Pineapple", 21, 2, reference],
   ];
   for (const [subcategory, days, perHarvest, coins] of crops) {
