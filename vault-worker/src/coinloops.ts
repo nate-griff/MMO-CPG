@@ -1,5 +1,8 @@
-// Ways to turn goods bought from the shop into more coins than they cost, by
-// crafting, smelting or trading them in the game, in any number of steps. The
+// Ways to turn goods bought from the shop into more coins than they should, by
+// crafting, smelting or trading them in the game, in any number of steps.
+// Crafting and smelting alone may not make coins at all. A way that includes a
+// villager trade is work in the game, and may make a little: the shop may pay up
+// to villagerMargin times what the goods cost. The
 // shop's own prices cannot show this: each item is fine by itself. Vanilla Java
 // Edition, full villager prices; discounts make a trade worth more. Trade
 // amounts are from https://minecraft.fandom.com/wiki/Trading. The list is
@@ -11,6 +14,8 @@ export interface Conversion {
   /** Item ids without "minecraft:", with how many go in. */
   from: Record<string, number>;
   to: Record<string, number>;
+  /** Needs a villager. */
+  villager?: boolean;
 }
 
 const craft = (how: string, from: Record<string, number>, to: Record<string, number>): Conversion => ({ how, from, to });
@@ -22,11 +27,15 @@ const packed = (small: string, block: string, back = true): Conversion[] => [
 ];
 
 const woods = ["oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak"];
-const trade = (villager: string, item: string, count: number): Conversion =>
-  craft(`Trade to a ${villager}`, { [item]: count }, { emerald: 1 });
+const trade = (villager: string, item: string, count: number): Conversion => ({
+  ...craft(`Trade to a ${villager}`, { [item]: count }, { emerald: 1 }),
+  villager: true,
+});
 /** A villager selling: emeralds, and sometimes goods too, for goods. */
-const offer = (villager: string, emeralds: number, item: string, count: number, also: Record<string, number> = {}): Conversion =>
-  craft(`Trade emeralds with a ${villager}`, { emerald: emeralds, ...also }, { [item]: count });
+const offer = (villager: string, emeralds: number, item: string, count: number, also: Record<string, number> = {}): Conversion => ({
+  ...craft(`Trade emeralds with a ${villager}`, { emerald: emeralds, ...also }, { [item]: count }),
+  villager: true,
+});
 /** Two dyes, or a dye and white dye, make two of a third. */
 const mix = (first: string, second: string, out: string): Conversion =>
   craft(`Mix ${out}`, { [first]: 1, [second]: 1 }, { [out]: 2 });
@@ -246,21 +255,35 @@ function recipe(target: string, via: Map<string, Conversion>) {
     how: [...new Set([...runs.keys()].map((c) => c.how))].join(", then "),
     from: Object.fromEntries([...bought].map(([item, amount]) => [item, Math.round(amount * batch)])),
     to: { [target]: batch },
+    villager: [...runs.keys()].some((c) => c.villager),
   };
 }
 
-/** For each item the shop buys, the way to get it for less than that, the best return first. */
+/** The most the shop may pay for what a villager trade went into, against what the goods cost. */
+export const villagerMargin = 1.25;
+
+/** Items the shop pays too much for, given the way the list makes each most cheaply. */
+function tooDear(list: Conversion[], priceOf: (item: string) => Price | undefined, margin: number): Loop[] {
+  const { cost, via } = cheapest(list, priceOf);
+  return [...via.keys()].flatMap((item) => {
+    const sell = priceOf(item)?.sell;
+    if (sell === undefined || sell <= cost.get(item)!) return [];
+    const way = recipe(item, via);
+    const spent = Object.entries(way.from).reduce((sum, [from, count]) => sum + priceOf(from)!.buy * count, 0);
+    const paid = sell * way.to[item]!;
+    return paid <= spent * (way.villager ? margin : 1) ? [] : [{ ...way, cost: spent, paid }];
+  });
+}
+
+/**
+ * For each item the shop pays too much for, the way to get it, the best return
+ * first: any gain by crafting alone, and more than villagerMargin with a villager.
+ */
 export function coinLoops(game: string, priceOf: (item: string) => Price | undefined): Loop[] {
   const list = Object.hasOwn(conversions, game) ? conversions[game]! : [];
-  const { cost, via } = cheapest(list, priceOf);
-  return [...via.keys()]
-    .flatMap((item) => {
-      const sell = priceOf(item)?.sell;
-      if (sell === undefined || sell <= cost.get(item)!) return [];
-      const way = recipe(item, via);
-      const spent = Object.entries(way.from).reduce((sum, [from, count]) => sum + priceOf(from)!.buy * count, 0);
-      const paid = sell * way.to[item]!;
-      return paid <= spent ? [] : [{ ...way, cost: spent, paid }];
-    })
-    .sort((a, b) => b.paid / b.cost - a.paid / a.cost);
+  // Looked for apart, so that a cheaper way through a villager cannot hide one.
+  const crafted = tooDear(list.filter((c) => !c.villager), priceOf, 1);
+  const seen = new Set(crafted.map((loop) => Object.keys(loop.to)[0]));
+  const traded = tooDear(list, priceOf, villagerMargin).filter((loop) => loop.villager && !seen.has(Object.keys(loop.to)[0]));
+  return [...crafted, ...traded].sort((a, b) => b.paid / b.cost - a.paid / a.cost);
 }

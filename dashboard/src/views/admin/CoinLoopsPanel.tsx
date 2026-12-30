@@ -28,9 +28,9 @@ export default function CoinLoopsPanel({ gameId }: { gameId: string }) {
     <section className="panel">
       <h3>Coin loops</h3>
       <p>
-        Looks for crafts and villager trades, in any number of steps, that turn goods bought from the shop into more coins
-        than they cost, at the saved prices and without villager discounts. It only knows the crafts and trades written
-        into it.
+        Looks for ways to earn too much from goods bought from the shop, at the saved prices and without villager
+        discounts: any gain by crafting or smelting alone, or more than a quarter over the cost through villager trades.
+        It only knows the crafts and trades written into it.
       </p>
       <button type="button" disabled={busy} onClick={check}>
         Check prices

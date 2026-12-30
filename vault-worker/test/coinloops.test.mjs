@@ -33,22 +33,36 @@ const shop = (prices) => (item) => (prices[item] ? { sell: prices[item][0], buy:
 
 test("a chain of steps is followed through goods the shop does not list", () => {
   // Sand to glass to panes to an emerald: eleven panes are 4.125 sand.
-  assert.deepEqual(coinLoops("minecraft", shop({ sand: [2, 6], emerald: [25, 660] })), [
+  assert.deepEqual(coinLoops("minecraft", shop({ sand: [2, 6], emerald: [31, 660] })), [
     {
       how: "Smelt glass, then Craft glass panes, then Trade to a cartographer",
       from: { sand: 66 },
       to: { emerald: 16 },
+      villager: true,
       cost: 396,
-      paid: 400,
+      paid: 496,
     },
   ]);
-  assert.deepEqual(coinLoops("minecraft", shop({ sand: [2, 6], emerald: [24, 660] })), []);
+  // A villager trade is work in the game, so a quarter over the cost is allowed.
+  assert.deepEqual(coinLoops("minecraft", shop({ sand: [2, 6], emerald: [30, 660] })), []);
+});
+
+test("crafting alone may not make coins at all", () => {
+  const found = coinLoops("minecraft", shop({ wheat: [13, 62], bread: [187, 200] }));
+  assert.deepEqual(found.map((loop) => [loop.how, loop.cost, loop.paid, loop.villager]), [["Craft bread", 186, 187, false]]);
 });
 
 test("goods a villager sells for a traded emerald count too", () => {
-  const found = coinLoops("minecraft", shop({ rabbit: [6, 14], quartz_block: [60, 897] }));
+  const found = coinLoops("minecraft", shop({ rabbit: [6, 14], quartz_block: [80, 897] }));
   assert.deepEqual(found, [
-    { how: "Trade to a butcher, then Trade emeralds with a mason", from: { rabbit: 4 }, to: { quartz_block: 1 }, cost: 56, paid: 60 },
+    {
+      how: "Trade to a butcher, then Trade emeralds with a mason",
+      from: { rabbit: 4 },
+      to: { quartz_block: 1 },
+      villager: true,
+      cost: 56,
+      paid: 80,
+    },
   ]);
 });
 
@@ -58,15 +72,13 @@ test("a later, cheaper way replaces an earlier one", () => {
   assert.deepEqual(found.map((loop) => [loop.from, loop.to, loop.cost, loop.paid]), [[{ rabbit: 36 }, { emerald_block: 1 }, 504, 1821]]);
 });
 
-test("the route checks the saved prices", async (t) => {
+test("shipped prices break neither rule, and the route checks the saved ones", async (t) => {
   const shipped = (await send("GET", "/admin/shop/minecraft")).body;
   t.after(() => send("PUT", "/admin/shop/minecraft", { body: shipped }));
+  assert.deepEqual(await loops(), []);
+  assert.deepEqual(await loops("stardew"), []);
+
   const dear = shipped.map((row) => (row.subcategory === "Emerald" ? { ...row, sellPrice: 600 } : row));
   assert.equal((await send("PUT", "/admin/shop/minecraft", { body: dear })).status, 200);
   assert.ok((await loops()).some((loop) => loop.to.emerald && loop.paid > loop.cost));
-
-  const nothing = shipped.map((row) => ({ ...row, sellPrice: 0 }));
-  assert.equal((await send("PUT", "/admin/shop/minecraft", { body: nothing })).status, 200);
-  assert.deepEqual(await loops(), []);
-  assert.deepEqual(await loops("stardew"), []);
 });

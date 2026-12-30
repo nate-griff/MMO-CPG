@@ -83,17 +83,24 @@ Read on 2026-12-28.
 
 ## Coin loops
 
-The **Coin loops** check on the admin site lists, for each item the shop buys, a
-way to get it through crafts and villager trades for less than that, at the saved
-prices (`vault-worker/src/coinloops.ts`). The list of crafts and trades is
-written by hand and covers what can be done with bought goods alone, so finding
-nothing does not prove that there is nothing.
+Two rules hold for what the shop pays:
 
-At the shipped prices there are many. Sand smelted to glass and cut to panes buys
-an emerald from a cartographer for about 25 coins, and villagers sell goods for
-emeralds that the shop buys for far more (pumpkin pies, quartz blocks, bread,
-golden carrots). So the price the shop pays for emeralds does not decide it: the
-loops stay even at zero. Closing them means lowering what the shop pays for the
-goods villagers sell, or making every trade for an emerald cost more. Discounts
-lower the cost of a trade further, down to a single item.
+- Buying goods and only crafting or smelting them must not make coins. Some work
+  in the game has to come first.
+- A way that needs a villager trade each time is work, like an automatic farm, so
+  it may make a little: the shop pays at most a quarter more than the goods cost,
+  at full villager prices (`villagerMargin` in `vault-worker/src/coinloops.ts`).
+
+The **Coin loops** check on the admin site lists, for each item that breaks
+either rule at the saved prices, the way to get it. The list of crafts and trades
+is written by hand and covers what can be done with bought goods alone, so
+finding nothing does not prove that there is nothing. The wandering trader is not
+counted, since its offers are random and rare.
+
+Sand smelted to glass and cut to panes buys an emerald from a cartographer for
+about 25 coins, which is the cheapest emerald. That is why emeralds sell for 25,
+and why goods villagers sell for emeralds (pumpkin pies, quartz blocks, bread,
+golden carrots and others) sell for little. Discounts lower the cost of a trade
+further, down to a single item, so a discounted villager can pay more than the
+rule allows. A fuller balance of the economy is still to be done.
 
