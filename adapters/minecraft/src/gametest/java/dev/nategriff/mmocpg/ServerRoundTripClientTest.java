@@ -47,7 +47,7 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
     private static final String SERVER = "localhost:25565";
     private static final int KEY_V = com.mojang.blaze3d.platform.InputConstants.KEY_V;
     private static final int KEY_ESCAPE = com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE;
-    private static final int KEY_E = 69;
+    private static final int KEY_E = com.mojang.blaze3d.platform.InputConstants.KEY_E;
     private static final String DIAMOND = "minecraft:diamond";
     private static final String COAL = "minecraft:coal";
     private static final String SWORD = "minecraft:iron_sword";
