@@ -1,5 +1,5 @@
 // Sign-in: the allowlist, access requests, new players and dashboard sessions.
-import { isAllowed } from "./auth";
+import { isAllowed, isSuspended } from "./auth";
 import type { Db } from "./db";
 import type { Profile, SignIn } from "./discord";
 import { adminIds, type Env } from "./env";
@@ -41,6 +41,11 @@ export function signIn(db: Db, env: Env, profile: Profile, previousToken: string
       profile.avatarUrl || null,
       player.id,
     );
+  }
+  // They see the same page as someone waiting, and no request is added.
+  if (player && !adminIds(env).has(profile.id) && isSuspended(db, player.id)) {
+    console.log(`sign-in refused, suspended: Discord ID ${profile.id}`);
+    return { pending: true };
   }
   if (!listed(db, env, profile.id)) {
     const known = db.first("SELECT 1 AS one FROM access_requests WHERE discord_id = ?", profile.id);

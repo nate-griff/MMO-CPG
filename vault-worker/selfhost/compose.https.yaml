@@ -1,0 +1,21 @@
+# Adds Caddy, which gets certificates and serves both addresses over HTTPS.
+services:
+  vault:
+    ports: !reset []
+    environment:
+      # Caddyfile sets it, over whatever the client sent.
+      CLIENT_ADDRESS_HEADER: X-Real-IP
+
+  caddy:
+    image: caddy:2@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    environment:
+      BASE_URL: ${BASE_URL:?set it in .env}
+      ADMIN_BASE_URL: ${ADMIN_BASE_URL:?set it in .env}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    restart: unless-stopped
+
+volumes:
+  caddy-data:

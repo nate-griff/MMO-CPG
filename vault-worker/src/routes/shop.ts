@@ -81,7 +81,7 @@ function buy(ctx: Ctx): Promise<Response> {
     const cost = safeMultiply(listing.buy_price, quantity);
     if (cost === undefined) throw new HttpError(400, "purchase cost is too large");
     if (balance(db, playerId) < cost) throw new HttpError(400, "insufficient balance");
-    const after = changeBalance(db, playerId, -cost, "shop_buy", vouchedByVault);
+    const after = changeBalance(db, playerId, -cost, "shop_buy", vouchedByVault, { gameId, subcategory, quantity });
 
     // Every purchase of a subcategory mints the same item, so they stack.
     const origin = `shop:${subcategory}`;
@@ -144,7 +144,7 @@ function sell(ctx: Ctx): Promise<Response> {
       source = leastTrusted(source, item.vouched_by);
     }
     if (needed > 0) throw new HttpError(400, "insufficient quantity in vault");
-    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell", source);
+    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell", source, { gameId, subcategory, quantity });
   });
 }
 
@@ -155,7 +155,12 @@ function sellDirect(ctx: Ctx): Promise<Response> {
     const mapping = forwardLookup(db, gameId, nativeItemId);
     if (!mapping) throw new HttpError(400, "unsupported item");
     const listing = findListing(db, gameId, mapping.subcategory, "item not sellable");
-    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell_direct", vouchedBy(caller!));
+    const { subcategory } = mapping;
+    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell_direct", vouchedBy(caller!), {
+      gameId,
+      subcategory,
+      quantity,
+    });
   });
 }
 

@@ -1,0 +1,11 @@
+# Only what the image is built from.
+*
+!dashboard
+!scripts/split-dashboard-dist.sh
+!vault-worker
+**/node_modules
+**/dist
+**/.wrangler
+**/.dev.vars
+**/.env
+vault-worker/public

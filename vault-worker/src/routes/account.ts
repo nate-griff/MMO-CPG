@@ -12,20 +12,38 @@ export function balance(db: Db, playerId: string): number {
   return wallet.balance;
 }
 
+/** What a shop trade was for. */
+export interface Trade {
+  gameId: string;
+  subcategory: string;
+  quantity: number;
+}
+
 /** Adds `amount` coins (negative to take them), records it, and returns the new balance. */
-export function changeBalance(db: Db, playerId: string, amount: number, reason: string, vouchedBy: string): number {
+export function changeBalance(
+  db: Db,
+  playerId: string,
+  amount: number,
+  reason: string,
+  vouchedBy: string,
+  trade?: Trade,
+): number {
   const wallet = db.first<{ balance: number }>("SELECT balance FROM wallets WHERE player_id = ?", playerId);
   const after = wallet && safeAdd(wallet.balance, amount);
   if (after === undefined || after < 0) throw new HttpError(500, `failed to ${amount < 0 ? "debit" : "credit"} wallet`);
   db.run("UPDATE wallets SET balance = ?, updated_at = CURRENT_TIMESTAMP WHERE player_id = ?", after, playerId);
   db.run(
-    "INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason, vouched_by) VALUES (?, ?, ?, ?, ?, ?)",
+    `INSERT INTO wallet_transactions (id, player_id, amount, balance_after, reason, vouched_by, game_id, subcategory, quantity)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     crypto.randomUUID(),
     playerId,
     amount,
     after,
     reason,
     vouchedBy,
+    trade?.gameId ?? null,
+    trade?.subcategory ?? null,
+    trade?.quantity ?? null,
   );
   return after;
 }

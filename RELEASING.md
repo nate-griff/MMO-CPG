@@ -81,7 +81,7 @@ The released jar is for players and for dedicated servers alike. How to register
 
 ### Upgrading past v0.3.0: the vault moves to Cloudflare Workers
 
-- **The Docker image and the self-hosted Go vault are gone.** Images already published stay, up to `0.3.0`. To run your own vault, [deploy the Worker](vault-worker/README.md#deploying).
+- **The Docker image and the self-hosted Go vault are gone.** Images already published stay, up to `0.3.0`. To run your own vault, [deploy the Worker](vault-worker/README.md#deploying), or build [the container](vault-worker/selfhost/README.md) from source. No image is published for it.
 - **The new vault starts empty.** No items, coins or links are carried over. Take items out of the old vault before you turn it off.
 - **Set the new address** in each mod and game server, then link again. Released mods work with the new vault.
 - **Only players you allow can sign in.** Approve them on the admin site's **Players** tab.

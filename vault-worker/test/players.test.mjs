@@ -77,7 +77,7 @@ test("a player's live links are listed, with unknown names null", async () => {
   );
 
   const found = await playerOf(player.discordId);
-  assert.deepEqual(Object.keys(found), ["discordId", "username", "avatarUrl", "admin", "addedAt", "links"]);
+  assert.deepEqual(Object.keys(found), ["discordId", "playerId", "suspended", "username", "avatarUrl", "admin", "addedAt", "links"]);
   assert.equal(found.username, player.id);
   assert.equal(found.avatarUrl, "https://cdn.example/a.png");
   assert.equal(found.admin, false);
@@ -104,7 +104,7 @@ test("someone can be added by Discord ID before they sign in", async () => {
   expect(await send("POST", "/admin/players", { discordId: id }), 200);
   const { addedAt, ...rest } = await playerOf(id);
   assert.match(addedAt, time);
-  assert.deepEqual(rest, { discordId: id, username: null, avatarUrl: null, admin: false, links: [] });
+  assert.deepEqual(rest, { discordId: id, playerId: null, suspended: false, username: null, avatarUrl: null, admin: false, links: [] });
   assert.equal((await one("SELECT added_by FROM allowed_players WHERE discord_id = ?", id)).added_by, adminDiscordId);
 });
 

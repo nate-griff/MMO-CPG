@@ -36,6 +36,8 @@ Also settled with the six: **one Durable Object holds the whole vault** (section
 
 **D1 reverses a recorded decision.** The wiki's Decisions #9 (Go, one static binary) and Architecture section 5 (self-host with one `.env`, "run one command") both change. A self-hoster would need a Cloudflare account. SQLite Durable Objects are available on the free plan (1 GB per object against 10 GB on Workers Paid), so this can cost a small self-hoster nothing. The free daily allowances (100,000 requests, 100,000 rows written, shared by the whole account) stop the vault until 00:00 UTC when used up, and a linked Minecraft client polls its balance every 5 seconds, so 100,000 requests is about 140 player-hours a day. The trial also ran on a self-hosted `workerd`, but workerd marks its on-disk Durable Object storage experimental, so this is not offered as a supported way to self-host.
 
+**2026-12-30:** the maintainer asked for self-hosting without Cloudflare after all ([#230](https://github.com/nate-griff/MMO-CPG/issues/230)). The same Worker now also runs in a container on `workerd`, with that storage caveat written down for self-hosters ([vault-worker/selfhost](../../../vault-worker/selfhost/README.md)). Cloudflare stays first-party.
+
 ## 3. Design
 
 ### 3.1 Parts
