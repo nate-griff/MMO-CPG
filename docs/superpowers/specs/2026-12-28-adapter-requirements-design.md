@@ -113,6 +113,21 @@ Heartbeat and reconcile send `{items: [{itemId, quantity?, durability?, unconfir
 | PLAT-5 | When the vault is older than the adapter, say so and change nothing. | All | #118 | Run against the previous vault release |
 | PLAT-6 | Leave equipped gear alone unless the player picks it. | 2+ | #118 | Bulk sell while wearing armor |
 
+## 7. Data from outside the game
+
+A mod runs with the player's own permissions. Treat everything it receives as data that may be wrong or hostile: vault answers, messages from a game server or another player's mod, and items that began in another game.
+
+| ID | Requirement | Tier | Check |
+|---|---|---|---|
+| DATA-1 | **Nothing received is run.** Read it into fixed shapes. No script, `eval`, or deserializer that lets the data choose which type or class to make. | All | Code review |
+| DATA-2 | **Never paste received text into a command, script or markup.** Build from values the game has parsed: an item or enchantment id that the game's own registry knows, and numbers held within bounds. | All | An id carrying extra syntax gives nothing and runs nothing |
+| DATA-3 | **Files have fixed names** in the mod's own folder or the game's save data. No received value becomes part of a path. | All | Code review |
+| DATA-4 | **Open nothing without the player's say.** Only `http` and `https` links, only after a button press and a prompt that shows the full address. Never start a program or a download. | All | A server that sends another kind of link gets no button |
+| DATA-5 | **Set limits** on how much of an answer is read (both adapters use 4 MiB) and on message lengths. An answer over a limit, or one that cannot be read, is a failed call. | All | Point the adapter at a stub that sends a very large answer |
+| DATA-6 | **Show received text as plain text**, never as formatting that can be clicked or that the game acts on. | All | Code review |
+| DATA-7 | **Do not follow redirects**, and send a token or secret only to the vault it belongs to. | All | A stub that redirects receives nothing further |
+| DATA-8 | **A release can be checked.** Publish a checksum and a signed build record beside each download, and tell players how to check them. | All | Follow the published steps on a release |
+
 ## Tiers at a glance
 
 - **Third class:** value moves at entry or exit, with no in-game screen and no items. Meets the All rows. It cannot be earned until the vault has the currency conversion it needs. †

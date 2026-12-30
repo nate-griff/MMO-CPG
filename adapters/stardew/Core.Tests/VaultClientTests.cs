@@ -54,6 +54,19 @@ public class VaultClientTests
         Assert.Equal(VaultOutcome.NoAnswer, (await this.client.SellDirect("(O)24", 3, Key)).Outcome);
     }
 
+    [Theory]
+    [InlineData(400)]
+    [InlineData(404)]
+    public async Task OnlyTheStartOfALongRefusalIsKept(int status)
+    {
+        this.vault.Status = (HttpStatusCode)status;
+        this.vault.Body = new string('x', 5000);
+
+        var result = await this.client.SellDirect("(O)24", 3, Key);
+
+        Assert.Equal(new string('x', 200), result.Message);
+    }
+
     [Fact]
     public async Task ANetworkFailureIsNoAnswer()
     {
