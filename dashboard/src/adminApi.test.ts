@@ -15,6 +15,7 @@ import {
   addPlayer,
   removePlayer,
   dismissAccessRequest,
+  restoreBackup,
 } from "./adminApi";
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
@@ -268,5 +269,21 @@ describe("adminApi", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(url);
     expect(fetchMock.mock.calls[0][1]).toMatchObject({ method, credentials: "include" });
     await expect(call()).rejects.toThrow("no such player");
+  });
+});
+
+describe("restoreBackup", () => {
+  const refusedWith = (message: string) => {
+    globalThis.fetch = vi.fn().mockImplementation(async () => new Response(message + "\n", { status: 403 }));
+  };
+
+  it("asks for a fresh sign-in when the old one is too old", async () => {
+    refusedWith("sign in again first, then restore");
+    await expect(restoreBackup("{}", false)).rejects.toThrow("Log out, sign in again, then restore.");
+  });
+
+  it("still says an account without admin access has none", async () => {
+    refusedWith("forbidden");
+    await expect(restoreBackup("{}", false)).rejects.toBeInstanceOf(AdminAccessDeniedError);
   });
 });
