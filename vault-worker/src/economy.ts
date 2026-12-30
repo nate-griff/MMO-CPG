@@ -28,6 +28,9 @@ export interface EconomyConfig {
   band_base_cost: number;
   band_growth_percent: number;
   max_slots: number;
+  sell_items_per_minute: number;
+  sell_items_per_hour: number;
+  sell_coins_per_hour: number;
 }
 
 export function bandCost(config: EconomyConfig, band: number): number {

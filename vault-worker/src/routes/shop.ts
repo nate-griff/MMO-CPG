@@ -7,6 +7,7 @@ import { field, HttpError, invalidBody, isInteger, isString, json, readObject } 
 import type { ItemRow } from "../model";
 import { requestKey } from "../requestkey";
 import type { Ctx, Route } from "../router";
+import { checkSellLimit } from "../selllimit";
 import { balance, changeBalance, slots, usedSlots } from "./account";
 import { createItem } from "./inventory";
 
@@ -144,7 +145,9 @@ function sell(ctx: Ctx): Promise<Response> {
       source = leastTrusted(source, item.vouched_by);
     }
     if (needed > 0) throw new HttpError(400, "insufficient quantity in vault");
-    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell", source, { gameId, subcategory, quantity });
+    const coins = payout(listing, quantity);
+    checkSellLimit(db, playerId, quantity, coins, false);
+    return changeBalance(db, playerId, coins, "shop_sell", source, { gameId, subcategory, quantity });
   });
 }
 
@@ -156,7 +159,9 @@ function sellDirect(ctx: Ctx): Promise<Response> {
     if (!mapping) throw new HttpError(400, "unsupported item");
     const listing = findListing(db, gameId, mapping.subcategory, "item not sellable");
     const { subcategory } = mapping;
-    return changeBalance(db, playerId, payout(listing, quantity), "shop_sell_direct", vouchedBy(caller!), {
+    const coins = payout(listing, quantity);
+    checkSellLimit(db, playerId, quantity, coins, true);
+    return changeBalance(db, playerId, coins, "shop_sell_direct", vouchedBy(caller!), {
       gameId,
       subcategory,
       quantity,

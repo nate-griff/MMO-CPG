@@ -12,6 +12,9 @@ const FIELDS: { key: keyof EconomyConfig; label: string }[] = [
   { key: "bandBaseCost", label: "Band base cost" },
   { key: "bandGrowthPercent", label: "Band growth percent" },
   { key: "maxSlots", label: "Max slots" },
+  { key: "sellItemsPerMinute", label: "Items a player can sell a minute" },
+  { key: "sellItemsPerHour", label: "Items a player can sell an hour" },
+  { key: "sellCoinsPerHour", label: "Coins a player can earn selling an hour" },
 ];
 
 type RawValues = Record<keyof EconomyConfig, string>;
@@ -24,12 +27,15 @@ function toRawValues(config: EconomyConfig): RawValues {
     bandBaseCost: String(config.bandBaseCost),
     bandGrowthPercent: String(config.bandGrowthPercent),
     maxSlots: String(config.maxSlots),
+    sellItemsPerMinute: String(config.sellItemsPerMinute),
+    sellItemsPerHour: String(config.sellItemsPerHour),
+    sellCoinsPerHour: String(config.sellCoinsPerHour),
   };
 }
 
 // validateEconomyConfig mirrors the checks in vault-worker/src/routes/admin.ts
 // (StartingSlots/SlotsPerBand/BandBaseCost >= 1, BandGrowthPercent >= 0,
-// MaxSlots >= StartingSlots) client-side, so a bad value gets a clear inline
+// MaxSlots >= StartingSlots, and the selling limits) client-side, so a bad value gets a clear inline
 // error before a PUT is even sent rather than only after a round trip.
 //
 // It also closes issue #113's EconomyConfigPanel gap: `Number("")` coerces to
@@ -63,6 +69,10 @@ function validateEconomyConfig(raw: RawValues): { values: EconomyConfig; errors:
   if (parsed.bandBaseCost < 1) errors.bandBaseCost = "Band base cost must be at least 1.";
   if (parsed.bandGrowthPercent < 0) errors.bandGrowthPercent = "Band growth percent cannot be negative.";
   if (parsed.maxSlots < parsed.startingSlots) errors.maxSlots = "Max slots must be at least starting slots.";
+  if (parsed.sellItemsPerMinute < 1) errors.sellItemsPerMinute = "Items a minute must be at least 1.";
+  if (parsed.sellItemsPerHour < parsed.sellItemsPerMinute) errors.sellItemsPerHour = "Items an hour must be at least items a minute.";
+  // The vault also refuses a coin limit below the highest price the shop pays.
+  if (parsed.sellCoinsPerHour < 1) errors.sellCoinsPerHour = "Coins an hour must be at least 1.";
   if (Object.keys(errors).length > 0) return { values: null, errors };
 
   return { values: parsed, errors: {} };

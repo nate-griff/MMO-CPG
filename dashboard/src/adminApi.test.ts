@@ -52,6 +52,9 @@ describe("adminApi", () => {
         bandBaseCost: 20,
         bandGrowthPercent: 10,
         maxSlots: 500,
+      sellItemsPerMinute: 2000,
+      sellItemsPerHour: 10000,
+      sellCoinsPerHour: 500000,
       }),
     );
     globalThis.fetch = fetchMock;
@@ -86,16 +89,19 @@ describe("adminApi", () => {
       bandBaseCost: 20,
       bandGrowthPercent: 10,
       maxSlots: 500,
+      sellItemsPerMinute: 2000,
+      sellItemsPerHour: 10000,
+      sellCoinsPerHour: 500000,
     }, null)).rejects.toThrow("invalid economy config values");
   });
 
   it("sends PUT with Content-Type: application/json and the serialized body for economy config", async () => {
     const fetchMock = vi.fn().mockImplementationOnce(() =>
-      jsonResponse({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 }),
+      jsonResponse({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100, sellItemsPerMinute: 2000, sellItemsPerHour: 10000, sellCoinsPerHour: 500000 }),
     );
     globalThis.fetch = fetchMock;
 
-    await putEconomyConfig({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 }, null);
+    await putEconomyConfig({ startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100, sellItemsPerMinute: 2000, sellItemsPerHour: 10000, sellCoinsPerHour: 500000 }, null);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("/admin/economy-config");
@@ -110,11 +116,14 @@ describe("adminApi", () => {
       bandBaseCost: 10,
       bandGrowthPercent: 5,
       maxSlots: 100,
+      sellItemsPerMinute: 2000,
+      sellItemsPerHour: 10000,
+      sellCoinsPerHour: 500000,
     });
   });
 
   it("sends the economy config's version as If-Match and raises a conflict on 409", async () => {
-    const config = { startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100 };
+    const config = { startingSlots: 5, slotsPerBand: 1, bandBaseCost: 10, bandGrowthPercent: 5, maxSlots: 100, sellItemsPerMinute: 2000, sellItemsPerHour: 10000, sellCoinsPerHour: 500000 };
     const fetchMock = vi.fn().mockImplementationOnce(() => textResponse("changed, reload", 409));
     globalThis.fetch = fetchMock;
 
