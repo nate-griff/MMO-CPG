@@ -1,5 +1,6 @@
 package dev.nategriff.mmocpg;
 
+import dev.nategriff.mmocpg.client.mixin.AbstractContainerScreenAccessor;
 import dev.nategriff.mmocpg.gui.SlotButton;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -10,6 +11,7 @@ import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -72,6 +74,10 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
             step("the server dies while the vault answers a claim", this::killedWhileClaiming);
             step("the server dies while the vault answers an import", this::killedWhileImporting);
             step("the server dies while the vault answers a buy", this::killedWhileBuying);
+            // Only the Paper plugin draws these (ci-paper.yml).
+            if ("true".equals(System.getenv("MMOCPG_CHEST_TEST"))) {
+                step("the chest screens a player without the mod gets", this::chestScreens);
+            }
             check(vault().contains("bearer=0"), "the client made vault calls of its own");
             check(!Files.exists(FabricLoader.getInstance().getConfigDir().resolve("mmocpg").resolve("adapter-token.json")),
                 "the client got a token of its own");
@@ -294,6 +300,95 @@ public class ServerRoundTripClientTest implements FabricClientGameTest {
             console("give @a " + stack);
         }
         await("the given items", () -> carried() == stacks.length);
+    }
+
+    // ---- The chest screens of the Paper plugin ----
+
+    /** Where the chest screen's buttons are, and the hotbar below it. */
+    private static final int CHEST_BACK = 45, CHEST_INFO = 49, CHEST_ACTION = 51, CHEST_HOTBAR = 81;
+
+    private void chestScreens() {
+        stock(DIAMOND + " 5", COAL + " 12");
+        context.runOnClient(mc -> mc.player.connection.sendCommand("mmocpg chest"));
+        awaitSlot(22, "Send items");
+        context.takeScreenshot("paper-chest-home");
+        chestClick(CHEST_HOTBAR, false);
+        context.waitTicks(10);
+        checkEquals(17, count(DIAMOND) + count(COAL), "items after a click in the inventory");
+
+        chestClick(22, false);
+        awaitSlot(CHEST_INFO, "Click items in your inventory");
+        chestClick(CHEST_HOTBAR, false);
+        chestClick(CHEST_HOTBAR + 1, false);
+        awaitSlot(CHEST_ACTION, "Send to vault (2)");
+        context.takeScreenshot("paper-chest-send");
+        chestClick(CHEST_ACTION, false);
+        await("the import", () -> carried() == 0 && items().size() == 2);
+
+        chestClick(CHEST_BACK, false);
+        awaitSlot(24, "My vault");
+        chestClick(24, false);
+        await("the vault's items", () -> slotName(0).length() > 0 && slotName(1).length() > 0
+            && slotName(CHEST_INFO).startsWith("Balance"));
+        chestClick(0, false);
+        awaitSlot(CHEST_ACTION, "Check out (1)");
+        chestClick(1, false);
+        awaitSlot(CHEST_ACTION, "Check out (2)");
+        context.takeScreenshot("paper-chest-vault");
+        chestClick(CHEST_ACTION, false);
+        awaitSlot(CHEST_ACTION, "Claim");
+        context.takeScreenshot("paper-chest-claim");
+        chestClick(CHEST_ACTION, false);
+        await("both to come back", () -> count(DIAMOND) == 5 && count(COAL) == 12);
+        await("the session to close", this::sessionClosed);
+        context.waitTicks(20);
+
+        chestClick(CHEST_BACK, false);
+        awaitSlot(20, "Shop");
+        chestClick(20, false);
+        await("the listings", () -> slotName(CHEST_INFO).startsWith("Balance") && slotName(0).length() > 0);
+        context.takeScreenshot("paper-chest-shop");
+        long before = wallet();
+        chestClick(0, false);
+        await("the purchase", () -> wallet() < before);
+        long afterBuying = wallet();
+        context.waitTicks(20);
+        await("the listings again", () -> slotName(CHEST_INFO).startsWith("Balance") && slotName(0).length() > 0);
+        chestClick(0, true);
+        await("the sale", () -> wallet() > afterBuying);
+        closeScreen();
+    }
+
+    private String slotName(int slot) {
+        return context.computeOnClient(mc -> {
+            if (!(mc.gui.screen() instanceof AbstractContainerScreen<?> screen)) {
+                return "";
+            }
+            ItemStack shown = screen.getMenu().slots.get(slot).getItem();
+            return shown.isEmpty() ? "" : shown.getHoverName().getString();
+        });
+    }
+
+    private void awaitSlot(int slot, String name) {
+        await("\"" + name + "\" in slot " + slot, () -> name.equals(slotName(slot)));
+    }
+
+    private void chestClick(int slot, boolean right) {
+        double[] at = context.computeOnClient(mc -> {
+            var screen = (AbstractContainerScreen<?>) mc.gui.screen();
+            var panel = (AbstractContainerScreenAccessor) screen;
+            var target = screen.getMenu().slots.get(slot);
+            var window = mc.getWindow();
+            double x = panel.mmocpg$leftPos() + target.x + 8;
+            double y = panel.mmocpg$topPos() + target.y + 8;
+            return new double[] {x * window.getScreenWidth() / window.getGuiScaledWidth(),
+                y * window.getScreenHeight() / window.getGuiScaledHeight()};
+        });
+        context.getInput().setCursorPos(at[0], at[1]);
+        context.waitTicks(1);
+        context.getInput().pressMouse(right ? com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_RIGHT
+            : com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT);
+        context.waitTicks(5);
     }
 
     // ---- The screens ----
