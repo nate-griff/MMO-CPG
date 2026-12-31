@@ -8,7 +8,7 @@ It's not a new game and not a single studio's product — it's a protocol plus a
 
 ## Status
 
-**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. The latest is `v0.4.1`, on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
+**Phase 1 (Minecraft: vault round-trip) is built and on `main`**, with `v0.1.2` as its first full release. Downloads are on the [Releases page](../../releases). See the [Roadmap](../../wiki/Roadmap) for the phased build-out.
 
 **Supported Minecraft versions:** a release's mod jar works with one Minecraft minor version. `v0.4.1` is for 26.2. From `v0.4.2` it is 26.4, built and tested on 26.4.1.
 
