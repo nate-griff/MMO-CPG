@@ -35,6 +35,7 @@ The workflow's first job checks that `mod_version` matches the version encoded i
 For any tag matching `v*`:
 
 - A **GitHub Release** for the tag, with the mod's distributable jar (`mmo-cpg-minecraft-<version>.jar`, not the `-sources.jar`) attached. Releases for pre-release tags (`-alpha`/`-beta`/`-rc.N`) are marked as a GitHub "prerelease"; plain `vMAJOR.MINOR.PATCH` tags are published as full releases.
+- The **Paper plugin** on the same release, as `mmo-cpg-paper-<version>.jar`, with the mod's version. See [`adapters/paper`](adapters/paper/README.md).
 - The **Stardew Valley mod** on the same release, as `mmo-cpg-stardew-<version>.zip`. Unzip it into the game's `Mods` folder. It is compiled against the [StardewModders reference assemblies](https://github.com/StardewModders/mod-reference-assemblies) by [`adapters/stardew/package.sh`](adapters/stardew/package.sh), holds no game or SMAPI files, and its manifest takes the tag's version, so `Mod/manifest.json` needs no bump. The adapter is an early test build.
 - The **vault**, deployed to Cloudflare Workers once its tests pass. Every tag goes straight to production, pre-releases included.
 

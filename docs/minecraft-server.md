@@ -2,6 +2,8 @@
 
 With the mod on a dedicated Fabric server, the server moves items to and from the vault, not each player's game. Players need no operator rights, and the vault trusts the server's account of what they carry. Singleplayer worlds, and servers without the mod, work as before.
 
+For players without the mod on the same server, run Paper with the [plugin](../adapters/paper/README.md) instead. It offers the mod's players the same screen.
+
 ## What you need
 
 - A dedicated Fabric server on a [supported Minecraft version](../README.md#status) for your release of the mod, with Fabric API and the mod's jar in `mods/`. It is the same jar players install.

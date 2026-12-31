@@ -36,3 +36,5 @@ adapters/minecraft/logs/
 # Vault backups, which hold player data
 vault-backup*.tar.gz
 vault-backup*.json
+adapters/paper/build/
+adapters/paper/.gradle/

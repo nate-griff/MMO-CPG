@@ -1,0 +1,92 @@
+// The Paper plugin. It builds with the Minecraft adapter's Gradle wrapper:
+//   ../minecraft/gradlew -p . build
+plugins {
+	id 'java'
+}
+
+// One version for the mod and the plugin, which speak the same messages.
+def modProperties = new Properties()
+file('../minecraft/gradle.properties').withInputStream { modProperties.load(it) }
+version = modProperties.getProperty('mod_version')
+group = modProperties.getProperty('maven_group')
+
+base {
+	archivesName = 'mmo-cpg-paper'
+}
+
+repositories {
+	mavenCentral()
+	maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+}
+
+// The server logic the Fabric mod has too. None of these files may name a game class.
+// GameHost, VaultService and InventoryPort are what the plugin implements or calls.
+def sharedSources = tasks.register('sharedSources', Sync) {
+	from('../minecraft/src/main/java') {
+		include 'dev/nategriff/mmocpg/ItemDisplay.java'
+		include 'dev/nategriff/mmocpg/Log.java'
+		include 'dev/nategriff/mmocpg/VaultAddress.java'
+		include 'dev/nategriff/mmocpg/VaultApiClient.java'
+		include 'dev/nategriff/mmocpg/VaultConfig.java'
+		include 'dev/nategriff/mmocpg/net/Protocol.java'
+		include 'dev/nategriff/mmocpg/net/RequestGate.java'
+		include 'dev/nategriff/mmocpg/server/ClaimFile.java'
+		include 'dev/nategriff/mmocpg/server/ClaimFlow.java'
+		include 'dev/nategriff/mmocpg/server/DurableFile.java'
+		include 'dev/nategriff/mmocpg/server/FlowResult.java'
+		include 'dev/nategriff/mmocpg/server/GameHost.java'
+		include 'dev/nategriff/mmocpg/server/ImportFlow.java'
+		include 'dev/nategriff/mmocpg/server/InventoryPort.java'
+		include 'dev/nategriff/mmocpg/server/LinkFlow.java'
+		include 'dev/nategriff/mmocpg/server/PendingEntry.java'
+		include 'dev/nategriff/mmocpg/server/PendingSender.java'
+		include 'dev/nategriff/mmocpg/server/SellDirectFlow.java'
+		include 'dev/nategriff/mmocpg/server/ServerConfig.java'
+		include 'dev/nategriff/mmocpg/server/SlotPick.java'
+		include 'dev/nategriff/mmocpg/server/StackPicker.java'
+		include 'dev/nategriff/mmocpg/server/StackView.java'
+		include 'dev/nategriff/mmocpg/server/Text.java'
+		include 'dev/nategriff/mmocpg/server/TradeFile.java'
+		include 'dev/nategriff/mmocpg/server/TradeFlow.java'
+		include 'dev/nategriff/mmocpg/server/VaultFiles.java'
+		include 'dev/nategriff/mmocpg/server/VaultService.java'
+	}
+	into layout.buildDirectory.dir('shared-sources')
+}
+
+sourceSets.main.java.srcDir(sharedSources)
+
+dependencies {
+	// The server brings these, Gson and SLF4J included.
+	// The same build the playthrough runs (PAPER_BUILD in ci-paper.yml).
+	compileOnly 'io.papermc.paper:paper-api:26.4.1.build.94-beta'
+
+	testImplementation 'com.google.code.gson:gson:2.11.0'
+	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+	toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+test {
+	useJUnitPlatform()
+}
+
+processResources {
+	def pluginVersion = project.version
+	inputs.property 'version', pluginVersion
+	filesMatching('plugin.yml') {
+		expand 'version': pluginVersion
+	}
+}
+
+// LGPL-3.0 adds permissions on top of GPL-3.0, so the jar carries both texts.
+tasks.withType(Jar).configureEach {
+	from('LICENSE') { into 'META-INF' }
+	from('../../LICENSE') {
+		into 'META-INF'
+		rename { 'LICENSE.GPL' }
+	}
+}

@@ -21,6 +21,7 @@ vault-worker/           vault service (TypeScript): a Cloudflare Worker and one 
 dashboard/              web dashboard (React/Vite SPA)
 adapters/
   minecraft/             Minecraft adapter (Fabric mod, Java)
+  paper/                 Minecraft server plugin (Paper, Java); compiles the server logic from minecraft/
   stardew/               Stardew Valley adapter (SMAPI mod, C#); early test build
 docs/
   superpowers/

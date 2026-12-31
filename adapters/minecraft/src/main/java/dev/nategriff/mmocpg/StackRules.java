@@ -13,9 +13,7 @@ import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 
 /** What the vault can hold of an item stack. Runs on the client and on a dedicated server. */
 public final class StackRules {
@@ -57,12 +55,7 @@ public final class StackRules {
 
     /** Equality of two scans of a stack, ignoring the order of its enchantments. */
     public static boolean sameStack(VaultApiClient.ImportItem a, VaultApiClient.ImportItem b) {
-        return a != null && b != null
-            && a.nativeItemId().equals(b.nativeItemId())
-            && a.quantity() == b.quantity()
-            && Objects.equals(a.currentDurability(), b.currentDurability())
-            && Objects.equals(a.maxDurability(), b.maxDurability())
-            && new HashSet<>(a.enchantments()).equals(new HashSet<>(b.enchantments()));
+        return a != null && a.sameStackAs(b);
     }
 
     /** A stack as the vault's import call describes it. */

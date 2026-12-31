@@ -1,6 +1,5 @@
 package dev.nategriff.mmocpg.server;
 
-import dev.nategriff.mmocpg.StackRules;
 import dev.nategriff.mmocpg.VaultApiClient;
 
 /**
@@ -13,7 +12,7 @@ public record StackView(
     int slot, String nativeItemId, int count, boolean dataKept, boolean worn, VaultApiClient.ImportItem item
 ) {
     boolean isStill(StackView seen) {
-        return dataKept && slot == seen.slot && StackRules.sameStack(item, seen.item);
+        return dataKept && slot == seen.slot && item.sameStackAs(seen.item);
     }
 
     boolean enchanted() {

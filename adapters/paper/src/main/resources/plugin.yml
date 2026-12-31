@@ -1,0 +1,12 @@
+name: mmocpg
+version: '${version}'
+main: dev.nategriff.mmocpg.server.MmoCpgPlugin
+api-version: '26.4'
+description: Push and pull items between Minecraft and your MMO CPG vault. Not an official Minecraft product; not approved by or associated with Mojang or Microsoft.
+authors: [nate-griff]
+website: https://github.com/nate-griff/MMO-CPG
+commands:
+  mmocpg:
+    description: Open your MMO CPG vault
+    aliases: [vault]
+    usage: "/mmocpg [link|chest]"
