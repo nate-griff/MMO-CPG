@@ -259,9 +259,9 @@ public sealed class AdapterSellTests : IDisposable
     }
 
     [Fact]
-    public async Task MultiplayerIsRefusedAndTheSaveLeftAlone()
+    public async Task SplitScreenIsRefusedAndTheSaveLeftAlone()
     {
-        this.game.IsMultiplayer = true;
+        this.game.IsSplitScreen = true;
         await this.game.CreateFarm("Farm_1", FakeGame.Stack(Parsnip, 5));
 
         this.game.Adapter!.SellHeld();
@@ -269,7 +269,7 @@ public sealed class AdapterSellTests : IDisposable
 
         Assert.Equal(5, this.game.CountOf(Parsnip));
         Assert.Null(this.game.Data);
-        Assert.Contains(this.game.Messages, m => m.Contains("singleplayer"));
+        Assert.Contains(this.game.Messages, m => m.Contains("split screen"));
     }
 
     [Fact]

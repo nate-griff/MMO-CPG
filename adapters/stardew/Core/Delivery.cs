@@ -72,6 +72,7 @@ public sealed class DeliveryMachine
     private readonly DeliveryStore store;
     private readonly string farmId;
     private readonly Func<DateTimeOffset> now;
+    private readonly bool farmhand;
     private readonly List<ParcelData> parcels;
     private readonly ConcurrentQueue<DeliveryNews> news = new();
 
@@ -83,14 +84,21 @@ public sealed class DeliveryMachine
     /// <param name="linked">The vault and account linked at the moment it is asked.</param>
     /// <param name="farmId">The save folder name.</param>
     /// <param name="saved">The parcels the loaded save holds.</param>
+    /// <param name="farmhand">
+    /// The farm is another player's. A claimed delivery goes into the farmer's
+    /// data at once, for the host's save to hold, and becomes a parcel when
+    /// <see cref="Confirm"/> says it did.
+    /// </param>
     public DeliveryMachine(
         IVaultClient vault,
         Func<VaultIdentity?> linked,
         DeliveryStore store,
         string farmId,
         IEnumerable<ParcelData>? saved = null,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null,
+        bool farmhand = false)
     {
+        this.farmhand = farmhand;
         this.vault = vault;
         this.linked = linked;
         this.store = store;
@@ -107,7 +115,7 @@ public sealed class DeliveryMachine
             lock (this.gate)
             {
                 var all = this.parcels.ToList();
-                if (this.pending is { InSave: true } going)
+                if (this.pending is { } going && (going.InSave || this.farmhand))
                 {
                     all.Add(going.Parcel);
                 }
@@ -312,6 +320,22 @@ public sealed class DeliveryMachine
         lock (this.gate)
         {
             if (this.pending is { InSave: true } going)
+            {
+                this.parcels.Add(going.Parcel);
+                this.pending = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A farmhand's: the host's save holds the parcels of these sessions, so
+    /// the vault can be told of them.
+    /// </summary>
+    public void Confirm(IEnumerable<string> savedSessions)
+    {
+        lock (this.gate)
+        {
+            if (this.pending is { } going && savedSessions.Contains(going.Record.SessionId))
             {
                 this.parcels.Add(going.Parcel);
                 this.pending = null;

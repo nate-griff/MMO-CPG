@@ -14,9 +14,10 @@ namespace MmoCpg.Stardew.Core.Tests;
 /// - the save folder name identifies the farm.
 ///
 /// It also models what those checks did not try: a crash at each point of a
-/// save, and a mod that saves during the day.
+/// save, a mod that saves during the day, and co-op, which is in
+/// FakeGame.Coop.cs.
 /// </summary>
-internal sealed class FakeGame : IGameWorld, IDisposable
+internal sealed partial class FakeGame : IGameWorld, IDisposable
 {
     private const int Slots = 12;
     private const int MaxStack = 999;
@@ -56,7 +57,10 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     public bool GiveLies { get; set; }
 
     /// <summary>What a save file holds.</summary>
-    public sealed record SaveFile(IReadOnlyList<SellCandidate> Inventory, AdapterSaveData? Data);
+    public sealed record SaveFile(
+        IReadOnlyList<SellCandidate> Inventory,
+        AdapterSaveData? Data,
+        IReadOnlyDictionary<long, SaveFile>? Farmhands = null);
 
     public List<SellCandidate> Inventory { get; private set; } = new();
     public AdapterSaveData? Data { get; private set; }
@@ -70,7 +74,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     public List<string> RefuseBesideMods { get; } = new();
 
     public int HeldSlot { get; set; }
-    public bool IsMultiplayer { get; set; }
+    public bool IsSplitScreen { get; set; }
     public bool RemovalFails { get; set; }
 
     public SaveFile OnDisk(string farmId) => this.disk[farmId];
@@ -100,6 +104,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.FarmId = farmId;
         this.Inventory = file.Inventory.ToList();
         this.Data = file.Data;
+        this.LoadCabins(file);
         var deliveries = new DeliveryStore(this.DeliveriesPath);
         // A new checker each load, as after a restart of the game.
         var checker = this.Checked ? new HandRunChecker(this.folder, "fake game", now: this.now) : null;
@@ -115,10 +120,13 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     public async Task Sleep()
     {
         this.Adapter!.OnSaving();
+        this.FarmhandsSaveEvents(saving: true);
         this.WriteDisk();
         this.Adapter.OnSaved();
+        this.FarmhandsSaveEvents(saving: false);
         await this.Adapter.SyncAsync();
         this.Adapter.Tick();
+        await this.DeliverMessages();
     }
 
     /// <summary>The game dies during the night, before or after the file is written.</summary>
@@ -222,6 +230,7 @@ internal sealed class FakeGame : IGameWorld, IDisposable
     {
         Assert.NotNull(this.FarmId);
         this.Data = data;
+        this.KeepInCabin(data);
     }
 
     public void WriteSettings(VaultSettings settings) => this.Settings = settings;
@@ -237,5 +246,5 @@ internal sealed class FakeGame : IGameWorld, IDisposable
         this.Adapter.Tick();
     }
 
-    private void WriteDisk() => this.disk[this.FarmId!] = new SaveFile(this.Inventory.ToList(), this.Data);
+    private void WriteDisk() => this.disk[this.FarmId!] = new SaveFile(this.Inventory.ToList(), this.Data, this.SavedCabins());
 }

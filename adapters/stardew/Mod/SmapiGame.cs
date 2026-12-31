@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MmoCpg.Stardew.Core;
 using StardewModdingAPI;
 using StardewValley;
@@ -10,6 +11,8 @@ internal sealed class SmapiGame : IGameWorld
 {
     private const string SaveKey = "mmo-cpg";
     internal const string SettingsKey = "vault";
+    internal const string AskMessage = "coop-ask";
+    internal const string StateMessage = "coop-state";
 
     private readonly IModHelper helper;
     private readonly IMonitor monitor;
@@ -23,9 +26,59 @@ internal sealed class SmapiGame : IGameWorld
     /// <summary>A link code waiting until the player can be shown it.</summary>
     public string? LinkCode { get; set; }
 
-    public bool IsMultiplayer => Context.IsMultiplayer || Context.IsSplitScreen;
+    public bool IsSplitScreen => Context.IsSplitScreen;
 
-    public AdapterSaveData? ReadSaveData() => this.helper.Data.ReadSaveData<AdapterSaveData>(SaveKey);
+    public bool IsFarmhand => !Context.IsMainPlayer;
+
+    /// <summary>A farmhand's data is kept with their farmer, under this name, which the host's save holds.</summary>
+    private string FarmerKey => $"{this.helper.ModRegistry.ModID}/{SaveKey}";
+
+    private string[] ThisMod => new[] { this.helper.ModRegistry.ModID };
+
+    /// <summary>
+    /// What the loaded farm holds for this player. The host's is in SMAPI's save
+    /// data. A farmhand cannot read or write that, so theirs is in their farmer's
+    /// <c>modData</c>, saved by the host along with their inventory.
+    /// </summary>
+    public AdapterSaveData? ReadSaveData() => this.IsFarmhand
+        ? this.ReadFarmer(Game1.player)
+        : this.helper.Data.ReadSaveData<AdapterSaveData>(SaveKey);
+
+    public IReadOnlyDictionary<long, AdapterSaveData> FarmhandData()
+    {
+        var found = new Dictionary<long, AdapterSaveData>();
+        foreach (var farmer in Game1.getAllFarmhands())
+        {
+            if (this.ReadFarmer(farmer) is { } data)
+            {
+                found[farmer.UniqueMultiplayerID] = data;
+            }
+        }
+        return found;
+    }
+
+    public void AskHost() => this.helper.Multiplayer.SendMessage(
+        true, AskMessage, modIDs: this.ThisMod, playerIDs: new[] { Game1.MasterPlayer.UniqueMultiplayerID });
+
+    public void SendHostState(long playerId, HostState state) => this.helper.Multiplayer.SendMessage(
+        state, StateMessage, modIDs: this.ThisMod, playerIDs: new[] { playerId });
+
+    private AdapterSaveData? ReadFarmer(Farmer farmer)
+    {
+        if (!farmer.modData.TryGetValue(this.FarmerKey, out var json))
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<AdapterSaveData>(json) is { SellBox: not null } data ? data : null;
+        }
+        catch (JsonException e)
+        {
+            this.monitor.Log($"Could not read what is kept for {farmer.Name}: {e.Message}", LogLevel.Warn);
+            return null;
+        }
+    }
 
     public SellCandidate? Held() => Game1.player.CurrentItem is { } item ? Describe(item) : null;
 
@@ -89,7 +142,15 @@ internal sealed class SmapiGame : IGameWorld
 
     public void WriteSaveData(AdapterSaveData data)
     {
-        if (Context.IsWorldReady && Context.IsMainPlayer)
+        if (!Context.IsWorldReady)
+        {
+            return;
+        }
+        if (this.IsFarmhand)
+        {
+            Game1.player.modData[this.FarmerKey] = JsonSerializer.Serialize(data);
+        }
+        else
         {
             this.helper.Data.WriteSaveData(SaveKey, data);
         }
