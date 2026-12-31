@@ -62,6 +62,9 @@ public sealed class HandRunChecker
 
     public string ReportPath => Path.Combine(this.folder, "check-report.md");
 
+    /// <summary>Set on another player's farm, which these checks do not judge.</summary>
+    public bool Paused { get; set; }
+
     private string StatePath => Path.Combine(this.folder, "check-state.json");
 
     public IGameWorld Watch(IGameWorld inner) => new WatchedGame(this, this.game = inner);
@@ -325,6 +328,10 @@ public sealed class HandRunChecker
     /// <summary>Runs one observation, then writes it down. A fault here never reaches the game.</summary>
     private void Observe(Action observe)
     {
+        if (this.Paused)
+        {
+            return;
+        }
         try
         {
             lock (this.gate)
@@ -433,7 +440,15 @@ public sealed class HandRunChecker
             this.inner = inner;
         }
 
-        public bool IsMultiplayer => this.inner.IsMultiplayer;
+        public bool IsSplitScreen => this.inner.IsSplitScreen;
+
+        public bool IsFarmhand => this.inner.IsFarmhand;
+
+        public IReadOnlyDictionary<long, AdapterSaveData> FarmhandData() => this.inner.FarmhandData();
+
+        public void AskHost() => this.inner.AskHost();
+
+        public void SendHostState(long playerId, HostState state) => this.inner.SendHostState(playerId, state);
 
         public SellCandidate? Held() => this.inner.Held();
 

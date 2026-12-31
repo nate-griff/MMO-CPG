@@ -1,5 +1,6 @@
 using MmoCpg.Stardew.Core;
 using StardewModdingAPI;
+using StardewModdingAPI.Events;
 using StardewValley;
 
 namespace MmoCpg.Stardew;
@@ -48,22 +49,39 @@ public sealed class ModEntry : Mod
         // Before any farm loads, to learn which mods the vault allows.
         this.Run(this.adapter.SyncAsync);
 
+        // In split screen every screen raises these, and only the first one is the adapter's.
         helper.Events.GameLoop.SaveLoaded += (_, _) =>
         {
-            // Only the host may read save data, and only the host is supported.
-            var data = this.game.IsMultiplayer ? null : this.game.ReadSaveData();
+            if (Context.ScreenId != 0)
+            {
+                return;
+            }
             var mods = helper.ModRegistry.GetAll().Select(m => m.Manifest.UniqueID).ToList();
-            this.adapter.OnSaveLoaded(Constants.SaveFolderName!, data, mods);
+            this.adapter.OnSaveLoaded(this.FarmId(), this.game.ReadSaveData(), mods);
             this.Run(this.adapter.SyncAsync);
         };
-        helper.Events.GameLoop.Saving += (_, _) => this.adapter.OnSaving();
+        helper.Events.GameLoop.Saving += (_, _) =>
+        {
+            if (Context.ScreenId == 0)
+            {
+                this.adapter.OnSaving();
+            }
+        };
         helper.Events.GameLoop.Saved += (_, _) =>
         {
+            if (Context.ScreenId != 0)
+            {
+                return;
+            }
             this.adapter.OnSaved();
             this.Run(this.adapter.SyncAsync);
         };
         helper.Events.GameLoop.ReturnedToTitle += (_, _) =>
         {
+            if (Context.ScreenId != 0)
+            {
+                return;
+            }
             var closing = this.adapter.OnReturnedToTitle();
             this.Run(async cancel =>
             {
@@ -72,7 +90,39 @@ public sealed class ModEntry : Mod
                 await this.adapter.SyncAsync(cancel);
             });
         };
-        helper.Events.GameLoop.UpdateTicked += (_, _) => this.OnTick();
+        helper.Events.Multiplayer.ModMessageReceived += this.OnMessage;
+        helper.Events.GameLoop.UpdateTicked += (_, _) =>
+        {
+            if (Context.ScreenId == 0)
+            {
+                this.OnTick();
+            }
+        };
+    }
+
+    /// <summary>What the delivery records call the loaded farm.</summary>
+    private string FarmId() => Context.IsMainPlayer
+        ? Constants.SaveFolderName!
+        // A farmhand has no save folder: the farm is another computer's.
+        : $"coop-{Game1.uniqueIDForThisGame}-{Game1.player.UniqueMultiplayerID}";
+
+    private void OnMessage(object? sender, ModMessageReceivedEventArgs e)
+    {
+        if (e.FromModID != this.ModManifest.UniqueID || Context.ScreenId != 0 || !Context.IsWorldReady)
+        {
+            return;
+        }
+        if (e.Type == SmapiGame.AskMessage && Context.IsMainPlayer)
+        {
+            this.adapter.OnFarmhandAsked(e.FromPlayerID);
+        }
+        else if (e.Type == SmapiGame.StateMessage
+            && !Context.IsMainPlayer
+            && e.FromPlayerID == Game1.MasterPlayer.UniqueMultiplayerID
+            && this.adapter.OnHostState(e.ReadAs<HostState>()))
+        {
+            this.Run(this.adapter.SyncAsync);
+        }
     }
 
     protected override void Dispose(bool disposing)

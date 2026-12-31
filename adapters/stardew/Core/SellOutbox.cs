@@ -44,10 +44,23 @@ public sealed class SellOutbox
     private HashSet<string> saving = new();
 
     /// <param name="loaded">The sell box as the loaded save holds it.</param>
-    public SellOutbox(IEnumerable<SellEntry>? loaded = null)
+    /// <param name="savedKeys">
+    /// For a farmhand, the keys the host's last finished save holds: what was
+    /// loaded may be newer than that. Null when all that was loaded is on disk.
+    /// </param>
+    public SellOutbox(IEnumerable<SellEntry>? loaded = null, IEnumerable<string>? savedKeys = null)
     {
         this.entries = loaded?.ToList() ?? new();
-        this.saved = this.entries.Select(e => e.Key).ToHashSet();
+        this.saved = (savedKeys ?? this.entries.Select(e => e.Key)).ToHashSet();
+    }
+
+    /// <summary>A farmhand's: the host's save holds these, so they may now be sent.</summary>
+    public void Confirm(IEnumerable<string> savedKeys)
+    {
+        lock (this.gate)
+        {
+            this.saved.UnionWith(savedKeys);
+        }
     }
 
     /// <summary>A copy of the box, to show and to write to the save.</summary>

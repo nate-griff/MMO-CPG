@@ -1,6 +1,6 @@
 # Stardew Valley adapter
 
-The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it. This is an early test build. Selling, buying and delivery have been tried by hand in the real game. Quitting before sleep, a crash, a full inventory and co-op have not been tried there.
+The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) describes it, with [co-op](../../docs/superpowers/specs/2026-12-31-stardew-coop-design.md) on its own. This is an early test build. Selling, buying and delivery have been tried by hand in the real game, in singleplayer. Quitting before sleep, a crash, a full inventory and co-op have not been tried there.
 
 | Folder | What it is |
 |---|---|
@@ -10,7 +10,7 @@ The [design](../../docs/superpowers/specs/2026-12-28-stardew-adapter-design.md) 
 
 ## Installing
 
-You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vault on v0.2.1 or newer that you can sign in to ([running your own](../../vault-worker/README.md)). The mod works in singleplayer only.
+You need Stardew Valley 1.6, [SMAPI](https://smapi.io) 4.4.0 or newer, and a vault on v0.2.1 or newer that you can sign in to ([running your own](../../vault-worker/README.md)). The mod works in singleplayer and in co-op over the network, not in split screen.
 
 1. Install SMAPI.
 2. Download `mmo-cpg-stardew-<version>.zip` from the [Releases page](https://github.com/nate-griff/MMO-CPG/releases) and unzip it into the game's `Mods` folder, which gives `Mods/MmoCpg`. If you built the mod from source before, remove that copy first, keeping its `config.json` to put back.
@@ -30,6 +30,10 @@ The mod adds a Vault tab to the game menu, just before Options. F8 opens the men
 
 The tab is built for the mouse. It has not been tried with a controller.
 
+### Co-op
+
+Each player installs the mod and links their own vault account on their own computer. The host needs the mod for anyone to trade, even if the host never links. Sales pay and parcels unseal after the host's game saves at the end of the day. A farmhand's sell box and parcels are kept with their farmer in the host's save, where other players' games can see them, including the vault address and account id, never the link token. A farmhand's parcel opens only on the computer that ordered it.
+
 `config.json` holds the vault address (`VaultUrl`), the menu key (`MenuKey`), `RefuseBesideMods`, a list of extra mod ids beside which the mod turns itself off, and `Checker`, which [testers](#checking-it-in-the-game) turn on.
 
 The mod does not work beside mods that save during the day, because it relies on quitting to undo the day. It turns itself off beside Quick Save, QuickSave Automated, both editions of Multi Save Checkpoint, and Save Anywhere (including Redux). The ids are in [`Core/MidDaySaveMods.cs`](Core/MidDaySaveMods.cs). If you use another mod that saves during the day, add its id to `RefuseBesideMods`.
@@ -46,7 +50,18 @@ The checker is off by default. Set `Checker` to `true` in `config.json` and rest
 4. Buy something, order a delivery, quit to title, load the farm.
 5. Order again, sleep, open the parcel.
 
-Judge by eye: that the menus and link code are readable, that a boxed stack taken back before sleeping returns once and leaves the box, that opening with a full inventory leaves the rest in the parcel, that a co-op farm is refused, and that your other mods cause no errors in the SMAPI console.
+The checker watches the host's or a singleplayer farm, not a farmhand's. Co-op has to be checked by hand, with two computers that each have the game, SMAPI, the mod and their own vault account:
+
+1. The farmhand joins and links. The Vault tab works within a few seconds of joining.
+2. Both box a stack and sleep. Each vault is paid once, for its own stack.
+3. The farmhand boxes a stack and the host quits to title before sleeping. After reloading and rejoining, the farmhand has the stack and no coins for it.
+4. The farmhand boxes a stack and leaves, then the host sleeps. When the farmhand rejoins, the stack sells once.
+5. The farmhand boxes a stack, leaves and rejoins the same day. Nothing sells and the stack can be taken back.
+6. The farmhand orders a delivery and both sleep. The parcel opens, once.
+7. The farmhand orders a delivery and leaves before sleep. The goods are still in their vault.
+8. The farmhand orders a delivery and the host quits before sleep. The goods are still in their vault.
+
+Judge by eye: that the menus and link code are readable, that a boxed stack taken back before sleeping returns once and leaves the box, that opening with a full inventory leaves the rest in the parcel, that split screen is refused, and that your other mods cause no errors in the SMAPI console.
 
 A FAIL stays until you delete the `checks` folder.
 

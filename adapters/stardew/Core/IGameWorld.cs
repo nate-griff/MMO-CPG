@@ -6,8 +6,23 @@ namespace MmoCpg.Stardew.Core;
 /// </summary>
 public interface IGameWorld
 {
-    /// <summary>True in multiplayer and split-screen, which this version does not support.</summary>
-    bool IsMultiplayer { get; }
+    /// <summary>True in split screen, which the mod does not support.</summary>
+    bool IsSplitScreen { get; }
+
+    /// <summary>True when this player has joined another player's farm over the network.</summary>
+    bool IsFarmhand { get; }
+
+    /// <summary>
+    /// The host only: what the mod keeps for each farmhand of the loaded farm,
+    /// as the game holds it now, by player id.
+    /// </summary>
+    IReadOnlyDictionary<long, AdapterSaveData> FarmhandData();
+
+    /// <summary>A farmhand only: asks the host's mod what the last finished save holds.</summary>
+    void AskHost();
+
+    /// <summary>The host only: tells one farmhand's mod what the last finished save holds.</summary>
+    void SendHostState(long playerId, HostState state);
 
     /// <summary>The stack in the selected toolbar slot, or null.</summary>
     SellCandidate? Held();
@@ -52,5 +67,11 @@ public interface IGameWorld
     void Tell(string message);
 }
 
-/// <summary>What the adapter keeps inside a save.</summary>
+/// <summary>What the host's mod tells a farmhand's.</summary>
+/// <param name="OffReason">Why the farmhand's mod must stay off on this farm, or null.</param>
+/// <param name="SavedKeys">The farmhand's sell box keys that the last finished save holds.</param>
+/// <param name="SavedSessions">The farmhand's parcels that the last finished save holds, by checkout session.</param>
+public record HostState(string? OffReason, IReadOnlyList<string> SavedKeys, IReadOnlyList<string> SavedSessions);
+
+/// <summary>What the adapter keeps inside a save: with the farm for the host, with the farmer for a farmhand.</summary>
 public record AdapterSaveData(IReadOnlyList<SellEntry> SellBox, IReadOnlyList<ParcelData>? Parcels = null);

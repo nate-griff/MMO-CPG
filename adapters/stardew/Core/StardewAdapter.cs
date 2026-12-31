@@ -69,9 +69,7 @@ public sealed partial class StardewAdapter
 
     /// <summary>Why nothing can be done right now, or null.</summary>
     public string? Unavailable =>
-        this.farm is null ? this.inactiveReason : this.game.IsMultiplayer ? MultiplayerReason : null;
-
-    private const string MultiplayerReason = "MMO CPG works in singleplayer only for now.";
+        this.farm is null ? this.inactiveReason : this.game.IsSplitScreen ? SplitScreenReason : null;
 
     /// <summary>A save has loaded. Follow with <see cref="SyncAsync"/>.</summary>
     /// <param name="farmId">The save folder name.</param>
@@ -82,14 +80,26 @@ public sealed partial class StardewAdapter
         this.farm = null;
         this.saving = false;
         this.lastSealedWarning = null;
-        if (this.game.IsMultiplayer)
+        this.ResetCoop();
+        // The checker's checks are about saving a farm of one's own.
+        if (this.checker is not null)
         {
-            this.inactiveReason = MultiplayerReason;
+            this.checker.Paused = this.game.IsFarmhand;
+        }
+        if (this.game.IsSplitScreen)
+        {
+            this.inactiveReason = SplitScreenReason;
         }
         else if (loadedMods.FirstOrDefault(this.IsRefused) is { } blocked)
         {
             this.inactiveReason = $"MMO CPG is off: {blocked} can save during the day, which it cannot work beside."
                 + (this.refuseBesideMods.Contains(blocked) ? "" : " A vault admin can unblock it.");
+            this.RefuseFarmhands(blocked);
+        }
+        else if (this.game.IsFarmhand)
+        {
+            this.Join(farmId, data);
+            return;
         }
         else
         {
@@ -97,6 +107,7 @@ public sealed partial class StardewAdapter
             // Before anything can be sent, so that the checker knows what the save holds.
             this.checker?.Loaded(farmId, data);
             this.farm = loaded;
+            this.HostLoaded();
             return;
         }
         this.game.Tell(this.inactiveReason);
@@ -111,10 +122,10 @@ public sealed partial class StardewAdapter
         this.refuseBesideMods.Contains(modId)
         || (MidDaySaveMods.All.Any(m => string.Equals(m.Id, modId, StringComparison.OrdinalIgnoreCase)) && !this.settings.IsUnblocked(modId));
 
-    /// <summary>The game is saving.</summary>
+    /// <summary>The game is saving. A farmhand's game saves nothing, so it waits for the host's word.</summary>
     public void OnSaving()
     {
-        if (this.farm is not { } current)
+        if (this.game.IsFarmhand || this.farm is not { } current)
         {
             return;
         }
@@ -123,13 +134,14 @@ public sealed partial class StardewAdapter
         current.Delivery.OnSaving();
         this.Write(current);
         this.checker?.Saving();
+        this.HostSaving();
     }
 
     /// <summary>The save is on disk. Follow with <see cref="SyncAsync"/>.</summary>
     public void OnSaved()
     {
         this.saving = false;
-        if (this.farm is not { } current)
+        if (this.game.IsFarmhand || this.farm is not { } current)
         {
             return;
         }
@@ -137,6 +149,7 @@ public sealed partial class StardewAdapter
         this.checker?.Saved();
         current.Box.CompleteSave();
         current.Delivery.CompleteSave();
+        this.HostSaved();
     }
 
     /// <summary>Returns a task that sends back what no save holds.</summary>
@@ -148,6 +161,7 @@ public sealed partial class StardewAdapter
             this.checker?.ReturnedToTitle();
         }
         this.farm = null;
+        this.ResetCoop();
         this.inactiveReason = "Load a farm first.";
         return left is null ? Task.CompletedTask : Task.Run(() => left.Delivery.CloseAsync());
     }
@@ -155,7 +169,8 @@ public sealed partial class StardewAdapter
     /// <summary>Call every game tick.</summary>
     public void Tick()
     {
-        if (this.farm is { } current && !this.game.IsMultiplayer)
+        this.AskAgain();
+        if (this.farm is { } current && !this.game.IsSplitScreen)
         {
             // The game may already have written the inventory, so it stays as it is until the save is done.
             if (!this.saving)
@@ -376,10 +391,15 @@ public sealed partial class StardewAdapter
         }
     }
 
-    private Farm LoadFarm(string farmId, AdapterSaveData? data)
+    /// <param name="host">For a farmhand, what the host's last finished save holds.</param>
+    private Farm LoadFarm(string farmId, AdapterSaveData? data, HostState? host = null)
     {
-        var delivery = new DeliveryMachine(this.vault, () => this.settings.Identity, this.deliveries, farmId, data?.Parcels, this.now);
-        return new Farm(farmId, new SellOutbox(data?.SellBox), delivery) { Written = data };
+        // A farmhand's parcel that no finished save holds is a day thrown away:
+        // without it, the open record sends the goods back.
+        var parcels = host is null ? data?.Parcels : data?.Parcels?.Where(p => host.SavedSessions.Contains(p.SessionId));
+        var delivery = new DeliveryMachine(
+            this.vault, () => this.settings.Identity, this.deliveries, farmId, parcels, this.now, farmhand: host is not null);
+        return new Farm(farmId, new SellOutbox(data?.SellBox, host?.SavedKeys), delivery) { Written = data };
     }
 
     private void Announce(SellReport report, bool balanceKnown)
