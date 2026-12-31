@@ -114,7 +114,7 @@ When storage arrives, the saved copy of a Stardew item must carry:
 
 ## Multiplayer
 
-v1 works only in singleplayer and says so otherwise. A farmhand's changes become durable when the **host** saves, and each player has their own vault account, so support needs the mod on both ends and the host confirming the save. Design it separately.
+v1 worked only in singleplayer. Co-op over the network was added on 2026-12-31 and has its own [design](2026-12-31-stardew-coop-design.md). Split screen is still refused.
 
 ## How the requirements are met
 
@@ -131,7 +131,7 @@ v1 works only in singleplayer and says so otherwise. A farmhand's changes become
 | AUTH-1 to 5, 7 | One-time link code; token kept in SMAPI's global data, outside saves and the `Mods` folder. Steam or GOG cloud sync may copy it to the player's own cloud |
 | AUTH-6 | The vault expires a token after 90 idle days and lets the player unlink. The vault ties each token to one game |
 | PLAT-1 | Refuse to run beside known mid-day save mods, which break the overnight assumption. A vault administrator can unblock one, at the players' risk |
-| PLAT-2, 4 | No permission system; singleplayer only |
+| PLAT-2, 4 | No permission system. In [co-op](2026-12-31-stardew-coop-design.md), a farmhand takes nothing as saved until the host's mod confirms it |
 | PLAT-3, 6 | Read the inventory back after each move; never take equipped items |
 | PLAT-5 | If the vault lacks request keys, say so and change nothing |
 
