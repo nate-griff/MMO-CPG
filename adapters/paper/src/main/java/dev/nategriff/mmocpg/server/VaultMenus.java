@@ -86,10 +86,16 @@ final class VaultMenus implements Listener {
         }
     }
 
+    /**
+     * A link a player asked for here. {@code before} is who they were linked as when
+     * the code came, empty if nobody, and null until it comes.
+     */
+    private record Linking(String before) {}
+
     private final MmoCpgPlugin plugin;
     private final VaultService<Player> vault;
     private final Map<UUID, Payloads.Status> statuses = new HashMap<>();
-    private final Set<UUID> linking = new LinkedHashSet<>();
+    private final Map<UUID, Linking> linking = new HashMap<>();
 
     VaultMenus(MmoCpgPlugin plugin, VaultService<Player> vault) {
         this.plugin = plugin;
@@ -110,21 +116,21 @@ final class VaultMenus implements Listener {
             tell(player, "Try again in a moment.");
             return;
         }
-        linking.add(player.getUniqueId());
+        linking.put(player.getUniqueId(), new Linking(null));
         tell(player, "Asking the vault for a link code...");
         vault.link(player);
     }
 
     void status(Player player, Payloads.Status status) {
         statuses.put(player.getUniqueId(), status);
-        if (linking.contains(player.getUniqueId())) {
-            if (status.linked() && status.problem().isEmpty()) {
-                linking.remove(player.getUniqueId());
-                tell(player, "Your vault is linked as " + status.playerName() + ".");
-            } else if (!status.problem().isEmpty()) {
-                linking.remove(player.getUniqueId());
-                tell(player, status.problem());
-            }
+        Linking asked = linking.get(player.getUniqueId());
+        if (asked != null && !status.problem().isEmpty()) {
+            linking.remove(player.getUniqueId());
+            tell(player, status.problem());
+        } else if (asked != null && asked.before() != null && status.linked()
+                && !status.playerName().equals(asked.before())) {
+            linking.remove(player.getUniqueId());
+            tell(player, "Your vault is linked as " + status.playerName() + ".");
         }
         Menu menu = openMenu(player);
         if (menu == null) {
@@ -139,9 +145,12 @@ final class VaultMenus implements Listener {
 
     void linkCode(Player player, Payloads.LinkCode code) {
         // A player with the mod who pressed its button sees the code on its screen.
-        if (!linking.contains(player.getUniqueId())) {
+        if (!linking.containsKey(player.getUniqueId())) {
             return;
         }
+        Payloads.Status status = statuses.get(player.getUniqueId());
+        linking.put(player.getUniqueId(),
+            new Linking(status != null && status.linked() ? status.playerName() : ""));
         player.sendMessage(Component.text("Your link code is ")
             .append(Component.text(code.code(), NamedTextColor.YELLOW)
                 .clickEvent(ClickEvent.copyToClipboard(code.code())))
