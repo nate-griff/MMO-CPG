@@ -58,7 +58,8 @@ sourceSets.main.java.srcDir(sharedSources)
 
 dependencies {
 	// The server brings these, Gson and SLF4J included.
-	compileOnly 'io.papermc.paper:paper-api:26.4.1.build.+'
+	// The same build the playthrough runs (PAPER_BUILD in ci-paper.yml).
+	compileOnly 'io.papermc.paper:paper-api:26.4.1.build.94-beta'
 
 	testImplementation 'com.google.code.gson:gson:2.11.0'
 	testImplementation 'org.junit.jupiter:junit-jupiter:5.11.0'
