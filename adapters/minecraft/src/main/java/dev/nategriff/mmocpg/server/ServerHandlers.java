@@ -61,7 +61,9 @@ final class ServerHandlers {
 
         @Override
         public InventoryPort inventory(ServerGamePacketListenerImpl connection) {
-            return new MinecraftInventory(connection.getPlayer());
+            // The player list, because a respawn makes a new player on the same connection.
+            ServerPlayer now = server.getPlayerList().getPlayer(id(connection));
+            return new MinecraftInventory(now != null && now.connection == connection ? now : connection.getPlayer());
         }
 
         @Override
