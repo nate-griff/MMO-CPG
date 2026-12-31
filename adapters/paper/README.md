@@ -11,6 +11,11 @@ A Paper plugin that offers the vault on one server to players with the
 It needs Paper 26.4.1 (still in beta when this was written) and Java 25. It replaces the
 Fabric server mod; a server runs one or the other.
 
+**Switching a world from the Fabric server mod:** first let every waiting send or sale
+finish on the Fabric server, with the vault reachable. Players with one join, and press
+**Check again** if the screen offers it. The plugin cannot read the entries the mod keeps in
+player data, so one still waiting at the switch would be lost.
+
 ## Set up
 
 1. Put `mmo-cpg-paper-<version>.jar` in the server's `plugins` folder.
