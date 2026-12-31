@@ -59,6 +59,15 @@ public final class RequestGate {
             return Decision.REPEATED;
         }
         connection.lastRequestId = requestId;
+        return start(player, connection, action);
+    }
+
+    /** As {@link #begin}, for a request the server itself makes for a player, which has no id. */
+    public synchronized Decision beginLocal(UUID player, boolean action) {
+        return start(player, connections.computeIfAbsent(player, id -> new Connection()), action);
+    }
+
+    private Decision start(UUID player, Connection connection, boolean action) {
         if (action) {
             return acting.add(player) ? Decision.STARTED : Decision.BUSY;
         }

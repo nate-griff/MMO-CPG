@@ -12,6 +12,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.util.Objects;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -236,7 +238,17 @@ public class VaultApiClient {
         @SerializedName("currentDurability") Long currentDurability,
         @SerializedName("maxDurability") Long maxDurability,
         List<EnchantmentReport> enchantments
-    ) {}
+    ) {
+        /** Equality of two scans of a stack, ignoring the order of its enchantments. */
+        public boolean sameStackAs(ImportItem other) {
+            return other != null
+                && nativeItemId.equals(other.nativeItemId)
+                && quantity == other.quantity
+                && Objects.equals(currentDurability, other.currentDurability)
+                && Objects.equals(maxDurability, other.maxDurability)
+                && new HashSet<>(enchantments).equals(new HashSet<>(other.enchantments));
+        }
+    }
     /**
      * {@code nativeItemId} names the item in this game, for the screen's picture of
      * it. It is null where the answer did not come with one, such as from an older vault.
